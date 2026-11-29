@@ -63,6 +63,7 @@ set(CORE_SOURCES
     src/integrator.c
     src/evaluate.c
     src/simulation.c
+    src/linalg.c
 )
 
 # Selected model (FMU-agnostic)

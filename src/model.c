@@ -35,6 +35,8 @@ static bool allocateBlock(void** block, size_t size)
  *   partially allocated instance (unallocated blocks are NULL)
  * - Blocks of size 0 are not allocated and stay NULL
  * - stepStart is never empty: the model data always contain time and relTol
+ * - The work memory of the Jacobian is allocated for every model with
+ *   states, whether its integrator needs it or not
  * - Start values and function pointers are set by resetModel()
  */
 modelInstance* newModel(const modelDefinition* def)
@@ -54,6 +56,7 @@ modelInstance* newModel(const modelDefinition* def)
        what the definition's integrator needs */
     size_t sizeOfStates = def->numberOfStates * sizeof(double);
     size_t scratchVectors = def->integrator ? def->integrator->scratchVectors : 0;
+    size_t numberOfStates = def->numberOfStates;
     if (!allocateBlock(&model->params, def->sizeOfParams) ||
         !allocateBlock(&model->inputs, def->sizeOfInputs) ||
         !allocateBlock(&model->outputs, def->sizeOfOutputs) ||
@@ -63,6 +66,9 @@ modelInstance* newModel(const modelDefinition* def)
         !allocateBlock((void**)&model->stateDerivatives, sizeOfStates) ||
         !allocateBlock((void**)&model->initialGuess, sizeOfStates) ||
         !allocateBlock((void**)&model->scratch, scratchVectors * sizeOfStates) ||
+        !allocateBlock((void**)&model->jacobian, numberOfStates * sizeOfStates) ||
+        !allocateBlock((void**)&model->pivots, numberOfStates * sizeof(size_t)) ||
+        !allocateBlock((void**)&model->jacobianScratch, sizeOfStates) ||
         !allocateBlock(&model->stepStart, modelDataSize(def))) {
         freeModel(model);
         return NULL;
@@ -149,6 +155,7 @@ void resetModel(modelInstance* model)
     model->getStateDerivatives = def->getStateDerivatives;
     model->integrator = def->integrator;
     model->getOutputs = def->getOutputs;
+    model->getJacobian = def->getJacobian;
 
     /* No error so far */
     model->message[0] = '\0';
@@ -308,21 +315,39 @@ simStatus modelDiscard(modelInstance* model, const char* format, ...)
 }
 
 /**
- * Implementation notes for modelStateName():
- * - A state is identified by its offset in the state vector, which the
- *   STATE() macros fill in from the struct field
+ * Finds the variable of a state, shared by modelStateName() and
+ * modelStateNominal(). A state is identified by its offset in the state
+ * vector, which the STATE() macros fill in from the struct field. Returns
+ * NULL if there is none (or def is NULL).
  */
-const char* modelStateName(const modelDefinition* def, size_t index)
+static const modelVariable* stateVariable(const modelDefinition* def, size_t index)
 {
     if (def) {
         for (size_t k = 0; k < def->numberOfVariables; k++) {
             const modelVariable* variable = &def->variables[k];
             if (variable->role == VAR_STATE && variable->offset == index * sizeof(double)) {
-                return variable->name;
+                return variable;
             }
         }
     }
-    return "?";
+    return NULL;
+}
+
+const char* modelStateName(const modelDefinition* def, size_t index)
+{
+    const modelVariable* variable = stateVariable(def, index);
+    return variable ? variable->name : "?";
+}
+
+/**
+ * Implementation notes for modelStateNominal():
+ * - "nominal > 0" is false for NaN too, so a definition that bypasses the
+ *   build never gets a nominal that would make an increment 0 or NaN
+ */
+double modelStateNominal(const modelDefinition* def, size_t index)
+{
+    const modelVariable* variable = stateVariable(def, index);
+    return (variable && variable->nominal > 0.0) ? variable->nominal : 1.0;
 }
 
 size_t modelFirstNonFiniteState(const modelInstance* model)
@@ -578,6 +603,9 @@ void freeModel(modelInstance* model)
     free(model->stateDerivatives);
     free(model->initialGuess);
     free(model->scratch);
+    free(model->jacobian);
+    free(model->pivots);
+    free(model->jacobianScratch);
     free(model->stepStart);
     free(model->resourcePath);
 

@@ -225,6 +225,31 @@ if (p->fail && model->time >= p->t_fail) {
 
 The output equation may return `NAN` too, for an output or a local variable, which discards the step in the same way. This also works for a model without states. Values that the master reads with `fmi2GetReal` between steps (e.g. right after setting an input) are not checked; the next step discards.
 
+#### Jacobian (optional)
+
+The **Jacobian** of the state equation is the matrix of its partial derivatives with respect to the states, **J = ∂f/∂x**. Integration methods for stiff systems need it in every step; an integrator gets it with `evaluateJacobian(model)` (`include/evaluate.h`). You can provide it as a third function, with any name:
+```c
+void whateverTheJacobian(modelInstance* model);
+```
+It writes the derivatives at `model->time`, the current states and the current inputs into `model->jacobian`, row by row: `model->jacobian[i*nx + j]` is **∂f_i/∂x_j**, where `nx` is the number of states and `i`, `j` count the entries of the state vector from 0. Here is the Jacobian of the **van_der_pol** model (`dx1/dt = x2`, `dx2/dt = mu*(1 - x1^2)*x2 - x1`):
+
+```c
+void vanDerPolJacobian(modelInstance* model) {
+  const Params* p = model->params;
+  const States* x = (const States*)model->states;
+  double*       J = model->jacobian;
+
+  J[0] = 0.0;                                 /* df1/dx1 */
+  J[1] = 1.0;                                 /* df1/dx2 */
+  J[2] = -2.0 * p->mu * x->x1 * x->x2 - 1.0;  /* df2/dx1 */
+  J[3] = p->mu * (1.0 - x->x1 * x->x1);       /* df2/dx2 */
+}
+```
+
+Bind it with `.getJacobian` in the [model definition](#the-model-definition). It must be the derivative of your state equation, so change the two together.
+
+**Without a Jacobian of your own**, it is computed by finite differences of the state equation: once more per state, with that state moved by the increment `sqrt(eps) * max(|x_i|, nominal_i)`, where `eps` is the machine precision (about 2.2e-16). The result is accurate to about `1e-8` relative to its largest entry. The **nominal** of a state is its typical magnitude, `.nominal` in the [variable table](#the-variable-table), and 1 if you set none. Set it for a state whose size is far from 1, e.g. `.nominal = 300.0` for a temperature in kelvin. A nominal must be greater than 0; the build refuses a negative one.
+
 #### Output Equation
 
 You can define your outputs and calculate them using an output equation **y=h(t,x,u)**.
@@ -487,7 +512,7 @@ After the macro you can add optional properties:
 | `.unit` | Unit name (real variables) | `.unit = "s"` |
 | `.description` | Human readable description | `.description = "Prandtl number"` |
 | `.min`, `.max` | Bounds | `.min = SOME(0.0)` |
-| `.nominal` | Nominal value (real variables) | `.nominal = 1.0` |
+| `.nominal` | Nominal value: the typical magnitude (real variables). For a state it scales the finite differences of the [Jacobian](#jacobian-optional) and must be greater than 0; 0 (default) means 1 | `.nominal = 1.0` |
 | `.variability` | Parameters and calculated parameters only: `VAR_TUNABLE` (default) or `VAR_FIXED` | `.variability = VAR_FIXED` |
 | `.initial` | States only: `VAR_EXACT` (default) or `VAR_APPROX` if the initialize function may replace the start value (see [Initialization](#initialization)) | `.initial = VAR_APPROX` |
 | `.dependsOn` | Outputs only: the inputs the output depends on directly (see [below](#direct-feedthrough)) | `.dependsOn = ""` |
@@ -564,6 +589,7 @@ const modelDefinition MODEL_DEFINITION = {
 | `sizeOfParams`, `sizeOfInputs`, `sizeOfOutputs`, `sizeOfLocals`, `sizeOfInternals` | `sizeof` of the respective struct. Leave out what your model does not have |
 | `numberOfStates` | Number of states, `NUMBER_OF_DOUBLES(States)` |
 | `getStateDerivatives`, `getOutputs` | Your two equations |
+| `getJacobian` | Optional: the Jacobian of the state equation (see [Jacobian](#jacobian-optional)). Without it, it is computed by finite differences |
 | `integrator` | Numerical integration method: `&FORWARD_EULER` or `&RUNGE_KUTTA_4` (see `include/integrator.h`), or one of your own (see [How to add your own Integrator](#how-to-add-your-own-integrator)) |
 | `maxStepSize` | Maximum internal step size for stability |
 | `calculateParameters`, `initialize` | Optional: computes the calculated parameters, and prepares the simulation (see [Initialization](#initialization)). `calculateParameters` is required if the model has calculated parameters |
@@ -830,6 +856,7 @@ The contract is (see `include/integrator.h`):
 * On return **model->time** must be **t + \*hTaken**. The simulation checks this after every step: an integrator that takes another step or leaves another time (beyond rounding) makes the step fail with an error
 * Return `SIM_OK`. The content of **model->stateDerivatives** after the step does not matter: the derivatives are evaluated again at the start of the next step
 * For intermediate results use **model->scratch**. It holds as many vectors of length nx as your descriptor asks for (`scratchVectors`), allocated once per instance. Do not use variable-length arrays (`double k1[nx]`): MSVC does not support them
+* If your method needs the Jacobian (e.g. an implicit method), call **evaluateJacobian(model)** (`include/evaluate.h`) and pass a status other than `SIM_OK` on. It writes the model's [Jacobian](#jacobian-optional), or its finite differences, into **model->jacobian** (nx·nx, row by row), and leaves **model->stateDerivatives** at the derivatives of the current state. A linear system of that size is solved with **luDecompose()** and **luSolve()** (`include/linalg.h`), in place in **model->jacobian**, with **model->pivots** for the row interchanges. `luDecompose()` returns `nx` on success; any other value means the matrix is singular or not finite, and the step fails with `modelDiscard()`
 
 `explicitRungeKuttaStep()` in `src/integrator.c` follows this contract and is the reference implementation. A method that every model should be able to use belongs there too, with an `extern` declaration in `include/integrator.h`.
 

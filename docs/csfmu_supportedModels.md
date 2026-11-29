@@ -40,6 +40,7 @@ How to write the two equations is explained in [getting started](csfmu_gettingSt
 - The models are integrated with fixed-step explicit methods: `FORWARD_EULER` and `RUNGE_KUTTA_4`, selected with `.integrator` in the model definition (see `include/integrator.h`). They suit non-stiff systems. A model can also bring its own method, for example a Runge-Kutta method given by its Butcher tableau (see [getting started](csfmu_gettingStarted.md#how-to-add-your-own-integrator)).
 - Every communication step is split into equal sub-steps that are not larger than the model's `maxStepSize`. You choose `maxStepSize` small enough for your model to integrate stably, and the integration tool can use any communication step size.
 - Results depend slightly on the communication step size, because each communication step is divided into its own sub-steps. If every communication step is an integer multiple of `maxStepSize`, the sub-step grid is the same however the master groups its steps (up to rounding).
+- The **Jacobian** of the state equation, `∂f/∂x`, is available to every integrator. A model can provide it (`.getJacobian`); otherwise it is computed by finite differences, with increments scaled by the nominal values of the states (see [getting started](csfmu_gettingStarted.md#jacobian-optional)).
 
 ## Interaction with the integration tool
 
@@ -65,5 +66,6 @@ The repository ships demo models, each of which showcases a certain feature. Use
 | [`fault_injection`](../src/models/fault_injection/) | A model without inputs, and a numerical failure on request: the FMU discards the step and rolls back (`fmi2Discard`) |
 | [`thermal_mass`](../src/models/thermal_mass/) | A local variable (`Q_loss`, the heat loss to the ambient) that can be read but not set; a calculated parameter (`tau = R*C`); an initialization that can start in steady state (`init_mode`, an enumeration), with a state published as `initial="approx"` |
 | [`lookup_table_1d`](../src/models/lookup_table_1d/) | A model without states: a static map that interpolates its input in a table (clamped at both ends), with direct feedthrough. The table is a data file of the FMU (`resources/table.csv`), read by the initialization; its name is a String parameter (`table_file`). Before the initialization the output is NaN |
+| [`van_der_pol`](../src/models/van_der_pol/) | A nonlinear oscillator that settles on a limit cycle. It provides the Jacobian of its state equation (`.getJacobian`), which is otherwise computed by finite differences |
 
 When the template learns a new kind of model, this page and the list of demo models are extended.

@@ -1,3 +1,4 @@
+#include <math.h>
 #include "unity.h"
 #include "model.h"
 #include "integrator.h"
@@ -17,7 +18,7 @@ static void outputEquation(modelInstance* m) { (void)m; }
 static const modelVariable VARIABLES[] = {
     { OUTPUT(y) },
     { PARAM(gain),    .start = 2.5 },
-    { STATE(x2),      .start = -1.0 },
+    { STATE(x2),      .start = -1.0, .nominal = 5.0 },
     { INPUT(reset),   .start = 1 },
     { PARAM(mode),    .start = 3 },
     { INPUT(u),       .start = 0.5 },
@@ -76,6 +77,10 @@ void test_newModel_allocatesMemory(void) {
     /* the work memory is what the integrator needs: FORWARD_EULER needs none
        (RUNGE_KUTTA_4 gets its 4 vectors, see test_rungeKutta4.c) */
     TEST_ASSERT_NULL(model->scratch);
+    /* the work memory of the Jacobian, for every model with states */
+    TEST_ASSERT_NOT_NULL(model->jacobian);
+    TEST_ASSERT_NOT_NULL(model->pivots);
+    TEST_ASSERT_NOT_NULL(model->jacobianScratch);
 }
 
 void test_newModel_returnsNullWithoutDefinition(void) {
@@ -90,6 +95,7 @@ void test_newModel_bindsFunctionPointers(void) {
     TEST_ASSERT_TRUE(model->getStateDerivatives == stateEquation);
     TEST_ASSERT_TRUE(model->getOutputs == outputEquation);
     TEST_ASSERT_TRUE(model->integrator == &FORWARD_EULER);
+    TEST_ASSERT_NULL(model->getJacobian);  /* no Jacobian: finite differences */
 }
 
 void test_newModel_appliesStartValuesOfAllTypes(void) {
@@ -152,6 +158,9 @@ void test_newModel_handlesModelWithoutStates(void) {
     TEST_ASSERT_NULL(m->states);
     TEST_ASSERT_NULL(m->stateDerivatives);
     TEST_ASSERT_NULL(m->scratch);
+    TEST_ASSERT_NULL(m->jacobian);
+    TEST_ASSERT_NULL(m->pivots);
+    TEST_ASSERT_NULL(m->jacobianScratch);
 
     freeModel(m);
 }
@@ -297,6 +306,28 @@ void test_newModel_allocatesTheRollbackBuffer(void) {
     }
 }
 
+void test_modelStateNominal_isTheNominalOfTheState(void) {
+    /* x2 is the second double of States */
+    TEST_ASSERT_EQUAL_DOUBLE(5.0, modelStateNominal(&DEFINITION, 1));
+}
+
+void test_modelStateNominal_isOneWithoutNominal(void) {
+    TEST_ASSERT_EQUAL_DOUBLE(1.0, modelStateNominal(&DEFINITION, 0));    /* first_state: no nominal */
+    TEST_ASSERT_EQUAL_DOUBLE(1.0, modelStateNominal(&DEFINITION, 2));    /* no such state */
+    TEST_ASSERT_EQUAL_DOUBLE(1.0, modelStateNominal(&ONLY_STATES, 0));   /* no variable table */
+    TEST_ASSERT_EQUAL_DOUBLE(1.0, modelStateNominal(NULL, 0));
+}
+
+void test_modelStateNominal_isOneForANominalThatIsNotPositive(void) {
+    /* The build refuses these; a definition that bypasses it gets 1 */
+    static const double NOMINALS[] = { -2.0, NAN };
+    for (size_t k = 0; k < ARRAY_LEN(NOMINALS); k++) {
+        modelVariable variables[] = { { STATE(x1), .nominal = NOMINALS[k] } };
+        modelDefinition def = { .variables = variables, .numberOfVariables = 1, .numberOfStates = 1 };
+        TEST_ASSERT_EQUAL_DOUBLE(1.0, modelStateNominal(&def, 0));
+    }
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -318,6 +349,9 @@ int main(void) {
     RUN_TEST(test_variableMacros_deriveNameTypeAndRole);
     RUN_TEST(test_modelVariableAddress_pointsToTheStructField);
     RUN_TEST(test_modelVariableAddress_rejectsInvalidArguments);
+    RUN_TEST(test_modelStateNominal_isTheNominalOfTheState);
+    RUN_TEST(test_modelStateNominal_isOneWithoutNominal);
+    RUN_TEST(test_modelStateNominal_isOneForANominalThatIsNotPositive);
 
     return UNITY_END();
 }

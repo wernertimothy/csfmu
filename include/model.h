@@ -86,6 +86,23 @@ typedef enum {
 typedef void (*stateDerivativesFn)(modelInstance* model);
 
 /**
+ * @brief Function pointer type for computing the Jacobian of the state equation.
+ *
+ * Model-specific implementations compute the partial derivatives of
+ * dx/dt = f(t, x, u) with respect to the states, at model->time and the
+ * current states and inputs, and store them in model->jacobian row by row:
+ *
+ *     model->jacobian[i*nx + j] = df_i/dx_j
+ *
+ * where nx is the number of states. It must be the derivative of the state
+ * equation the model uses. A model without one gets the Jacobian by finite
+ * differences (see evaluateJacobian() in evaluate.h).
+ *
+ * @param model Pointer to the model instance containing current states and inputs
+ */
+typedef void (*jacobianFn)(modelInstance* model);
+
+/**
  * @brief Description of a numerical integration method.
  *
  * A model selects its method in the definition, e.g.
@@ -298,6 +315,13 @@ typedef struct {
  * Each model defines exactly one constant of this type, named
  * MODEL_DEFINITION. It is the single source of truth for the model's
  * variables, equations and integration settings.
+ *
+ * Naming of the model's functions: a function that computes a quantity is
+ * named get<Quantity> (getStateDerivatives, getOutputs, getJacobian), as in
+ * FMI (fmi2GetDerivatives), here and in the model instance, where the plain
+ * name is the quantity itself (model->stateDerivatives, model->outputs,
+ * model->jacobian). A function that performs an action is named by the
+ * action (calculateParameters, initialize).
  */
 typedef struct {
     const char* name;         /**< Model name */
@@ -322,6 +346,8 @@ typedef struct {
 
     stateDerivativesFn getStateDerivatives;  /**< dx/dt = f(t,x,u) */
     outputsFn          getOutputs;           /**< y = h(t,x,u) */
+    jacobianFn         getJacobian;          /**< df/dx (optional): NULL = finite differences
+                                                  (see evaluateJacobian() in evaluate.h) */
     const integratorDef* integrator;         /**< Numerical integration method, e.g. &RUNGE_KUTTA_4
                                                   (see integrator.h) */
     double             maxStepSize;          /**< Largest allowed integration step */
@@ -348,6 +374,8 @@ typedef struct {
  * - Work memory for the integrator, sized for the definition's integrator
  *   (content is undefined between calls; it is neither reset by resetModel()
  *   nor part of saveModelData())
+ * - Work memory for the Jacobian of the state equation and the solution of
+ *   linear systems of its size (the same rules apply)
  * - A buffer for rolling back a failed step (see stepStart)
  * - Function pointers for model equations and integration
  * - A message buffer that explains the last error (see modelError())
@@ -385,6 +413,14 @@ struct modelInstance {
                                                   * nx], NULL if it needs none. Sized by newModel() for the
                                                   definition's integrator: don't switch model->integrator to one
                                                   that needs more */
+    double* jacobian;                        /**< Jacobian df/dx [nx*nx], row by row (jacobian[i*nx + j] =
+                                                  df_i/dx_j), written by evaluateJacobian(). Work memory like
+                                                  scratch: NULL if the model has no states, neither reset by
+                                                  resetModel() nor part of the model data */
+    size_t* pivots;                          /**< Row interchanges of an LU decomposition of an nx x nx matrix
+                                                  [nx] (see luDecompose() in linalg.h). Work memory like jacobian */
+    double* jacobianScratch;                 /**< Work memory of evaluateJacobian() [nx]: the state derivatives
+                                                  at the unperturbed states. Work memory like jacobian */
     void* stepStart;                         /**< Model data at the start of the current step, written by
                                                   saveModelData() and used to roll back a failed step
                                                   [modelDataSize(def) bytes]. Not part of the model data */
@@ -392,6 +428,9 @@ struct modelInstance {
     const integratorDef* integrator;         /**< Numerical integration method (the definition's, bound by
                                                   resetModel()) */
     outputsFn getOutputs;                    /**< Function to compute y = h(t,x,u) */
+    jacobianFn getJacobian;                  /**< Function to compute df/dx (the definition's, bound by
+                                                  resetModel()), NULL = finite differences. A caller that replaces
+                                                  getStateDerivatives replaces or clears it, too */
     char message[MODEL_MESSAGE_SIZE];        /**< Reason of the last SIM_ERROR or SIM_DISCARD (see modelError(), modelDiscard()), "" if
                                                   none. Cleared by resetModel(), not part of the model data */
     char* resourcePath;                      /**< Absolute path of the folder with the model's data files
@@ -536,6 +575,25 @@ simStatus modelDiscard(modelInstance* model, const char* format, ...);
  * @return The name of the state's variable, or "?" if there is none
  */
 const char* modelStateName(const modelDefinition* def, size_t index);
+
+/**
+ * @brief Returns the nominal value of a state.
+ *
+ * The nominal is the typical magnitude of a state. It scales the increments
+ * of finite differences (see finiteDifferenceIncrement() in linalg.h). As in
+ * FMI 2.0.5 (section 2.2.3, nominal: "If not defined and no other information
+ * about the nominal value is available, then nominal = 1 is assumed"), a
+ * state without .nominal has the nominal 1. The build refuses a state whose
+ * nominal is negative (FMI 2.0.5, section 3.2.2: "it is required that
+ * x_nominal[i] > 0.0"); a definition that bypasses the build gets 1 for it.
+ *
+ * @param def   The model definition
+ * @param index Index of the state in the state vector (0 ... nx - 1)
+ *
+ * @return The .nominal of the state's variable if it is greater than 0,
+ *         otherwise 1 (also if there is no such state or def is NULL)
+ */
+double modelStateNominal(const modelDefinition* def, size_t index);
 
 /**
  * @brief Finds the first state that is NaN or infinite.

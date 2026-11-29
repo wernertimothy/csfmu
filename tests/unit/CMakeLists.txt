@@ -29,6 +29,8 @@ csfmu_unit_test(test_forwardEuler)
 csfmu_unit_test(test_rungeKutta4)
 csfmu_unit_test(test_rungeKutta)  # explicitRungeKuttaStep / Butcher tableaus / order conditions
 csfmu_unit_test(test_simulation)  # simulateTo / modelDiscard / model-layer result checks
+csfmu_unit_test(test_linalg)  # luDecompose / luSolve / finiteDifferenceIncrement
+csfmu_unit_test(test_jacobian)  # evaluateJacobian: the model's Jacobian and finite differences
 
 # Integrator time contract, checked by fmi2DoStep. The FMI wrapper is linked
 # against a model definition of the test itself (instead of the selected

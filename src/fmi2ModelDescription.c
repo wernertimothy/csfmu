@@ -25,6 +25,7 @@
  * Usage: generate_model_description <output file> <model identifier>
  */
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -496,6 +497,14 @@ static int validateDefinition(const modelDefinition* def, const char* modelIdent
                     fprintf(stderr, "error: state '%s' is declared more than once\n", variable->name);
                     problems++;
                 }
+            }
+
+            /* FMI 2.0.5, section 3.2.2: "it is required that x_nominal[i] > 0.0";
+               0 means not set (nominal 1, see modelStateNominal()) */
+            if (!(isfinite(variable->nominal) && variable->nominal >= 0.0)) {
+                fprintf(stderr, "error: state '%s' has .nominal = %g, but the nominal of a state must be "
+                                "greater than 0 (or 0 for none, which means 1)\n", variable->name, variable->nominal);
+                problems++;
             }
         }
 

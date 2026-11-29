@@ -301,6 +301,27 @@ void test_rejectsNumberOfStatesThatDiffersFromTheTable(void)
     TEST_ASSERT_EQUAL_INT(1, problems());
 }
 
+void test_rejectsNominalOfAStateThatIsNotPositive(void)
+{
+    /* FMI 2.0.5, section 3.2.2: "it is required that x_nominal[i] > 0.0" */
+    variables[X2].nominal = -1.0;
+    TEST_ASSERT_EQUAL_INT(1, problems());
+    setUp();
+    variables[X2].nominal = NAN;
+    TEST_ASSERT_EQUAL_INT(1, problems());
+    setUp();
+    variables[X2].nominal = INFINITY;
+    TEST_ASSERT_EQUAL_INT(1, problems());
+}
+
+void test_acceptsPositiveOrNoNominalOfAState(void)
+{
+    variables[X2].nominal = 0.0;  /* not set: nominal 1 */
+    TEST_ASSERT_EQUAL_INT(0, problems());
+    variables[X2].nominal = 300.0;
+    TEST_ASSERT_EQUAL_INT(0, problems());
+}
+
 /***************************************************
  * Enumerations
  ***************************************************/
@@ -574,6 +595,8 @@ int main(void)
     RUN_TEST(test_rejectsStateDeclaredTwice);
     RUN_TEST(test_rejectsUndeclaredState);
     RUN_TEST(test_rejectsNumberOfStatesThatDiffersFromTheTable);
+    RUN_TEST(test_rejectsNominalOfAStateThatIsNotPositive);
+    RUN_TEST(test_acceptsPositiveOrNoNominalOfAState);
 
     RUN_TEST(test_rejectsDeclaredTypeOnAVariableThatIsNoInteger);
     RUN_TEST(test_rejectsEnumerationWithoutName);

@@ -207,6 +207,9 @@ void ${camel}System(modelInstance* model);
 /* output equation */
 void ${camel}Outputs(modelInstance* model);
 
+/* Jacobian of the state equation, df/dx (optional) */
+void ${camel}Jacobian(modelInstance* model);
+
 #ifdef __cplusplus
 }
 #endif
@@ -254,9 +257,11 @@ const modelDefinition MODEL_DEFINITION = {
     .sizeOfOutputs  = sizeof(Outputs),
     .numberOfStates = NUMBER_OF_DOUBLES(States),
 
-    /* model equations */
+    /* model equations; the Jacobian is optional (without it, it is computed
+     * by finite differences of the state equation) */
     .getStateDerivatives = ${camel}System,
     .getOutputs          = ${camel}Outputs,
+    .getJacobian         = ${camel}Jacobian,
 
     /* method for numerical integration */
     .integrator  = &FORWARD_EULER,
@@ -314,6 +319,27 @@ void ${camel}Outputs(modelInstance* model)
     /* Output equals state (y = x) */
     out->y = x->x;
 }
+
+/**
+ * Integrator Jacobian: df/dx (optional)
+ *
+ * The partial derivatives of the state equation with respect to the states,
+ * row by row: model->jacobian[i*nx + j] = df_i/dx_j. Here:
+ *     d(k*u)/dx = 0
+ *
+ * Implementation notes:
+ * - Optional: without .getJacobian in variables.c, the Jacobian is computed by
+ *   finite differences of the state equation
+ * - It must be the derivative of the state equation above: change both
+ *   together
+ */
+void ${camel}Jacobian(modelInstance* model)
+{
+    double* J = model->jacobian;
+
+    /* dx/dt = k*u does not depend on x */
+    J[0] = 0.0;
+}
 """)
 
 EQUATIONS_CPP = Template("""\
@@ -367,6 +393,27 @@ void ${camel}Outputs(modelInstance* model)
 
     /* Output equals state (y = x) */
     out.y = x.x;
+}
+
+/**
+ * Integrator Jacobian: df/dx (optional)
+ *
+ * The partial derivatives of the state equation with respect to the states,
+ * row by row: model->jacobian[i*nx + j] = df_i/dx_j. Here:
+ *     d(k*u)/dx = 0
+ *
+ * Implementation notes:
+ * - Optional: without .getJacobian in variables.c, the Jacobian is computed by
+ *   finite differences of the state equation
+ * - It must be the derivative of the state equation above: change both
+ *   together
+ */
+void ${camel}Jacobian(modelInstance* model)
+{
+    double* J = model->jacobian;
+
+    /* dx/dt = k*u does not depend on x */
+    J[0] = 0.0;
 }
 
 }  /* extern "C" */
@@ -489,9 +536,11 @@ const modelDefinition MODEL_DEFINITION = {
     .sizeOfInternals = sizeof(Internals),
     .numberOfStates  = NUMBER_OF_DOUBLES(States),
 
-    /* model equations */
+    /* model equations; the Jacobian df/dx is optional: NULL = finite
+     * differences of the state equation (an empty function would give 0) */
     .getStateDerivatives = ${camel}System,
     .getOutputs          = ${camel}Outputs,
+    .getJacobian         = NULL,
 
     /* method for numerical integration */
     .integrator  = &FORWARD_EULER,

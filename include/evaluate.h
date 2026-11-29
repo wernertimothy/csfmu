@@ -1,12 +1,15 @@
 /**
  * @file evaluate.h
- * @brief The single entry point for the state derivatives dx/dt = f(t, x, u).
+ * @brief The single entry point for the state derivatives dx/dt = f(t, x, u)
+ *        and their Jacobian df/dx.
  *
  * Every part of the simulation that needs f calls evaluateDerivatives(),
  * never the model's state equation directly. That way the steps that later
  * tasks add in front of and behind the state equation (an input provider
  * that interpolates the inputs, the solution of algebraic equations, the
- * solution with a mass matrix) apply everywhere f is used.
+ * solution with a mass matrix) apply everywhere f is used. The same holds
+ * for the Jacobian: evaluateJacobian() takes the model's own or computes it
+ * by finite differences of evaluateDerivatives().
  *
  * FMI-agnostic: the model layer does not include an FMI header.
  */
@@ -34,6 +37,37 @@ extern "C" {
  *         model->message
  */
 simStatus evaluateDerivatives(modelInstance* model);
+
+/**
+ * @brief Computes the Jacobian df/dx at the current time, states and inputs.
+ *
+ * Writes the partial derivatives of the state equation with respect to the
+ * states into model->jacobian, row by row (jacobian[i*nx + j] = df_i/dx_j):
+ *
+ * - with the model's Jacobian (model->getJacobian, bound from
+ *   def->getJacobian) if it has one;
+ * - otherwise by forward differences, one column per state:
+ *
+ *       df/dx_j = (f(t, x + delta_j * e_j, u) - f(t, x, u)) / delta_j
+ *
+ *   with the increment delta_j = finiteDifferenceIncrement(x_j, nominal_j)
+ *   (linalg.h), scaled by the nominal of the state (modelStateNominal()).
+ *   This costs one evaluation of f per state, and the result is accurate to
+ *   about 1e-8 relative to the largest entry.
+ *
+ * Self-contained: it evaluates f(t, x, u) itself first, so a caller needs no
+ * evaluateDerivatives() before. On SIM_OK, model->stateDerivatives holds
+ * f(t, x, u) on return, with either source of the Jacobian. The states and
+ * the time are never changed: every perturbed state is set back exactly.
+ * A model without states has nothing to compute.
+ *
+ * @param model Pointer to the model instance
+ *
+ * @return SIM_OK, or the status of an evaluation of f that did not return
+ *         SIM_OK (at once; model->stateDerivatives and model->jacobian are
+ *         then undefined)
+ */
+simStatus evaluateJacobian(modelInstance* model);
 
 #ifdef __cplusplus
 }

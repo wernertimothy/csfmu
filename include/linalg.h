@@ -1,0 +1,89 @@
+/**
+ * @file linalg.h
+ * @brief Dense linear algebra and the increment of finite differences.
+ *
+ * Numerics on plain arrays: the functions know no model instance, so the
+ * same code serves every caller that solves a linear system or differences a
+ * function (the Jacobian of the state equation, see evaluateJacobian() in
+ * evaluate.h, and later the Newton iteration of algebraic equations and the
+ * derivatives of the outputs).
+ *
+ * Matrices are stored in full, row by row: element (i, j) of an n x n matrix
+ * a, counted from 0, is a[i*n + j], the layout of butcherTableau.a. None of
+ * the functions allocates memory; the caller provides it (a model instance
+ * has it in model->jacobian and model->pivots).
+ *
+ * FMI-agnostic: the model layer does not include an FMI header.
+ */
+
+#ifndef LINALG_H
+#define LINALG_H
+
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/**
+ * @brief Decomposes a square matrix into P*A = L*U with partial pivoting.
+ *
+ * In place: on return the strict lower triangle of a holds L (whose diagonal
+ * is 1 and not stored) and the upper triangle U. Column by column, the row
+ * with the largest magnitude in the column becomes the pivot row; pivots[k]
+ * is the row that was swapped with row k in step k (as LAPACK's dgetrf
+ * reports it, counted from 0). Solve with luSolve().
+ *
+ * A pivot that is exactly 0, or NaN or infinite, stops the decomposition:
+ * the matrix is singular, or contains a non-finite entry (which always
+ * reaches a pivot). A matrix that is only close to singular is decomposed;
+ * the caller judges the result (e.g. by an error estimate or the
+ * convergence of a Newton iteration).
+ *
+ * @param n      Order of the matrix (0 is allowed: nothing to do)
+ * @param a      Matrix [n*n], row-major, overwritten by L and U
+ * @param pivots Row interchanges [n]
+ *
+ * @return n on success, otherwise the index k (0 ... n - 1) of the step
+ *         whose pivot is 0 or not finite; a and pivots are then undefined
+ */
+size_t luDecompose(size_t n, double* a, size_t* pivots);
+
+/**
+ * @brief Solves A*x = b with the decomposition of luDecompose().
+ *
+ * @param n      Order of the matrix
+ * @param lu     L and U as luDecompose() left them in a [n*n]
+ * @param pivots Row interchanges from luDecompose() [n]
+ * @param b      Right-hand side [n], overwritten by the solution x
+ */
+void luSolve(size_t n, const double* lu, const size_t* pivots, double* b);
+
+/**
+ * @brief The increment of a forward difference in a variable x.
+ *
+ *     delta = sqrt(eps) * max(|x|, nominal)
+ *
+ * A forward difference (f(x + delta) - f(x)) / delta has a truncation error
+ * proportional to delta and a rounding error proportional to eps / delta;
+ * delta = sqrt(eps) * (scale of x) balances the two, which gives about half
+ * the digits of a double (relative error near 1e-8). The nominal sets the
+ * scale where x itself is small, e.g. 0, and keeps delta positive there.
+ *
+ * The returned increment is the one that x + delta actually takes in
+ * floating point, (x + delta) - x, so the difference quotient divides by the
+ * step that was taken and not by a rounded one.
+ *
+ * @param x       Value of the variable
+ * @param nominal Nominal value of the variable, > 0 (for a state:
+ *                modelStateNominal())
+ *
+ * @return The increment, > 0 for finite x
+ */
+double finiteDifferenceIncrement(double x, double nominal);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

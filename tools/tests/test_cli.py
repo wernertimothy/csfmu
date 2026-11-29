@@ -231,6 +231,9 @@ def test_new_model_has_sources_and_a_test(project) -> None:
     variables_c = (project / "src/models/my_model/variables.c").read_text()
     assert '.name        = "my_model"' in variables_c
     assert "myModelSystem" in variables_c
+    assert ".getJacobian         = myModelJacobian," in variables_c
+    equations = (project / "src/models/my_model/equations.c").read_text()
+    assert "void myModelJacobian(modelInstance* model)" in equations
 
 
 def test_new_cpp_model_has_cpp_equations(project) -> None:
@@ -250,6 +253,7 @@ def test_new_cpp_model_has_cpp_equations(project) -> None:
     assert 'extern "C" {' in equations
     assert "void myModelSystem(modelInstance* model)" in equations
     assert "void myModelOutputs(modelInstance* model)" in equations
+    assert "void myModelJacobian(modelInstance* model)" in equations
 
 
 def test_new_passes_cpp_on(project) -> None:
