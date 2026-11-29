@@ -15,6 +15,7 @@
 #include "model.h"
 #include "simulation.h"
 #include "integrator.h"
+#include "evaluate.h"
 
 /***************************************************
  * Test model: dx/dt = -x, y = 2*x, z = x + 1
@@ -101,6 +102,67 @@ static const integratorDef SCRATCH_3 = {
     .order          = 1,
 };
 
+/* Explicit Euler that chooses its own step: as much of the offered step as
+   preferredStep allows. Its first-same-as-last variant evaluates f at the
+   end of the step, as the contract asks of such a method */
+typedef enum {
+    TAKE_PREFERRED,  /* min(preferredStep, hMax), as the contract requires */
+    TAKE_TOO_LONG,   /* reports twice the offered step */
+    TAKE_NOTHING,    /* reports a step of 0 */
+    TAKE_NAN         /* reports a step of NaN */
+} adaptiveBehavior;
+
+static double preferredStep;
+static adaptiveBehavior takes;
+
+static simStatus adaptiveStep(modelInstance* m, double hMax, double* hTaken)
+{
+    if (integratorCalls < MAX_RECORDS) {
+        integratorTimes[integratorCalls] = m->time;
+        integratorSteps[integratorCalls] = hMax;
+    }
+    integratorCalls++;
+
+    double t0 = m->time;
+    double h = fmin(preferredStep, hMax);
+    m->states[0] += h * m->stateDerivatives[0];
+    m->time = t0 + h;
+    if (m->integrator->firstSameAsLast) {
+        evaluateDerivatives(m);
+    }
+
+    switch (takes) {
+        case TAKE_PREFERRED:
+            *hTaken = h;
+            break;
+        case TAKE_TOO_LONG:
+            *hTaken = 2.0 * hMax;
+            break;
+        case TAKE_NOTHING:
+            *hTaken = 0.0;
+            break;
+        case TAKE_NAN:
+            *hTaken = NAN;
+            break;
+    }
+    return SIM_OK;
+}
+
+static const integratorDef RECORDING_ADAPTIVE = {
+    .name     = "recording adaptive Euler",
+    .step     = adaptiveStep,
+    .order    = 1,
+    .adaptive = true,
+};
+
+static const integratorDef RECORDING_FSAL = {
+    .name            = "recording adaptive Euler, first same as last",
+    .step            = adaptiveStep,
+    .order           = 1,
+    .adaptive        = true,
+    .firstSameAsLast = true,
+};
+
 static const modelVariable VARIABLES[] = {
     { OUTPUT(y), .dependsOn = "" },
     { LOCAL(z) },
@@ -141,6 +203,8 @@ void setUp(void)
     nanOutput = nanLocal = forgetTime = false;
     stepFraction = 1.0;
     stepResult = SIM_OK;
+    preferredStep = INFINITY;
+    takes = TAKE_PREFERRED;
 
     model = newModel(&DEFINITION);
     before = malloc(modelDataSize(&DEFINITION));
@@ -400,6 +464,98 @@ void test_workMemory_isSizedForTheIntegrator(void)
 }
 
 /***************************************************
+ * Adaptive methods
+ ***************************************************/
+
+/* The test model with another integrator (the definition is static: the
+   model keeps a pointer to it until tearDown()) */
+static void useIntegrator(const integratorDef* integrator)
+{
+    static modelDefinition definition;
+    definition = DEFINITION;
+    definition.integrator = integrator;
+    freeModel(model);
+    model = newModel(&definition);
+}
+
+void test_adaptiveMethod_isOfferedMaxStepSizeOrWhatRemains(void)
+{
+    useIntegrator(&RECORDING_ADAPTIVE);
+
+    TEST_ASSERT_EQUAL_INT(SIM_OK, simulateTo(model, 0.25));
+
+    TEST_ASSERT_EQUAL_INT(3, integratorCalls);
+    TEST_ASSERT_EQUAL_DOUBLE(0.1, integratorSteps[0]);
+    TEST_ASSERT_EQUAL_DOUBLE(0.1, integratorSteps[1]);
+    TEST_ASSERT_TRUE(integratorSteps[2] == 0.25 - (0.1 + 0.1));
+    TEST_ASSERT_TRUE(model->time == 0.25);
+    TEST_ASSERT_TRUE(outputTime == 0.25);
+}
+
+void test_adaptiveMethod_mayTakeLessThanItIsOffered(void)
+{
+    useIntegrator(&RECORDING_ADAPTIVE);
+    preferredStep = 0.04;
+
+    TEST_ASSERT_EQUAL_INT(SIM_OK, simulateTo(model, 0.1));
+
+    /* every step starts where the one before ended, the last one takes what
+       remains and ends exactly at the end */
+    TEST_ASSERT_EQUAL_INT(3, integratorCalls);
+    TEST_ASSERT_EQUAL_DOUBLE(0.0, integratorTimes[0]);
+    TEST_ASSERT_TRUE(integratorTimes[1] == 0.04);
+    TEST_ASSERT_TRUE(integratorTimes[2] == 0.04 + 0.04);
+    TEST_ASSERT_TRUE(integratorSteps[1] == 0.1 - 0.04);
+    TEST_ASSERT_TRUE(integratorSteps[2] == 0.1 - (0.04 + 0.04));
+    TEST_ASSERT_TRUE(model->time == 0.1);
+    /* the derivatives are evaluated at the start of every step */
+    TEST_ASSERT_EQUAL_INT(3, derivativeCalls);
+    TEST_ASSERT_TRUE(derivativeTimes[2] == integratorTimes[2]);
+}
+
+void test_adaptiveStepOutsideTheOfferedStep_isAnError(void)
+{
+    const adaptiveBehavior broken[] = { TAKE_TOO_LONG, TAKE_NOTHING, TAKE_NAN };
+    for (size_t k = 0; k < ARRAY_LEN(broken); k++) {
+        useIntegrator(&RECORDING_ADAPTIVE);
+        takes = broken[k];
+
+        TEST_ASSERT_EQUAL_INT(SIM_ERROR, simulateTo(model, 0.1));
+        TEST_ASSERT_NOT_NULL_MESSAGE(strstr(model->message, "an adaptive step must be greater than 0 and at most 0.1"),
+                                     model->message);
+    }
+}
+
+void test_firstSameAsLast_evaluatesOnlyAtTheStartOfTheCall(void)
+{
+    useIntegrator(&RECORDING_FSAL);
+
+    /* 3 steps: f at the start of the call, then once at the end of every step */
+    TEST_ASSERT_EQUAL_INT(SIM_OK, simulateTo(model, 0.3));
+    TEST_ASSERT_EQUAL_INT(3, integratorCalls);
+    TEST_ASSERT_EQUAL_INT(1 + 3, derivativeCalls);
+    TEST_ASSERT_EQUAL_DOUBLE(0.0, derivativeTimes[0]);
+    TEST_ASSERT_TRUE(derivativeTimes[1] == integratorTimes[1]);
+    TEST_ASSERT_TRUE(derivativeTimes[2] == integratorTimes[2]);
+
+    /* the next call evaluates f afresh: the caller may have changed inputs */
+    TEST_ASSERT_EQUAL_INT(SIM_OK, simulateTo(model, 0.4));
+    TEST_ASSERT_EQUAL_INT(4 + 1 + 1, derivativeCalls);
+    TEST_ASSERT_TRUE(derivativeTimes[4] == 0.3);
+}
+
+void test_adaptiveMethod_nonFiniteState_isDiscarded_andRestoresAllModelData(void)
+{
+    useIntegrator(&RECORDING_ADAPTIVE);
+    saveModelData(model, before);
+    nanDerivativeAtCall = 1;  /* the second of three steps fails */
+
+    TEST_ASSERT_EQUAL_INT(SIM_DISCARD, simulateTo(model, 0.3));
+    TEST_ASSERT_EQUAL_INT(2, integratorCalls);
+    TEST_ASSERT_TRUE(modelDataUnchanged());
+}
+
+/***************************************************
  * Model-layer helpers
  ***************************************************/
 
@@ -450,6 +606,11 @@ int main(void)
     RUN_TEST(test_stepThatDiscards_restoresAllModelData);
     RUN_TEST(test_stepThatFails_isAnError_withoutRollback);
     RUN_TEST(test_workMemory_isSizedForTheIntegrator);
+    RUN_TEST(test_adaptiveMethod_isOfferedMaxStepSizeOrWhatRemains);
+    RUN_TEST(test_adaptiveMethod_mayTakeLessThanItIsOffered);
+    RUN_TEST(test_adaptiveStepOutsideTheOfferedStep_isAnError);
+    RUN_TEST(test_firstSameAsLast_evaluatesOnlyAtTheStartOfTheCall);
+    RUN_TEST(test_adaptiveMethod_nonFiniteState_isDiscarded_andRestoresAllModelData);
     RUN_TEST(test_modelDiscard_setsTheMessage);
     RUN_TEST(test_modelStateName_namesTheState);
     RUN_TEST(test_firstNonFinite_findsNothingInAFiniteModel);

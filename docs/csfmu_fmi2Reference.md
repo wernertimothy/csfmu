@@ -303,7 +303,7 @@ Informs the FMU about the simulation time window and numerical tolerances before
 |------|------|-------------|
 | `c` | `fmi2Component` | The FMU instance |
 | `toleranceDefined` | `fmi2Boolean` | Whether `tolerance` parameter is meaningful |
-| `tolerance` | `fmi2Real` | Relative tolerance for numerical integration, stored as `model->relTol`. Used by adaptive integrators; the fixed-step integrators (`FORWARD_EULER`, `RUNGE_KUTTA_4`) ignore it |
+| `tolerance` | `fmi2Real` | Relative tolerance for numerical integration, stored as `model->relTol`. `DORMAND_PRINCE_5` chooses its step size from it; the fixed-step integrators (`FORWARD_EULER`, `RUNGE_KUTTA_4`) ignore it |
 | `startTime` | `fmi2Real` | Start time of the experiment in seconds |
 | `stopTimeDefined` | `fmi2Boolean` | Whether `stopTime` parameter is meaningful |
 | `stopTime` | `fmi2Real` | Stop time of the experiment in seconds |
@@ -345,6 +345,7 @@ if (status != fmi2OK) {
 #### Notes
 - Must be called before `fmi2EnterInitializationMode`
 - **Tolerance**: a defined `tolerance` becomes `model->relTol`. One that is not finite and greater than zero is ignored: the function returns `fmi2Warning` (logged in `logStatusWarning`), and the default applies as if `toleranceDefined` were false. FMI 2.0 defines no range for the tolerance and allows a Co-Simulation FMU to ignore it, so this is no reason to fail. If `toleranceDefined` is false, `tolerance` is not read and the model's default applies: `defaultExperiment.tolerance` of the model definition, or `1e-6` (`MODEL_DEFAULT_TOLERANCE`) if the model suggests none. The last call before `fmi2EnterInitializationMode` counts, and `fmi2Reset` restores the default
+- **How the tolerance is used**: `DORMAND_PRINCE_5` takes, in every step, the longest step whose estimated error meets the relative tolerance and an absolute tolerance of `0.01 * tolerance * nominal` per state ("absoluteTolerance = nominal*tolerance*0.01", FMI 2.0.4, `nominal`). A tolerance below `100 * DBL_EPSILON` (about `2.2e-14`) is used as that value, the accuracy a step can reach
 - The start time, stop time and tolerance are written to the log (category `logEvents`)
 - Internally stores `startTime`, `stopTime`, and initializes the internal clock to `startTime`. The clock is the model's time `model->time`, so the equations `f(t,x,u)` and `h(t,x,u)` see `t = startTime` during initialization. Outputs are recomputed with the new time when they are read next
 - If `stopTimeDefined` is true, `stopTime` must be `>= startTime`, and [`fmi2DoStep`](#fmi2dostep) later refuses to step beyond it. If it is false, `stopTime` is ignored
@@ -1039,8 +1040,8 @@ The heart of co-simulation - advances the FMU's internal state from time `t` to 
 |--------|-----------|
 | `fmi2OK` | Step completed successfully |
 | `fmi2Warning` | Step completed, but `currentCommunicationPoint` differed from the FMU's internal clock by more than rounding (still within the tolerance). The FMU continued from `currentCommunicationPoint` (see [Time Validation](#time-validation)) |
-| `fmi2Discard` | The integration failed numerically (a state, a Real output or a Real local variable became NaN or infinite). The FMU was rolled back to `currentCommunicationPoint` |
-| `fmi2Error` | Invalid component, wrong state, step size not finite or not positive, time inconsistency, step ends behind the stop time, or the integrator left `model->time` at another time than the end of the sub-step (see [Algorithm](#algorithm-sub-stepping-for-numerical-stability)) |
+| `fmi2Discard` | The integration failed numerically (a state, a Real output or a Real local variable became NaN or infinite; with `DORMAND_PRINCE_5` also when its step size would have to fall below what the time can resolve, or the derivatives at the start of a step are not finite). The FMU was rolled back to `currentCommunicationPoint` |
+| `fmi2Error` | Invalid component, wrong state, step size not finite or not positive, time inconsistency, step ends behind the stop time, or the integrator took another step than allowed or left `model->time` at another time than the end of the sub-step (see [Algorithm](#algorithm-sub-stepping-for-numerical-stability)) |
 
 #### FMI State Requirements
 **Can be called in**: **Step Complete** (after `fmi2ExitInitializationMode`, before `fmi2Terminate`)
@@ -1062,13 +1063,20 @@ The step is computed by `simulateTo()` (`include/simulation.h`), the FMI-indepen
 
 2. **Remember the communication point**:
    - The internal clock is set to `currentCommunicationPoint` (see [Time Validation](#time-validation))
-   - The model data (time, tolerance, variables, states, derivatives, internals, initial guesses) are copied into a buffer that was allocated with the instance (`model->stepStart`), so nothing is allocated during the step
+   - The model data (time, tolerance, variables, states, derivatives, internals, initial guesses, integrator state) are copied into a buffer that was allocated with the instance (`model->stepStart`), so nothing is allocated during the step
 
 3. **Execute sub-steps**:
    - Take `numberOfSteps` steps of size `actualStepSize`
    - Each step: set `model->time = currentCommunicationPoint + k * actualStepSize` → compute derivatives → integrate states (the integrator sets the stage times itself)
    - After each sub-step: the integrator must have left `model->time` at the end of the sub-step (its contract in `include/model.h`), up to `1e-6` of the sub-step or rounding. Otherwise the integrator is broken, and the function fails with `fmi2Error`. The model keeps the values the integrator left, and the outputs are recomputed from them when they are read
    - After each sub-step: if a state is NaN or infinite, the integration has failed. The model data are restored from the buffer, so the FMU is back at `currentCommunicationPoint` (not at the last good sub-step). The function returns `fmi2Discard` and the FMU enters **Step Failed**
+
+   **With step-size control** (`DORMAND_PRINCE_5`) the sub-steps are not equal. Every sub-step is offered `min(maxStepSize, tEnd - t)`, and the integrator takes as much of it as its error estimate allows:
+   - It starts from the step size it suggested at the end of its last step (part of the FMU state); the first step after `fmi2Instantiate` or `fmi2Reset` estimates one from the derivatives
+   - An attempt whose error misses the tolerance (see [`fmi2SetupExperiment`](#fmi2setupexperiment)), or whose error estimate is not finite, is repeated from the start of the sub-step with a shorter step; the time does not advance
+   - The next sub-step starts where this one ended, and the one that takes all that remains ends exactly at `tEnd`
+   - The derivatives at the end of a sub-step are those at the start of the next, so they are evaluated once per communication step, at its start
+   - If the step would have to be shorter than `1e-14 * max(1, |t|)` (the resolution of the time), or the sub-steps do not reach `tEnd` within 10^9 steps, the integration has failed: the model data are restored and the function returns `fmi2Discard`. A short communication step is never such a failure: its sub-step is taken as it is
 
 4. **Update time and outputs** (only if all sub-steps succeeded):
    - Set the internal clock (`model->time`) to `tEnd` exactly
@@ -1077,11 +1085,11 @@ The step is computed by `simulateTo()` (`include/simulation.h`), the FMI-indepen
 
 **Why sub-stepping?** Explicit integrators like forward Euler have stability limits. For typical first-order systems, `maxStepSize = 1e-3` ensures stable integration even when the integration tool requests larger communication steps (e.g., 0.1 s).
 
-**Why equal sub-steps?** A full-steps-plus-remainder scheme needs a threshold below which the remainder is dropped, and the remainder step can be arbitrarily small. Equal steps need neither.
+**Why equal sub-steps?** A full-steps-plus-remainder scheme needs a threshold below which the remainder is dropped, and the remainder step can be arbitrarily small. Equal steps need neither. With step-size control the same is achieved by the integrator: a suggested step within 1 % of what remains takes all of it.
 
 #### Discarded Steps
 
-FMI 2.0 (section 4.2.2) lets a slave report with `fmi2Discard` that it could not compute the whole communication step. This FMU does so on numerical failure only, never to stop at an event. Numerical failure means that a state becomes NaN or infinite during a sub-step, or that a Real output or a Real local variable is NaN or infinite at the end of the step. Outputs that are computed between steps (when they are read after a set, or in `fmi2ExitInitializationMode`) are not checked; the next step then discards. The FMU always rolls back to `currentCommunicationPoint`, so the master sees:
+FMI 2.0 (section 4.2.2) lets a slave report with `fmi2Discard` that it could not compute the whole communication step. This FMU does so on numerical failure only, never to stop at an event. Numerical failure means that a state becomes NaN or infinite during a sub-step, that a Real output or a Real local variable is NaN or infinite at the end of the step, or, with step-size control, that the step size would have to fall below what the time can resolve. Outputs that are computed between steps (when they are read after a set, or in `fmi2ExitInitializationMode`) are not checked; the next step then discards. The FMU always rolls back to `currentCommunicationPoint`, so the master sees:
 
 | Query | Answer after a discarded step |
 |-------|-------------------------------|
@@ -1107,7 +1115,7 @@ if (fmi2DoStep(fmu, time, h, fmi2False) == fmi2Discard) {
 fmi2FreeFMUstate(fmu, &atStart);
 ```
 
-The integrator of this FMU works with sub-steps of a fixed size (see `maxStepSize`), so retrying with a smaller communication step size usually gives the same failure. The `fault_injection` model (`src/models/fault_injection/`) demonstrates the protocol. Its tests in `tests/models/fault_injection/test_discard.py` exercise every allowed and refused call.
+A fixed-step integrator works with sub-steps of a fixed size (see `maxStepSize`), and `DORMAND_PRINCE_5` already shortens its steps as far as the time resolves, so retrying with a smaller communication step size usually gives the same failure. The `fault_injection` model (`src/models/fault_injection/`) demonstrates the protocol. Its tests in `tests/models/fault_injection/test_discard.py` exercise every allowed and refused call.
 
 #### Time Validation
 
@@ -1192,7 +1200,7 @@ fmi2FreeInstance(fmu);
 - **Divergence discards the step**: A step that produces NaN or infinite states, Real outputs or Real local variables returns `fmi2Discard` and rolls the FMU back to the communication point (see [Discarded Steps](#discarded-steps)). Continue with `fmi2SetFMUstate`, `fmi2Reset` or `fmi2Terminate`
 - **Never pending**: The function returns `fmi2OK`, `fmi2Warning`, `fmi2Discard` or `fmi2Error`, never `fmi2Pending`
 - **Synchronous only**: Blocks until computation completes (`noSetFMUStatePriorToCurrentPoint` ignored)
-- **No variable step size within DoStep**: Uses fixed sub-steps (adaptive methods would require more complex integrators)
+- **Step size within DoStep**: Equal sub-steps of at most `maxStepSize` with `FORWARD_EULER` and `RUNGE_KUTTA_4`; sub-steps chosen from the tolerance, of at most `maxStepSize`, with `DORMAND_PRINCE_5`
 
 #### Configuration
 
@@ -1203,6 +1211,8 @@ Adjust in the model definition (`src/models/<model_name>/variables.c`):
 
 Smaller values → more stable but slower
 Larger values → faster but may diverge for stiff systems
+
+With `DORMAND_PRINCE_5`, `maxStepSize` only caps the steps the integrator chooses; the accuracy is set by the tolerance.
 
 ---
 
@@ -1326,7 +1336,7 @@ fmi2FreeFMUstate(fmu, &snapshot);
 - **The snapshot belongs to the caller**: It is not freed by `fmi2FreeInstance`. Free it with `fmi2FreeFMUstate`
 - **Initialize the pointer with NULL**: An uninitialized `fmi2FMUstate` would be taken for an existing snapshot
 - **One block of memory**: A snapshot is a single allocation without pointers. All snapshots of a model have the same size, which is why an existing one can be reused
-- **Contents**: the experiment (start and stop time), the state machine and all model data: the model's time, relative tolerance, parameters, inputs, outputs, states and state derivatives
+- **Contents**: the experiment (start and stop time), the state machine and all model data: the model's time, relative tolerance, parameters, inputs, outputs, states and state derivatives, and the state of the integrator (e.g. the step size `DORMAND_PRINCE_5` suggested last), so a restored FMU continues with the same steps
 
 ---
 

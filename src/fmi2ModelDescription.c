@@ -439,6 +439,14 @@ static int validateDefinition(const modelDefinition* def, const char* modelIdent
         fprintf(stderr, "error: model definition needs an integrator with a step function "
                         "(e.g. .integrator = &RUNGE_KUTTA_4, see integrator.h)\n");
         problems++;
+    } else if (def->integrator->firstSameAsLast && !def->integrator->adaptive) {
+        /* A fixed-step method starts step k at t + k*h from the integer k,
+           which differs from the time of its last stage by rounding, so the
+           last stage is not f at the start of the next step */
+        fprintf(stderr, "error: the integrator '%s' is marked firstSameAsLast, but only an adaptive "
+                        "integrator can be (set .adaptive = true, or leave firstSameAsLast false)\n",
+                def->integrator->name ? def->integrator->name : "(unnamed)");
+        problems++;
     }
     if (!(def->maxStepSize > 0.0)) {
         fprintf(stderr, "error: maxStepSize must be greater than zero\n");

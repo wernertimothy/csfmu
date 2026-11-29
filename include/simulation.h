@@ -25,17 +25,26 @@ extern "C" {
  * @brief Simulates a model instance from its current time to tEnd.
  *
  * Starts at model->time with the current states, inputs and parameters (the
- * inputs are held constant) and integrates to tEnd:
+ * inputs are held constant) and integrates to tEnd. How the interval is cut
+ * into integration steps depends on the model's integrator:
  *
- * - The interval [t, tEnd] is cut into the smallest number N of equal
- *   integration steps that are not larger than the model's maxStepSize, so
- *   h = (tEnd - t) / N. Step k starts at t + k*h, computed from the
- *   integer k, so rounding does not add up. If tEnd equals t (a step so
- *   short that t + h rounds to t), no integration step is taken.
+ * - A fixed-step method: the interval [t, tEnd] is cut into the smallest
+ *   number N of equal integration steps that are not larger than the model's
+ *   maxStepSize, so h = (tEnd - t) / N. Step k starts at t + k*h, computed
+ *   from the integer k, so rounding does not add up. The method must take
+ *   every step whole.
+ * - An adaptive method (integratorDef.adaptive): every step is offered
+ *   min(maxStepSize, tEnd - t), and the method takes as much of it as its
+ *   error estimate allows (at least something). The next step starts where
+ *   this one ended; a step that takes all that remains ends exactly at tEnd.
+ * - If tEnd equals t (a step so short that t + h rounds to t), no
+ *   integration step is taken.
  * - Before every integration step the state derivatives are evaluated at
  *   its start (evaluateDerivatives()), then the step() of the model's
- *   integrator advances the states. It must take the whole step and leave
- *   model->time at its end, up to rounding (the contract in integrator.h).
+ *   integrator advances the states and leaves model->time at the end of the
+ *   step, up to rounding (the contract in integrator.h). A first-same-as-last
+ *   method (integratorDef.firstSameAsLast) leaves f at the end of its step in
+ *   model->stateDerivatives, so only the first step of the call evaluates it.
  * - At the end model->time is exactly tEnd, and the outputs and local
  *   variables are evaluated there.
  *
@@ -63,14 +72,16 @@ extern "C" {
  * @return
  * - SIM_OK: the model is at tEnd, its outputs and local variables included.
  * - SIM_DISCARD: a state, a Real output or a Real local variable became NaN
- *   or infinite, or an integration step reported a numerical failure. The
- *   model is restored to its start (time, states, outputs, internals, ...:
- *   all model data, bit for bit), and model->message says what failed and
- *   when. The caller may retry, e.g. with a shorter step.
+ *   or infinite, an integration step reported a numerical failure (e.g. an
+ *   adaptive method whose step size fell below what it can resolve), or an
+ *   adaptive method did not reach tEnd within 10^9 steps. The model is
+ *   restored to its start (time, states, outputs, internals, the state of the
+ *   integrator, ...: all model data, bit for bit), and model->message says
+ *   what failed and when. The caller may retry, e.g. with a shorter step.
  * - SIM_ERROR: the call or the model is invalid (tEnd before the start or
- *   not finite, no integrator, maxStepSize not greater than 0, too many
- *   integration steps, an integrator that breaks its contract or reports an
- *   error); model->message has the reason.
+ *   not finite, no integrator, maxStepSize not greater than 0, more than
+ *   10^9 integration steps of at most maxStepSize, an integrator that breaks
+ *   its contract or reports an error); model->message has the reason.
  *   The model keeps the values it has at that point, for diagnosis: it is
  *   not restored.
  */

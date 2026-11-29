@@ -50,6 +50,31 @@ static const modelDefinition ONLY_STATES = { .numberOfStates = 2 };
 /* A model that consists of nothing but its internals */
 static const modelDefinition ONLY_INTERNALS = { .sizeOfInternals = sizeof(Internals) };
 
+/* An integrator that keeps memory from step to step (it is never stepped here) */
+typedef struct { double stepSizeGuess; int rejections; } IntegratorState;
+
+static const integratorDef WITH_STATE = {
+    .name        = "integrator with state",
+    .step        = NULL,
+    .sizeOfState = sizeof(IntegratorState),
+};
+
+/* The model of the other tests, integrated by WITH_STATE */
+static const modelDefinition WITH_INTEGRATOR_STATE = {
+    .name                = "test_model_with_integrator_state",
+    .variables           = VARIABLES,
+    .numberOfVariables   = ARRAY_LEN(VARIABLES),
+    .sizeOfParams        = sizeof(Params),
+    .sizeOfInputs        = sizeof(Inputs),
+    .sizeOfOutputs       = sizeof(Outputs),
+    .sizeOfLocals        = sizeof(Locals),
+    .sizeOfInternals     = sizeof(Internals),
+    .numberOfStates      = NUMBER_OF_DOUBLES(States),
+    .getStateDerivatives = stateEquation,
+    .getOutputs          = outputEquation,
+    .integrator          = &WITH_STATE,
+};
+
 static modelInstance* model;
 static void* buffer;
 
@@ -264,6 +289,54 @@ void test_modelData_handlesEmptyBlocks(void) {
     freeModel(m);
 }
 
+void test_modelDataSize_includesTheIntegratorState(void) {
+    TEST_ASSERT_EQUAL_size_t(modelDataSize(&DEFINITION) + sizeof(IntegratorState),
+                             modelDataSize(&WITH_INTEGRATOR_STATE));
+}
+
+void test_integratorState_isPartOfTheModelData(void) {
+    modelInstance* m = newModel(&WITH_INTEGRATOR_STATE);
+    void* data = malloc(modelDataSize(&WITH_INTEGRATOR_STATE));
+    IntegratorState* state = m->integratorState;
+
+    TEST_ASSERT_NOT_NULL(state);
+    changeEverything(m);
+    state->stepSizeGuess = 0.125;
+    state->rejections = 3;
+    saveModelData(m, data);
+    resetModel(m);
+    restoreModelData(m, data);
+
+    TEST_ASSERT_EQUAL_DOUBLE(0.125, state->stepSizeGuess);
+    TEST_ASSERT_EQUAL_INT(3, state->rejections);
+    /* the blocks before it keep their place: the integrator state comes last */
+    TEST_ASSERT_EQUAL_DOUBLE(93.0, m->states[1]);
+    assertInternalsChanged(m);
+    TEST_ASSERT_TRUE(m->hasInitialGuess);
+
+    free(data);
+    freeModel(m);
+}
+
+void test_resetModel_zeroesTheIntegratorState(void) {
+    modelInstance* m = newModel(&WITH_INTEGRATOR_STATE);
+    IntegratorState* state = m->integratorState;
+
+    state->stepSizeGuess = 0.125;
+    state->rejections = 3;
+    resetModel(m);
+
+    TEST_ASSERT_EQUAL_PTR(state, m->integratorState);  /* zeroed in place */
+    TEST_ASSERT_EQUAL_DOUBLE(0.0, state->stepSizeGuess);
+    TEST_ASSERT_EQUAL_INT(0, state->rejections);
+
+    freeModel(m);
+}
+
+void test_integratorWithoutState_hasNoIntegratorState(void) {
+    TEST_ASSERT_NULL(model->integratorState);
+}
+
 void test_modelData_handlesNull(void) {
     saveModelData(NULL, buffer);
     saveModelData(model, NULL);
@@ -285,6 +358,10 @@ int main(void) {
     RUN_TEST(test_resetModel_keepsTheInternalsBlock);
     RUN_TEST(test_modelData_handlesAModelWithOnlyInternals);
     RUN_TEST(test_modelData_handlesEmptyBlocks);
+    RUN_TEST(test_modelDataSize_includesTheIntegratorState);
+    RUN_TEST(test_integratorState_isPartOfTheModelData);
+    RUN_TEST(test_resetModel_zeroesTheIntegratorState);
+    RUN_TEST(test_integratorWithoutState_hasNoIntegratorState);
     RUN_TEST(test_modelData_handlesNull);
 
     return UNITY_END();

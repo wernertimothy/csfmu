@@ -133,6 +133,55 @@ static const butcherTableau SHIFTED_NODE_TABLEAU = { .stages = 1, .a = ZERO_A, .
 static const butcherTableau NO_STAGES_TABLEAU    = { .stages = 0, .a = ZERO_A, .b = ONE_B, .c = ZERO_A };
 static const butcherTableau NO_WEIGHTS_TABLEAU   = { .stages = 1, .a = ZERO_A, .b = NULL,  .c = ZERO_A };
 
+/* The Dormand-Prince tableau as fixed-step methods, to measure the order of
+   its weights b and of its embedded weights b^ (filled in by
+   setUpDormandPrinceFixtures(): the coefficients are only known at run time) */
+static butcherTableau DORMAND_PRINCE_5_FIXED_TABLEAU;
+static butcherTableau DORMAND_PRINCE_4_FIXED_TABLEAU;
+
+static void setUpDormandPrinceFixtures(void)
+{
+    DORMAND_PRINCE_5_FIXED_TABLEAU = DORMAND_PRINCE_5_TABLEAU;
+    DORMAND_PRINCE_4_FIXED_TABLEAU = DORMAND_PRINCE_5_TABLEAU;
+    DORMAND_PRINCE_4_FIXED_TABLEAU.b = DORMAND_PRINCE_5_TABLEAU.bHat;
+}
+
+static simStatus dormandPrince5FixedStep(modelInstance* model, double hMax, double* hTaken)
+{
+    *hTaken = hMax;
+    return explicitRungeKuttaStep(model, &DORMAND_PRINCE_5_FIXED_TABLEAU, hMax);
+}
+
+static simStatus dormandPrince4FixedStep(modelInstance* model, double hMax, double* hTaken)
+{
+    *hTaken = hMax;
+    return explicitRungeKuttaStep(model, &DORMAND_PRINCE_4_FIXED_TABLEAU, hMax);
+}
+
+static const integratorDef DORMAND_PRINCE_5_FIXED = {
+    .name           = "Dormand-Prince weights b, fixed step",
+    .step           = dormandPrince5FixedStep,
+    .scratchVectors = EXPLICIT_RUNGE_KUTTA_SCRATCH_VECTORS(7),
+    .order          = 5,
+};
+
+static const integratorDef DORMAND_PRINCE_4_FIXED = {
+    .name           = "Dormand-Prince embedded weights b^, fixed step",
+    .step           = dormandPrince4FixedStep,
+    .scratchVectors = EXPLICIT_RUNGE_KUTTA_SCRATCH_VECTORS(7),
+    .order          = 4,
+};
+
+/* A descriptor marked first same as last, for tableaus that are and are not */
+static const integratorDef MARKED_FIRST_SAME_AS_LAST = {
+    .name            = "marked first same as last",
+    .step            = dormandPrince5FixedStep,
+    .scratchVectors  = EXPLICIT_RUNGE_KUTTA_SCRATCH_VECTORS(7),
+    .order           = 5,
+    .adaptive        = true,
+    .firstSameAsLast = true,
+};
+
 /* A descriptor whose work memory is too small for its tableau */
 static simStatus missizedStep(modelInstance* model, double hMax, double* hTaken)
 {
@@ -195,6 +244,7 @@ static modelInstance* model;
 void setUp(void)
 {
     model = NULL;
+    setUpDormandPrinceFixtures();
 }
 
 void tearDown(void)
@@ -217,13 +267,27 @@ static bool near(double value, double expected)
     return fabs(value - expected) <= COEFFICIENT_TOLERANCE;
 }
 
+/* y = A x for the coefficient matrix A of a tableau */
+static void multiplyByA(const butcherTableau* tableau, const double* x, double* y)
+{
+    for (size_t i = 0; i < tableau->stages; i++) {
+        y[i] = 0.0;
+        for (size_t j = 0; j < tableau->stages; j++) {
+            y[i] += a(tableau, i, j) * x[j];
+        }
+    }
+}
+
 /**
- * Highest order p <= 4 whose order conditions (one per rooted tree, Butcher)
+ * Highest order p <= 5 whose order conditions (one per rooted tree, Butcher)
  * the tableau meets:
  *   p = 1: sum b = 1
  *   p = 2: sum b c = 1/2
  *   p = 3: sum b c^2 = 1/3, sum b A c = 1/6
  *   p = 4: sum b c^3 = 1/4, sum b c A c = 1/8, sum b A c^2 = 1/12, sum b A A c = 1/24
+ *   p = 5: sum b c^4 = 1/5, sum b c^2 A c = 1/10, sum b c A c^2 = 1/15,
+ *          sum b c A A c = 1/30, sum b (A c)^2 = 1/20, sum b A c^3 = 1/20,
+ *          sum b A (c A c) = 1/40, sum b A A c^2 = 1/60, sum b A A A c = 1/120
  */
 static int orderOf(const butcherTableau* tableau)
 {
@@ -232,22 +296,26 @@ static int orderOf(const butcherTableau* tableau)
     const double* b = tableau->b;
     const double* c = tableau->c;
 
-    double Ac[MAX_STAGES] = { 0 };
-    double Ac2[MAX_STAGES] = { 0 };
+    double c2[MAX_STAGES] = { 0 }, c3[MAX_STAGES] = { 0 };
     for (size_t i = 0; i < s; i++) {
-        for (size_t j = 0; j < s; j++) {
-            Ac[i] += a(tableau, i, j) * c[j];
-            Ac2[i] += a(tableau, i, j) * c[j] * c[j];
-        }
+        c2[i] = c[i] * c[i];
+        c3[i] = c[i] * c[i] * c[i];
     }
-    double AAc[MAX_STAGES] = { 0 };
+    double Ac[MAX_STAGES], Ac2[MAX_STAGES], Ac3[MAX_STAGES], AAc[MAX_STAGES], AAc2[MAX_STAGES], AAAc[MAX_STAGES];
+    multiplyByA(tableau, c, Ac);
+    multiplyByA(tableau, c2, Ac2);
+    multiplyByA(tableau, c3, Ac3);
+    multiplyByA(tableau, Ac, AAc);
+    multiplyByA(tableau, Ac2, AAc2);
+    multiplyByA(tableau, AAc, AAAc);
+    double cAc[MAX_STAGES] = { 0 };
     for (size_t i = 0; i < s; i++) {
-        for (size_t j = 0; j < s; j++) {
-            AAc[i] += a(tableau, i, j) * Ac[j];
-        }
+        cAc[i] = c[i] * Ac[i];
     }
+    double AcAc[MAX_STAGES];
+    multiplyByA(tableau, cAc, AcAc);
 
-    double conditions[8] = { 0 };
+    double conditions[17] = { 0 };
     for (size_t i = 0; i < s; i++) {
         conditions[0] += b[i];
         conditions[1] += b[i] * c[i];
@@ -257,6 +325,15 @@ static int orderOf(const butcherTableau* tableau)
         conditions[5] += b[i] * c[i] * Ac[i];
         conditions[6] += b[i] * Ac2[i];
         conditions[7] += b[i] * AAc[i];
+        conditions[8] += b[i] * c[i] * c[i] * c[i] * c[i];
+        conditions[9] += b[i] * c[i] * c[i] * Ac[i];
+        conditions[10] += b[i] * c[i] * Ac2[i];
+        conditions[11] += b[i] * c[i] * AAc[i];
+        conditions[12] += b[i] * Ac[i] * Ac[i];
+        conditions[13] += b[i] * Ac3[i];
+        conditions[14] += b[i] * AcAc[i];
+        conditions[15] += b[i] * AAc2[i];
+        conditions[16] += b[i] * AAAc[i];
     }
 
     if (!near(conditions[0], 1.0)) {
@@ -272,7 +349,15 @@ static int orderOf(const butcherTableau* tableau)
         !near(conditions[7], 1.0 / 24.0)) {
         return 3;
     }
-    return 4;
+    const double fifthOrder[9] = {
+        1.0 / 5.0, 1.0 / 10.0, 1.0 / 15.0, 1.0 / 30.0, 1.0 / 20.0, 1.0 / 20.0, 1.0 / 40.0, 1.0 / 60.0, 1.0 / 120.0,
+    };
+    for (size_t k = 0; k < ARRAY_LEN(fifthOrder); k++) {
+        if (!near(conditions[8 + k], fifthOrder[k])) {
+            return 4;
+        }
+    }
+    return 5;
 }
 
 /* The structure every explicit tableau has: c_1 = 0, zeros on and above the
@@ -352,6 +437,9 @@ void test_builtInTableaus_haveTheOrderOfTheirDescriptor(void)
 {
     TEST_ASSERT_EQUAL_INT(FORWARD_EULER.order, orderOf(&FORWARD_EULER_TABLEAU));
     TEST_ASSERT_EQUAL_INT(RUNGE_KUTTA_4.order, orderOf(&RUNGE_KUTTA_4_TABLEAU));
+    TEST_ASSERT_EQUAL_INT(DORMAND_PRINCE_5.order, orderOf(&DORMAND_PRINCE_5_TABLEAU));
+    /* the embedded weights: the order the step-size control is built on */
+    TEST_ASSERT_EQUAL_INT(DORMAND_PRINCE_5_TABLEAU.embeddedOrder, orderOf(&DORMAND_PRINCE_4_FIXED_TABLEAU));
 }
 
 void test_orderConditions_tellTheMethodsApart(void)
@@ -362,6 +450,10 @@ void test_orderConditions_tellTheMethodsApart(void)
     TEST_ASSERT_EQUAL_INT(2, orderOf(&MIDPOINT_TABLEAU));
     TEST_ASSERT_EQUAL_INT(3, orderOf(&KUTTA_3_TABLEAU));
     TEST_ASSERT_EQUAL_INT(4, orderOf(&THREE_EIGHTHS_TABLEAU));
+    /* order 5 tells the classic methods of order 4 apart from Dormand-Prince */
+    TEST_ASSERT_EQUAL_INT(4, orderOf(&RUNGE_KUTTA_4_TABLEAU));
+    TEST_ASSERT_EQUAL_INT(5, orderOf(&DORMAND_PRINCE_5_TABLEAU));
+    TEST_ASSERT_EQUAL_INT(4, orderOf(&DORMAND_PRINCE_4_FIXED_TABLEAU));
 }
 
 void test_tableaus_areExplicitAndConsistent(void)
@@ -371,6 +463,7 @@ void test_tableaus_areExplicitAndConsistent(void)
     assertExplicitAndConsistent(&MIDPOINT_TABLEAU);
     assertExplicitAndConsistent(&KUTTA_3_TABLEAU);
     assertExplicitAndConsistent(&THREE_EIGHTHS_TABLEAU);
+    assertExplicitAndConsistent(&DORMAND_PRINCE_5_TABLEAU);
 }
 
 void test_builtInDescriptors_haveTheWorkMemoryOfTheirTableau(void)
@@ -379,8 +472,31 @@ void test_builtInDescriptors_haveTheWorkMemoryOfTheirTableau(void)
                              FORWARD_EULER.scratchVectors);
     TEST_ASSERT_EQUAL_size_t(EXPLICIT_RUNGE_KUTTA_SCRATCH_VECTORS(RUNGE_KUTTA_4_TABLEAU.stages),
                              RUNGE_KUTTA_4.scratchVectors);
+    TEST_ASSERT_EQUAL_size_t(EXPLICIT_RUNGE_KUTTA_SCRATCH_VECTORS(DORMAND_PRINCE_5_TABLEAU.stages),
+                             DORMAND_PRINCE_5.scratchVectors);
     TEST_ASSERT_EQUAL_size_t(0, EXPLICIT_RUNGE_KUTTA_SCRATCH_VECTORS(1));
     TEST_ASSERT_EQUAL_size_t(4, EXPLICIT_RUNGE_KUTTA_SCRATCH_VECTORS(4));
+}
+
+void test_dormandPrince5_isAnAdaptiveFirstSameAsLastMethod(void)
+{
+    const butcherTableau* tableau = &DORMAND_PRINCE_5_TABLEAU;
+    size_t last = tableau->stages - 1;
+
+    TEST_ASSERT_EQUAL_size_t(7, tableau->stages);
+    TEST_ASSERT_NOT_NULL(tableau->bHat);
+    TEST_ASSERT_EQUAL_INT(4, tableau->embeddedOrder);
+    /* the last row of a is b bit for bit, at t + h: the last stage is f at the solution */
+    TEST_ASSERT_EQUAL_MEMORY(tableau->b, &tableau->a[last * tableau->stages], tableau->stages * sizeof(double));
+    TEST_ASSERT_TRUE(tableau->c[last] == 1.0);
+
+    TEST_ASSERT_TRUE(DORMAND_PRINCE_5.adaptive);
+    TEST_ASSERT_TRUE(DORMAND_PRINCE_5.firstSameAsLast);
+    TEST_ASSERT_EQUAL_size_t(sizeof(embeddedRungeKuttaState), DORMAND_PRINCE_5.sizeOfState);
+    /* the fixed-step methods keep no state */
+    TEST_ASSERT_FALSE(RUNGE_KUTTA_4.adaptive);
+    TEST_ASSERT_FALSE(RUNGE_KUTTA_4.firstSameAsLast);
+    TEST_ASSERT_EQUAL_size_t(0, RUNGE_KUTTA_4.sizeOfState);
 }
 
 /***************************************************
@@ -451,6 +567,17 @@ void test_methods_convergeWithTheirOrder(void)
 {
     /* slopes measured with a Python model of the same scheme: 2.07, 3.08, 4.07, 4.10 */
     const integratorDef* methods[] = { &MIDPOINT, &KUTTA_3, &THREE_EIGHTHS, &RUNGE_KUTTA_4 };
+    for (size_t k = 0; k < ARRAY_LEN(methods); k++) {
+        double order = convergenceOrder(methods[k]);
+        TEST_ASSERT_DOUBLE_WITHIN_MESSAGE(0.3, (double)methods[k]->order, order, methods[k]->name);
+    }
+}
+
+void test_dormandPrinceWeights_convergeWithTheirOrder(void)
+{
+    /* both weights of the tableau as fixed-step methods; slopes measured with
+       a Python model of the same scheme: 5.10 (b) and 4.05 (b^) */
+    const integratorDef* methods[] = { &DORMAND_PRINCE_5_FIXED, &DORMAND_PRINCE_4_FIXED };
     for (size_t k = 0; k < ARRAY_LEN(methods); k++) {
         double order = convergenceOrder(methods[k]);
         TEST_ASSERT_DOUBLE_WITHIN_MESSAGE(0.3, (double)methods[k]->order, order, methods[k]->name);
@@ -546,6 +673,21 @@ void test_engine_refusesATableauThatNeedsMoreWorkMemory(void)
     assertRefused(&RUNGE_KUTTA_4_TABLEAU, "work memory");
 }
 
+void test_engine_refusesAFirstSameAsLastMarkOnATableauThatIsNot(void)
+{
+    /* simulateTo() would start the next step with the last stage, which for
+       Runge-Kutta 4 is not f at the solution */
+    modelDefinition definition = FORCED_DECAY;
+    definition.integrator = &MARKED_FIRST_SAME_AS_LAST;
+    model = newModel(&definition);
+    assertRefused(&RUNGE_KUTTA_4_TABLEAU, "firstSameAsLast");
+
+    /* the same mark on a tableau that is first same as last is fine */
+    model->time = 0.0;
+    evaluateDerivatives(model);
+    TEST_ASSERT_EQUAL_INT(SIM_OK, explicitRungeKuttaStep(model, &DORMAND_PRINCE_5_TABLEAU, 0.1));
+}
+
 void test_simulateTo_reportsTheRefusalOfTheEngine(void)
 {
     /* the engine's reason reaches the caller, and the error keeps the values */
@@ -570,12 +712,14 @@ int main(void)
     RUN_TEST(test_orderConditions_tellTheMethodsApart);
     RUN_TEST(test_tableaus_areExplicitAndConsistent);
     RUN_TEST(test_builtInDescriptors_haveTheWorkMemoryOfTheirTableau);
+    RUN_TEST(test_dormandPrince5_isAnAdaptiveFirstSameAsLastMethod);
 
     // The engine
     RUN_TEST(test_builtInDescriptors_stepWithTheirTableau);
     RUN_TEST(test_forwardEuler_isTheTextbookFormula);
     RUN_TEST(test_rungeKutta4_isTheTextbookFormulaToRounding);
     RUN_TEST(test_methods_convergeWithTheirOrder);
+    RUN_TEST(test_dormandPrinceWeights_convergeWithTheirOrder);
     RUN_TEST(test_stages_areEvaluatedAtTheirNodes);
     RUN_TEST(test_lastStage_staysInTheStateDerivatives);
     RUN_TEST(test_modelWithoutStates_onlyAdvancesTheTime);
@@ -585,6 +729,7 @@ int main(void)
     RUN_TEST(test_engine_refusesAnImplicitTableau);
     RUN_TEST(test_engine_refusesAFirstStageAwayFromTheStart);
     RUN_TEST(test_engine_refusesATableauThatNeedsMoreWorkMemory);
+    RUN_TEST(test_engine_refusesAFirstSameAsLastMarkOnATableauThatIsNot);
     RUN_TEST(test_simulateTo_reportsTheRefusalOfTheEngine);
 
     return UNITY_END();

@@ -28,6 +28,7 @@ csfmu_unit_test(test_resources)  # modelSetResourcePath / modelOpenFile
 csfmu_unit_test(test_forwardEuler)
 csfmu_unit_test(test_rungeKutta4)
 csfmu_unit_test(test_rungeKutta)  # explicitRungeKuttaStep / Butcher tableaus / order conditions
+csfmu_unit_test(test_embeddedRungeKutta)  # embeddedRungeKuttaStep / step-size control / DORMAND_PRINCE_5
 csfmu_unit_test(test_simulation)  # simulateTo / modelDiscard / model-layer result checks
 csfmu_unit_test(test_linalg)  # luDecompose / luSolve / finiteDifferenceIncrement
 csfmu_unit_test(test_jacobian)  # evaluateJacobian: the model's Jacobian and finite differences

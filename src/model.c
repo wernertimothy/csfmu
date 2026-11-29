@@ -30,6 +30,15 @@ static bool allocateBlock(void** block, size_t size)
 }
 
 /**
+ * Size in bytes of the state the definition's integrator keeps from step to
+ * step (modelInstance.integratorState), 0 without an integrator
+ */
+static size_t integratorStateSize(const modelDefinition* def)
+{
+    return def->integrator ? def->integrator->sizeOfState : 0;
+}
+
+/**
  * Implementation notes for newModel():
  * - Uses calloc() for the instance so that freeModel() can clean up a
  *   partially allocated instance (unallocated blocks are NULL)
@@ -37,6 +46,8 @@ static bool allocateBlock(void** block, size_t size)
  * - stepStart is never empty: the model data always contain time and relTol
  * - The work memory of the Jacobian is allocated for every model with
  *   states, whether its integrator needs it or not
+ * - The state of the integrator is sized by the definition's integrator, like
+ *   its work memory, but is part of the model data
  * - Start values and function pointers are set by resetModel()
  */
 modelInstance* newModel(const modelDefinition* def)
@@ -56,6 +67,7 @@ modelInstance* newModel(const modelDefinition* def)
        what the definition's integrator needs */
     size_t sizeOfStates = def->numberOfStates * sizeof(double);
     size_t scratchVectors = def->integrator ? def->integrator->scratchVectors : 0;
+    size_t sizeOfIntegratorState = integratorStateSize(def);
     size_t numberOfStates = def->numberOfStates;
     if (!allocateBlock(&model->params, def->sizeOfParams) ||
         !allocateBlock(&model->inputs, def->sizeOfInputs) ||
@@ -69,6 +81,7 @@ modelInstance* newModel(const modelDefinition* def)
         !allocateBlock((void**)&model->jacobian, numberOfStates * sizeOfStates) ||
         !allocateBlock((void**)&model->pivots, numberOfStates * sizeof(size_t)) ||
         !allocateBlock((void**)&model->jacobianScratch, sizeOfStates) ||
+        !allocateBlock(&model->integratorState, sizeOfIntegratorState) ||
         !allocateBlock(&model->stepStart, modelDataSize(def))) {
         freeModel(model);
         return NULL;
@@ -125,6 +138,13 @@ void resetModel(modelInstance* model)
         memset(model->states, 0, sizeOfStates);
         memset(model->stateDerivatives, 0, sizeOfStates);
         memset(model->initialGuess, 0, sizeOfStates);
+    }
+
+    /* The integrator starts without memory of earlier steps (e.g. no
+       step-size guess) */
+    size_t sizeOfIntegratorState = integratorStateSize(def);
+    if (sizeOfIntegratorState > 0) {
+        memset(model->integratorState, 0, sizeOfIntegratorState);
     }
 
     /* The next initialization takes new guesses */
@@ -457,7 +477,8 @@ static void copyModelData(modelInstance* model, char* buffer, bool save)
     position = copyBlock(position, model->internals, def->sizeOfInternals, save);
     position = copyBlock(position, model->locals, def->sizeOfLocals, save);
     position = copyBlock(position, model->initialGuess, sizeOfStates, save);
-    copyBlock(position, &model->hasInitialGuess, sizeof(bool), save);
+    position = copyBlock(position, &model->hasInitialGuess, sizeof(bool), save);
+    copyBlock(position, model->integratorState, integratorStateSize(def), save);
 }
 
 size_t modelDataSize(const modelDefinition* def)
@@ -468,7 +489,8 @@ size_t modelDataSize(const modelDefinition* def)
 
     /* states, state derivatives and initial guesses: 3 vectors of nx doubles */
     return 2 * sizeof(double) + def->sizeOfParams + def->sizeOfInputs + def->sizeOfOutputs +
-           3 * def->numberOfStates * sizeof(double) + def->sizeOfInternals + def->sizeOfLocals + sizeof(bool);
+           3 * def->numberOfStates * sizeof(double) + def->sizeOfInternals + def->sizeOfLocals + sizeof(bool) +
+           integratorStateSize(def);
 }
 
 /**
@@ -606,6 +628,7 @@ void freeModel(modelInstance* model)
     free(model->jacobian);
     free(model->pivots);
     free(model->jacobianScratch);
+    free(model->integratorState);
     free(model->stepStart);
     free(model->resourcePath);
 

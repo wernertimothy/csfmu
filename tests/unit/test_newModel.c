@@ -77,6 +77,9 @@ void test_newModel_allocatesMemory(void) {
     /* the work memory is what the integrator needs: FORWARD_EULER needs none
        (RUNGE_KUTTA_4 gets its 4 vectors, see test_rungeKutta4.c) */
     TEST_ASSERT_NULL(model->scratch);
+    /* FORWARD_EULER keeps nothing from step to step (an integrator that does
+       gets its state, see test_modelData.c) */
+    TEST_ASSERT_NULL(model->integratorState);
     /* the work memory of the Jacobian, for every model with states */
     TEST_ASSERT_NOT_NULL(model->jacobian);
     TEST_ASSERT_NOT_NULL(model->pivots);

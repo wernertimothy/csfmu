@@ -114,15 +114,25 @@ typedef struct integratorDef {
 
     /**
      * Takes one step from model->time of at most hMax and writes its length
-     * to *hTaken (a fixed-step method takes hMax). Returns SIM_OK, or the
-     * status of a failed evaluation of the state derivatives. See integrator.h
-     * for the contract.
+     * to *hTaken (a fixed-step method takes hMax, an adaptive one may take
+     * less). Returns SIM_OK, or the status of a failed evaluation of the state
+     * derivatives. See integrator.h for the contract.
      */
     simStatus (*step)(modelInstance* model, double hMax, double* hTaken);
 
     size_t scratchVectors;  /**< Vectors of length nx the method needs as work memory
                                  (modelInstance.scratch), allocated once by newModel() */
     int order;              /**< Order of accuracy of the method */
+
+    bool adaptive;          /**< The method chooses its own step size: simulateTo() offers steps of
+                                 at most min(maxStepSize, tEnd - t) and accepts shorter ones.
+                                 false (default): a fixed-step method, which takes every step whole */
+    bool firstSameAsLast;   /**< After a step, model->stateDerivatives holds f at the new time and
+                                 states, so simulateTo() does not evaluate f again before the next
+                                 step of the same call. Adaptive methods only (the build checks it) */
+    size_t sizeOfState;     /**< Bytes of memory the method keeps from step to step
+                                 (modelInstance.integratorState), e.g. its step-size guess.
+                                 Zeroed by resetModel() and part of the model data; 0 = none */
 } integratorDef;
 
 /**
@@ -374,6 +384,8 @@ typedef struct {
  * - Work memory for the integrator, sized for the definition's integrator
  *   (content is undefined between calls; it is neither reset by resetModel()
  *   nor part of saveModelData())
+ * - The state of the integrator, which it keeps from step to step (e.g. a
+ *   step-size guess): zeroed by resetModel() and part of saveModelData()
  * - Work memory for the Jacobian of the state equation and the solution of
  *   linear systems of its size (the same rules apply)
  * - A buffer for rolling back a failed step (see stepStart)
@@ -421,6 +433,11 @@ struct modelInstance {
                                                   [nx] (see luDecompose() in linalg.h). Work memory like jacobian */
     double* jacobianScratch;                 /**< Work memory of evaluateJacobian() [nx]: the state derivatives
                                                   at the unperturbed states. Work memory like jacobian */
+    void* integratorState;                   /**< Memory the integrator keeps from step to step
+                                                  [def->integrator->sizeOfState bytes], e.g. the step-size
+                                                  guess of an adaptive method; NULL if it keeps none. Zeroed by
+                                                  resetModel() and part of the model data, so a restored
+                                                  snapshot continues with the same steps */
     void* stepStart;                         /**< Model data at the start of the current step, written by
                                                   saveModelData() and used to roll back a failed step
                                                   [modelDataSize(def) bytes]. Not part of the model data */
@@ -677,8 +694,9 @@ void* modelVariableAddress(modelInstance* model, size_t index);
  *
  * The data of a model are its time, its relative tolerance, its parameter,
  * input and output blocks, its states, its state derivatives, its internals,
- * its local variables and the initial guesses of its states (see
- * beginInitialization()).
+ * its local variables, the initial guesses of its states (see
+ * beginInitialization()) and the state of its integrator
+ * (modelInstance.integratorState).
  *
  * @param def Definition of the model
  *
@@ -692,8 +710,8 @@ size_t modelDataSize(const modelDefinition* def);
  *
  * Together with restoreModelData() this allows taking a snapshot of a model
  * and returning to it later. The buffer is a plain copy of the time, the
- * relative tolerance and the storage blocks (including the internals and the
- * initial guesses), so it
+ * relative tolerance and the storage blocks (including the internals, the
+ * initial guesses and the state of the integrator), so it
  * is only valid for the same model definition on the same platform. For the
  * same reason the internals hold plain values and fixed-size arrays only: a
  * pointer would be copied, not the memory it points to.

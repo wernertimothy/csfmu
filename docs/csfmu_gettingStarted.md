@@ -176,7 +176,7 @@ The model instance gives you access to the storage of your model:
 | Member | Type | Content |
 |--------|------|---------|
 | `model->time` | `double` | the current time **t** |
-| `model->relTol` | `double` | the relative tolerance of the experiment (read-only, used by adaptive integrators) |
+| `model->relTol` | `double` | the relative tolerance of the experiment (read-only; `DORMAND_PRINCE_5` chooses its step size from it) |
 | `model->params` | `void*` | your `Params` struct |
 | `model->inputs` | `void*` | your `Inputs` struct |
 | `model->outputs` | `void*` | your `Outputs` struct |
@@ -590,12 +590,19 @@ const modelDefinition MODEL_DEFINITION = {
 | `numberOfStates` | Number of states, `NUMBER_OF_DOUBLES(States)` |
 | `getStateDerivatives`, `getOutputs` | Your two equations |
 | `getJacobian` | Optional: the Jacobian of the state equation (see [Jacobian](#jacobian-optional)). Without it, it is computed by finite differences |
-| `integrator` | Numerical integration method: `&FORWARD_EULER` or `&RUNGE_KUTTA_4` (see `include/integrator.h`), or one of your own (see [How to add your own Integrator](#how-to-add-your-own-integrator)) |
-| `maxStepSize` | Maximum internal step size for stability |
+| `integrator` | Numerical integration method: `&FORWARD_EULER` or `&RUNGE_KUTTA_4` with a fixed step, or `&DORMAND_PRINCE_5`, which chooses its step size from the tolerance (see `include/integrator.h` and [Choosing the integrator](#choosing-the-integrator)), or one of your own (see [How to add your own Integrator](#how-to-add-your-own-integrator)) |
+| `maxStepSize` | Maximum internal step size: the step of a fixed-step method, the upper bound of the steps of `DORMAND_PRINCE_5` |
 | `calculateParameters`, `initialize` | Optional: computes the calculated parameters, and prepares the simulation (see [Initialization](#initialization)). `calculateParameters` is required if the model has calculated parameters |
 | `defaultExperiment` | Optional suggested simulation settings. Only the settings you give are published: the time window if `.stopTime` is greater than `.startTime`, `.tolerance` and `.stepSize` if they are greater than 0. Its `.tolerance` is also the relative tolerance the FMU uses when the integration tool defines none or an invalid one (`1e-6` if not set) |
 
 **Solver step size matters**: For systems like the Lorenz attractor, choose `maxStepSize` small enough to maintain numerical stability. The FMU will automatically subdivide larger simulation steps.
+
+#### Choosing the integrator
+
+- `FORWARD_EULER` and `RUNGE_KUTTA_4` take steps of a fixed size: every communication step is divided into equal steps of at most `maxStepSize`. You choose `maxStepSize` for the accuracy and stability you need. The tolerance of the experiment has no effect.
+- `DORMAND_PRINCE_5` chooses its step size itself: in every step it estimates the error and takes the longest step that meets the relative tolerance of the experiment (`model->relTol`, from `fmi2SetupExperiment` or `defaultExperiment.tolerance`) and an absolute tolerance of `0.01 * tolerance * nominal` per state. A step that is too inaccurate is repeated with a shorter one. Its steps are short where the solution changes fast and long where it is smooth, so it suits models whose time scales change during a run, and it reaches a given accuracy with fewer evaluations of the state equation. Set `.nominal` on states whose typical magnitude is far from 1. `maxStepSize` only caps its steps: set it large enough not to slow the method down, and small enough not to step over something your model does (e.g. a short pulse in time). The steps also end at every communication point.
+
+All three suit non-stiff systems. `arenstorf_orbit` is the worked example of `DORMAND_PRINCE_5`: a satellite orbit whose steps differ by orders of magnitude between the passes close to the moon and the slow arcs far out.
 
 #### Units (optional)
 
@@ -770,7 +777,7 @@ Before building your FMU, verify:
 
 ## How to add your own Integrator
 
-An integration method is described by an `integratorDef` (`include/model.h`): a name, a step function, the work memory it needs and its order. Most methods are **Runge-Kutta methods**, and for those you only write down their coefficients, the Butcher tableau: `FORWARD_EULER` and `RUNGE_KUTTA_4` in `src/integrator.c` are built that way. Any other method gets a step function of its own (see [Any other method](#any-other-method)).
+An integration method is described by an `integratorDef` (`include/model.h`): a name, a step function, the work memory it needs and its order, and for a method that chooses its step size, what it keeps from step to step. Most methods are **Runge-Kutta methods**, and for those you only write down their coefficients, the Butcher tableau: `FORWARD_EULER`, `RUNGE_KUTTA_4` and `DORMAND_PRINCE_5` in `src/integrator.c` are built that way. Any other method gets a step function of its own (see [Any other method](#any-other-method)).
 
 ### A Runge-Kutta method by its Butcher tableau
 
@@ -842,6 +849,56 @@ Things to know:
 3. **A tableau that does not fit is refused.** If it is not explicit, is incomplete or needs more work memory than the descriptor asks for, the first simulation step fails with an error that says why.
 4. **Check the coefficients.** A wrong digit in a tableau still gives a method, only of a lower order. Compare the convergence of your model against a known solution, as `tests/models/forced_pt1/test_time.py` does for `RUNGE_KUTTA_4`.
 
+### A Runge-Kutta method with step-size control
+
+An **embedded** method has a second row of weights `b^` that gives a solution of lower order from the same stages. The difference of the two estimates the error of the step, and `embeddedRungeKuttaStep()` chooses the step size from it: it repeats a step that misses the tolerance with a shorter one and suggests the length of the next. Here is the smallest such method, Heun-Euler 2(1) (Heun's method, order 2, with explicit Euler as the embedded method, order 1):
+
+```
+  0 |
+  1 | 1
+  --+---------
+    | 1/2  1/2      b
+    | 1    0        b^
+```
+
+```c
+static const double HEUN_EULER_A[]     = { 0.0, 0.0, 1.0, 0.0 };
+static const double HEUN_EULER_B[]     = { 0.5, 0.5 };
+static const double HEUN_EULER_B_HAT[] = { 1.0, 0.0 };  /* embedded weights */
+static const double HEUN_EULER_C[]     = { 0.0, 1.0 };
+
+static const butcherTableau HEUN_EULER_TABLEAU = {
+    .stages        = 2,
+    .a             = HEUN_EULER_A,
+    .b             = HEUN_EULER_B,
+    .c             = HEUN_EULER_C,
+    .bHat          = HEUN_EULER_B_HAT,
+    .embeddedOrder = 1,  /* order of the solution with b^ */
+};
+
+/* one step of at most hMax: the engine chooses its length */
+static simStatus heunEulerStep(modelInstance* model, double hMax, double* hTaken)
+{
+    return embeddedRungeKuttaStep(model, &HEUN_EULER_TABLEAU, hMax, hTaken);
+}
+
+static const integratorDef HEUN_EULER = {
+    .name           = "Heun-Euler 2(1)",
+    .step           = heunEulerStep,
+    .scratchVectors = EXPLICIT_RUNGE_KUTTA_SCRATCH_VECTORS(2),
+    .order          = 2,
+    .adaptive       = true,                               /* takes steps shorter than offered */
+    .sizeOfState    = sizeof(embeddedRungeKuttaState),    /* keeps its step-size guess */
+};
+```
+
+Things to know:
+
+1. **`.adaptive = true`** tells the simulation that the method may take less than the step it is offered. It offers `min(maxStepSize, what remains to the communication point)` every time.
+2. **The step-size guess is part of the FMU state.** `.sizeOfState` reserves `model->integratorState`, which is zeroed when the model is reset and saved with the FMU state, so a restored state continues with exactly the same steps.
+3. **First same as last.** If the last row of `a` equals `b` and the last node is 1, the last stage of a step is the derivative at its end, and the next step can start with it. Mark such a method with `.firstSameAsLast = true` to save one evaluation per step, as `DORMAND_PRINCE_5` does. The step refuses the mark on a tableau that is not, and the build refuses it on a method that is not adaptive.
+4. **Failures.** A step whose error estimate is not finite (a stage that cannot be evaluated) is repeated with a shorter step, like one that is too inaccurate. If the step would have to be shorter than the time can resolve, the FMU discards the communication step.
+
 ### Any other method
 
 A method that is not a Runge-Kutta method gets a step function of its own, which takes one step from the current time:
@@ -853,8 +910,9 @@ The contract is (see `include/integrator.h`):
 * On entry **model->time** is the time **t** at the start of the step, and **model->stateDerivatives** holds the derivatives at **t** and the current state: the simulation has evaluated them right before the call
 * The function updates **model->states** in-place with the result of the step and writes the length of the step to **\*hTaken**. A fixed-step method takes the whole step: `*hTaken = hMax`
 * If your method needs further derivative evaluations, set **model->states** and **model->time** to the values of that stage and call **evaluateDerivatives(model)** (`include/evaluate.h`), never the state equation directly. If it does not return `SIM_OK`, return that status at once. Setting the stage time matters: otherwise a model that depends on time loses the order of your method
-* On return **model->time** must be **t + \*hTaken**. The simulation checks this after every step: an integrator that takes another step or leaves another time (beyond rounding) makes the step fail with an error
-* Return `SIM_OK`. The content of **model->stateDerivatives** after the step does not matter: the derivatives are evaluated again at the start of the next step
+* On return **model->time** must be **t + \*hTaken**. The simulation checks this after every step: an integrator that takes another step or leaves another time (beyond rounding) makes the step fail with an error. A method with `.adaptive = true` may take a part of the step: `0 < *hTaken <= hMax`
+* Return `SIM_OK`. The content of **model->stateDerivatives** after the step does not matter: the derivatives are evaluated again at the start of the next step. A method with `.firstSameAsLast = true` instead leaves the derivatives at **t + \*hTaken** and the new states there, and the next step of the same communication step starts with them
+* What your method keeps from step to step (e.g. a step-size guess) goes into **model->integratorState**: `.sizeOfState` bytes, zero after a reset and part of the FMU state
 * For intermediate results use **model->scratch**. It holds as many vectors of length nx as your descriptor asks for (`scratchVectors`), allocated once per instance. Do not use variable-length arrays (`double k1[nx]`): MSVC does not support them
 * If your method needs the Jacobian (e.g. an implicit method), call **evaluateJacobian(model)** (`include/evaluate.h`) and pass a status other than `SIM_OK` on. It writes the model's [Jacobian](#jacobian-optional), or its finite differences, into **model->jacobian** (nx·nx, row by row), and leaves **model->stateDerivatives** at the derivatives of the current state. A linear system of that size is solved with **luDecompose()** and **luSolve()** (`include/linalg.h`), in place in **model->jacobian**, with **model->pivots** for the row interchanges. `luDecompose()` returns `nx` on success; any other value means the matrix is singular or not finite, and the step fails with `modelDiscard()`
 

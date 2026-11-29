@@ -164,6 +164,22 @@ void test_rejectsMissingEquations(void)
     TEST_ASSERT_EQUAL_INT(1, problems());
 }
 
+void test_rejectsFirstSameAsLastWithoutAdaptive(void)
+{
+    /* only used in this test, so they need not outlive it */
+    const integratorDef FIXED_FSAL = {
+        .name = "fixed-step FSAL", .step = FORWARD_EULER.step, .order = 1, .firstSameAsLast = true,
+    };
+    const integratorDef ADAPTIVE_FSAL = {
+        .name = "adaptive FSAL", .step = FORWARD_EULER.step, .order = 1, .adaptive = true, .firstSameAsLast = true,
+    };
+
+    def.integrator = &FIXED_FSAL;
+    TEST_ASSERT_EQUAL_INT(1, problems());
+    def.integrator = &ADAPTIVE_FSAL;
+    TEST_ASSERT_EQUAL_INT(0, problems());
+}
+
 void test_rejectsMaxStepSizeThatIsNotPositive(void)
 {
     def.maxStepSize = 0.0;
@@ -574,6 +590,7 @@ int main(void)
     RUN_TEST(test_rejectsNameThatIsNoIdentifier);
     RUN_TEST(test_rejectsNameThatDiffersFromTheIdentifier);
     RUN_TEST(test_rejectsMissingEquations);
+    RUN_TEST(test_rejectsFirstSameAsLastWithoutAdaptive);
     RUN_TEST(test_rejectsMaxStepSizeThatIsNotPositive);
     RUN_TEST(test_rejectsUnitWithoutName);
 
