@@ -37,26 +37,29 @@ turn T / (2*pi) = 2.72 times, so seen from outside the satellite does not
 return to where it started.
 
 Usage:
-    python examples/example_arenstorf_orbit.py
-    python examples/example_arenstorf_orbit.py --save arenstorf_orbit.gif
+    uv run python examples/arenstorf_orbit/example_arenstorf_orbit.py
+    uv run python examples/arenstorf_orbit/example_arenstorf_orbit.py --save docs/figures/arenstorf_orbit.gif
 
 --save writes the movie to a file instead of showing it: a .gif needs nothing
 else, other formats (e.g. .mp4) need ffmpeg.
 """
 
 import argparse
+from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
 from fmpy import read_model_description, simulate_fmu
 from matplotlib import animation
 
-# Path to the FMU (built with: uv run csfmu build arenstorf_orbit)
-fmu_path = "build/arenstorf_orbit.fmu"
+# The FMU (built with: uv run csfmu build arenstorf_orbit), found from this script
+fmu_path = str(Path(__file__).resolve().parents[2] / "build" / "arenstorf_orbit.fmu")
 
 PERIOD = 17.0652165601579625588917206249
 PERIODS = 3
-FRAMES_PER_PERIOD = 400
+OUTPUTS_PER_PERIOD = 400  # communication points per period
+STRIDE = 6  # the movie shows every STRIDE-th of them
+FPS = 20
 TOLERANCES = {"tolerance 1e-9": 1e-9, "tolerance 1e-6": 1e-6}
 COLORS = {"tolerance 1e-9": "tab:blue", "tolerance 1e-6": "tab:orange"}
 
@@ -91,7 +94,7 @@ start = np.array(
     ]
 )
 
-# Simulate both tolerances; every frame of the movie is a communication point
+# Simulate both tolerances; the frames of the movie are communication points
 runs = {}
 for label, tolerance in TOLERANCES.items():
     result = simulate_fmu(
@@ -99,7 +102,7 @@ for label, tolerance in TOLERANCES.items():
         stop_time=PERIODS * PERIOD,
         relative_tolerance=tolerance,
         output=["x", "y", "vx", "vy"],
-        output_interval=PERIOD / FRAMES_PER_PERIOD,
+        output_interval=PERIOD / OUTPUTS_PER_PERIOD,
     )
     # a dict of arrays, so that the inertial coordinates can be added below
     runs[label] = {name: result[name] for name in result.dtype.names}
@@ -126,7 +129,7 @@ moon = ((1.0 - mu) * cos_t, (1.0 - mu) * sin_t)
 
 # ── Animation ────────────────────────────────────────────────────────────────
 
-fig, (ax_rotating, ax_inertial) = plt.subplots(1, 2, figsize=(13, 6))
+fig, (ax_rotating, ax_inertial) = plt.subplots(1, 2, figsize=(11, 5))
 margin = 0.15
 
 
@@ -273,15 +276,20 @@ def update(i):
 
 
 anim = animation.FuncAnimation(
-    fig, update, init_func=init, frames=len(time), interval=20, blit=True
+    fig,
+    update,
+    init_func=init,
+    frames=range(0, len(time), STRIDE),
+    interval=1000 / FPS,
+    blit=True,
 )
 fig.tight_layout()
 
 if args.save:
     writer = (
-        animation.PillowWriter(fps=40) if args.save.lower().endswith(".gif") else None
+        animation.PillowWriter(fps=FPS) if args.save.lower().endswith(".gif") else None
     )
-    anim.save(args.save, writer=writer, dpi=80)
+    anim.save(args.save, writer=writer, dpi=60)
     print(f"Movie written to {args.save}")
 else:
     plt.show()

@@ -54,13 +54,13 @@ How to write the two equations is explained in [getting started](csfmu_gettingSt
 
 ## Demo models
 
-The repository ships demo models, each of which showcases a certain feature. Use them as worked examples for your own model. Every model has its own tests under `tests/models/<model>/`.
+The repository ships demo models, each of which showcases a certain feature. Use them as worked examples for your own model. Every model has its own tests under `tests/models/<model>/`, and some have an animated example under `examples/<model>/` (see the [list of examples](../examples/README.md)).
 
 | Model | Showcases |
 |-------|-----------|
-| [`first_order`](../src/models/first_order/) | The simplest model: a linear first-order lag, integrated with explicit Euler. It is the default model of the build and the tests |
-| [`mass_spring_damper`](../src/models/mass_spring_damper/) | A second-order system written as two first-order states. Outputs and states use the same field names, so the states are published under their own names with `STATE_AS` |
-| [`pendulum_on_cart`](../src/models/pendulum_on_cart/) | A nonlinear fourth-order system whose equations are written in C++ (`equations.cpp`) |
+| [`first_order`](../src/models/first_order/) | The simplest model: a linear first-order lag, integrated with explicit Euler. It is the default model of the build and the tests. [Example](../examples/first_order/) |
+| [`mass_spring_damper`](../src/models/mass_spring_damper/) | A second-order system written as two first-order states. Outputs and states use the same field names, so the states are published under their own names with `STATE_AS`. [Example](../examples/mass_spring_damper/) |
+| [`pendulum_on_cart`](../src/models/pendulum_on_cart/) | A nonlinear fourth-order system whose equations are written in C++ (`equations.cpp`). [Example](../examples/pendulum_on_cart/) |
 | [`typed_demo`](../src/models/typed_demo/) | `int` and `bool` parameters, inputs and outputs next to `double` ones, and a fixed parameter |
 | [`forced_pt1`](../src/models/forced_pt1/) | Explicit time dependence in both equations (`model->time`). The integrator evaluates every stage at its own time |
 | [`pi_controller`](../src/models/pi_controller/) | Direct feedthrough: its outputs react to an input as soon as it is set, without a simulation step (`.dependsOn`) |
@@ -68,6 +68,6 @@ The repository ships demo models, each of which showcases a certain feature. Use
 | [`thermal_mass`](../src/models/thermal_mass/) | A local variable (`Q_loss`, the heat loss to the ambient) that can be read but not set; a calculated parameter (`tau = R*C`); an initialization that can start in steady state (`init_mode`, an enumeration), with a state published as `initial="approx"` |
 | [`lookup_table_1d`](../src/models/lookup_table_1d/) | A model without states: a static map that interpolates its input in a table (clamped at both ends), with direct feedthrough. The table is a data file of the FMU (`resources/table.csv`), read by the initialization; its name is a String parameter (`table_file`). Before the initialization the output is NaN |
 | [`van_der_pol`](../src/models/van_der_pol/) | A nonlinear oscillator that settles on a limit cycle. It provides the Jacobian of its state equation (`.getJacobian`), which is otherwise computed by finite differences |
-| [`arenstorf_orbit`](../src/models/arenstorf_orbit/) | Step-size control (`DORMAND_PRINCE_5`): a satellite orbit around earth and moon whose steps are short close to the moon and long far out. Its accuracy follows the tolerance the integration tool sets |
+| [`arenstorf_orbit`](../src/models/arenstorf_orbit/) | Step-size control (`DORMAND_PRINCE_5`): a satellite orbit around earth and moon whose steps are short close to the moon and long far out. Its accuracy follows the tolerance the integration tool sets. [Example](../examples/arenstorf_orbit/) |
 
 When the template learns a new kind of model, this page and the list of demo models are extended.

@@ -133,7 +133,8 @@ The following files and folders are removed, as far as they exist:
   |------|---------|
   | `src/models/<model>/` | The model |
   | `tests/models/<model>/` | Its tests |
-  | `examples/example_<model>.py` | Its Python example |
+  | `examples/<model>/` | Its example |
+  | `docs/figures/<model>.gif` | The animation of its example |
   | `build/<model>/` | Its build folder |
   | `build/<model>.fmu` | Its FMU |
 
@@ -145,10 +146,15 @@ $ uv run csfmu rm mass_spring_damper
 This removes model 'mass_spring_damper':
   src/models/mass_spring_damper/
   tests/models/mass_spring_damper/
-  examples/example_mass_spring_damper.py
+  examples/mass_spring_damper/
+  docs/figures/mass_spring_damper.gif
+  build/mass_spring_damper/
+  build/mass_spring_damper.fmu
 These files still mention 'mass_spring_damper' and are not changed:
   .github/workflows/ci.yml
   docs/csfmu_gettingStarted.md
+  docs/csfmu_supportedModels.md
+  examples/README.md
   tests/integration/test_two_fmus.py
 Remove model 'mass_spring_damper'? [Y/n]
 ```

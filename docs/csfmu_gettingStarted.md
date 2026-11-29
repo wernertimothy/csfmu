@@ -11,7 +11,7 @@ The Project is structured as follows.
   | Directory | Contents |
   |-----------|----------|
   | `docs/` | References and documentation |
-  | `examples/` | Example implementations (see note below) |
+  | `examples/` | Examples, one folder per demo model (see note below) |
   | `external/` | Third-party dependencies (FMI headers, Unity) |
   | `include/` | Project header files |
   | `scripts/` | Build and packaging scripts |
@@ -19,7 +19,7 @@ The Project is structured as follows.
   | `src/models/` | **Model implementations (this is where you will add your model)** |
   | `tests/` | Unit and integration tests |
 
-**Note on examples:** The C examples (`example_model.c`, `example_fmu.c`) are self-contained references for the `first_order` model and only build when `-DMODEL=first_order` is selected. `example_model.c` simulates the model without FMI: it calls `simulateTo()` (`include/simulation.h`), which advances the model exactly as the FMU does in `fmi2DoStep`. Some models also have a Python example script (`examples/example_<model_name>.py`) that demonstrates simulation with fmpy.
+**Note on examples:** Every example lives in `examples/<model>/`: a script that simulates the model's FMU with fmpy and shows it as an animation, and a README that explains what it showcases and how the model is built (see the [list of examples](../examples/README.md)). The animations are also saved in `docs/figures/`. `examples/first_order/` also holds two C programs, which only build when `-DMODEL=first_order` is selected: `example_model.c` simulates the model without FMI, calling `simulateTo()` (`include/simulation.h`), which advances the model exactly as the FMU does in `fmi2DoStep`; `example_fmu.c` runs the FMU through the FMI 2.0 functions.
 
 ## Core principle of csfmu
 

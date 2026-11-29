@@ -1,13 +1,9 @@
-
 #==============================================================================
-# Model-specific C examples
-# Each example is self-contained and only builds for its target model.
+# Examples
+# Every example lives in examples/<model>/. C programs among them are built
+# together with their model only: examples/<model>/CMakeLists.txt, if any.
 #==============================================================================
 
-if(MODEL STREQUAL "first_order")
-    add_executable(example_model example_model.c)
-    target_link_libraries(example_model PRIVATE ${LIB_NAME}_static)
-
-    add_executable(example_fmu example_fmu.c)
-    target_link_libraries(example_fmu PRIVATE ${LIB_NAME}_static)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${MODEL}/CMakeLists.txt")
+    add_subdirectory(${MODEL})
 endif()

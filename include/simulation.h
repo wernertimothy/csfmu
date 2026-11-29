@@ -7,7 +7,7 @@
  * the integrator, checks the result and evaluates the outputs at the end.
  * The FMI wrapper only validates the arguments of the master and maps the
  * result to an FMI status; a standalone simulation calls simulateTo()
- * directly (see examples/example_model.c).
+ * directly (see examples/first_order/example_model.c).
  *
  * The model layer does not include an FMI header.
  */

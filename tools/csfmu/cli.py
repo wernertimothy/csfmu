@@ -248,7 +248,8 @@ def model_traces(root: Path, name: str) -> list[Path]:
     candidates = [
         root / "src" / "models" / name,
         root / "tests" / "models" / name,
-        root / "examples" / f"example_{name}.py",
+        root / "examples" / name,
+        root / "docs" / "figures" / f"{name}.gif",
         root / "build" / name,
         root / "build" / f"{name}.fmu",
     ]

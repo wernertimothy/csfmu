@@ -1049,7 +1049,7 @@ The heart of co-simulation - advances the FMU's internal state from time `t` to 
 
 #### Algorithm: Sub-Stepping for Numerical Stability
 
-The step is computed by `simulateTo()` (`include/simulation.h`), the FMI-independent part of the FMU that a standalone simulation calls directly (see `examples/example_model.c`). It integrates from `currentCommunicationPoint` to `tEnd = currentCommunicationPoint + communicationStepSize`, divided into the smallest number of **equal** sub-steps that are not larger than the model's `maxStepSize`:
+The step is computed by `simulateTo()` (`include/simulation.h`), the FMI-independent part of the FMU that a standalone simulation calls directly (see `examples/first_order/example_model.c`). It integrates from `currentCommunicationPoint` to `tEnd = currentCommunicationPoint + communicationStepSize`, divided into the smallest number of **equal** sub-steps that are not larger than the model's `maxStepSize`:
 
 1. **Calculate sub-steps**:
    ```c

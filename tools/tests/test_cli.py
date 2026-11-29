@@ -366,10 +366,28 @@ def test_rm_removes_every_trace_of_the_model(project, monkeypatch) -> None:
     create_model(project, "my_model")
     (project / "build" / "my_model").mkdir(parents=True)
     (project / "build" / "my_model.fmu").write_text("")
+    (project / "examples" / "my_model").mkdir(parents=True)
+    (project / "examples" / "my_model" / "example_my_model.py").write_text("")
+    (project / "docs" / "figures").mkdir(parents=True)
+    (project / "docs" / "figures" / "my_model.gif").write_text("")
     answer(monkeypatch, "y")
 
+    assert [
+        path.relative_to(project).as_posix()
+        for path in cli.model_traces(project, "my_model")
+    ] == [
+        "src/models/my_model",
+        "tests/models/my_model",
+        "examples/my_model",
+        "docs/figures/my_model.gif",
+        "build/my_model",
+        "build/my_model.fmu",
+    ]
     assert cli.remove(project, "my_model") == 0
     assert cli.model_traces(project, "my_model") == []
+    # the folders the examples and figures of other models live in stay
+    assert (project / "examples").is_dir()
+    assert (project / "docs" / "figures").is_dir()
 
 
 def test_rm_keeps_everything_if_not_confirmed(project, monkeypatch) -> None:
