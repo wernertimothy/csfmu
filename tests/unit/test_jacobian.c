@@ -1,7 +1,10 @@
 /**
- * Test of the Jacobian of the state equation (evaluateJacobian, see
- * include/evaluate.h): the model's own Jacobian, and the finite differences
- * that replace it, checked against the analytic Jacobian of van der Pol.
+ * Test of the Jacobian and the time derivative of the state equation
+ * (evaluateJacobian, evaluateTimeDerivative, see include/evaluate.h): the
+ * model's own, and the finite differences that replace them, checked
+ * against the analytic Jacobian of van der Pol and the analytic time
+ * derivative of a forced first-order system. The work memory exists only
+ * for an integrator marked .needsJacobian.
  *
  * The van der Pol oscillator of this test is a copy of the equations, not
  * the shipped model src/models/van_der_pol (unit tests use definitions of
@@ -58,6 +61,22 @@ static void vanDerPolJacobian(modelInstance* m)
 
 static void nothing(modelInstance* m) { (void)m; }
 
+/* An integrator that asks for the work memory of the Jacobian
+   (.needsJacobian): newModel() allocates it only then. The tests of this
+   file never take a step */
+static simStatus noStep(modelInstance* m, double hMax, double* hTaken)
+{
+    (void)m;
+    *hTaken = hMax;
+    return SIM_ERROR;
+}
+
+static const integratorDef WITH_JACOBIAN = {
+    .name          = "with Jacobian",
+    .step          = noStep,
+    .needsJacobian = true,
+};
+
 static const modelVariable VAN_DER_POL_VARIABLES[] = {
     { PARAM(mu), .start = 1.0 },
     { STATE(x1), .start = 2.0 },
@@ -73,7 +92,7 @@ static const modelDefinition VAN_DER_POL = {
     .getStateDerivatives = vanDerPolSystem,
     .getOutputs          = nothing,
     .getJacobian         = vanDerPolJacobian,
-    .integrator          = &RUNGE_KUTTA_4,
+    .integrator          = &WITH_JACOBIAN,
     .maxStepSize         = 0.01,
 };
 
@@ -118,7 +137,7 @@ static const modelDefinition RECORDING = {
     .numberOfStates      = NUMBER_OF_DOUBLES(States),
     .getStateDerivatives = recordingSystem,
     .getOutputs          = nothing,
-    .integrator          = &FORWARD_EULER,
+    .integrator          = &WITH_JACOBIAN,
     .maxStepSize         = 0.01,
 };
 
@@ -128,6 +147,55 @@ static const modelDefinition NO_STATES = {
     .getStateDerivatives = nothing,
     .getOutputs          = nothing,
     .integrator          = &FORWARD_EULER,
+    .maxStepSize         = 0.01,
+};
+
+/* Van der Pol with an integrator that does not ask for the work memory of
+   the Jacobian */
+static const modelDefinition WITHOUT_MEMORY = {
+    .name                = "van_der_pol_explicit",
+    .variables           = VAN_DER_POL_VARIABLES,
+    .numberOfVariables   = ARRAY_LEN(VAN_DER_POL_VARIABLES),
+    .sizeOfParams        = sizeof(Params),
+    .numberOfStates      = NUMBER_OF_DOUBLES(States),
+    .getStateDerivatives = vanDerPolSystem,
+    .getOutputs          = nothing,
+    .getJacobian         = vanDerPolJacobian,
+    .integrator          = &FORWARD_EULER,
+    .maxStepSize         = 0.01,
+};
+
+/***************************************************
+ * A model that depends on the time
+ *
+ *     dx/dt = -x + sin(omega*t),  df/dt = omega*cos(omega*t)
+ ***************************************************/
+
+#define OMEGA 6.283185307179586
+
+static void forcedSystem(modelInstance* m)
+{
+    m->stateDerivatives[0] = -m->states[0] + sin(OMEGA * m->time);
+}
+
+static void forcedTimeDerivative(modelInstance* m)
+{
+    m->timeDerivative[0] = OMEGA * cos(OMEGA * m->time);
+}
+
+static const modelVariable FORCED_VARIABLES[] = {
+    { .name = "x", .type = VAR_REAL, .role = VAR_STATE, .offset = 0, .size = sizeof(double) },
+};
+
+static const modelDefinition FORCED = {
+    .name                = "forced",
+    .variables           = FORCED_VARIABLES,
+    .numberOfVariables   = ARRAY_LEN(FORCED_VARIABLES),
+    .numberOfStates      = 1,
+    .getStateDerivatives = forcedSystem,
+    .getOutputs          = nothing,
+    .getTimeDerivative   = forcedTimeDerivative,
+    .integrator          = &WITH_JACOBIAN,
     .maxStepSize         = 0.01,
 };
 
@@ -333,6 +401,126 @@ void test_jacobian_solvesTheSystemOfABackwardEulerStep(void)
     }
 }
 
+/***************************************************
+ * The work memory
+ ***************************************************/
+
+void test_withoutTheWorkMemory_theJacobianIsRefused(void)
+{
+    modelInstance* m = newModel(&WITHOUT_MEMORY);
+    TEST_ASSERT_NULL(m->jacobian);
+
+    TEST_ASSERT_EQUAL_INT(SIM_ERROR, evaluateJacobian(m));
+    TEST_ASSERT_NOT_NULL(strstr(m->message, "set .needsJacobian = true"));
+    TEST_ASSERT_NOT_NULL(strstr(m->message, "'Forward Euler'"));
+
+    m->message[0] = '\0';
+    TEST_ASSERT_EQUAL_INT(SIM_ERROR, evaluateTimeDerivative(m));
+    TEST_ASSERT_NOT_NULL(strstr(m->message, "evaluateTimeDerivative()"));
+
+    freeModel(m);
+}
+
+/***************************************************
+ * The time derivative
+ ***************************************************/
+
+void test_newModel_bindsTheModelsTimeDerivative(void)
+{
+    modelInstance* m = newModel(&FORCED);
+
+    TEST_ASSERT_TRUE(m->getTimeDerivative == forcedTimeDerivative);
+    TEST_ASSERT_NOT_NULL(m->timeDerivative);
+    TEST_ASSERT_NOT_NULL(m->iterationMatrix);
+    TEST_ASSERT_NULL(model->getTimeDerivative);  /* van der Pol has none */
+
+    freeModel(m);
+}
+
+void test_evaluateTimeDerivative_usesTheModelsTimeDerivative(void)
+{
+    modelInstance* m = newModel(&FORCED);
+    m->time = 0.3;
+    m->states[0] = 2.0;
+    m->stateDerivatives[0] = NAN;
+
+    TEST_ASSERT_EQUAL_INT(SIM_OK, evaluateTimeDerivative(m));
+
+    /* bit for bit the formula, and f(t, x) left in the derivatives */
+    TEST_ASSERT_TRUE(m->timeDerivative[0] == OMEGA * cos(OMEGA * 0.3));
+    TEST_ASSERT_TRUE(m->stateDerivatives[0] == -2.0 + sin(OMEGA * 0.3));
+
+    freeModel(m);
+}
+
+void test_timeFiniteDifferences_matchTheAnalyticTimeDerivative(void)
+{
+    /* The increment grows with sqrt(|t|): far above the resolution of the
+     * time, and short against the period 1 of the forcing. Relative to the
+     * amplitude omega of df/dt the error is at most 4.5e-5 (measured: 8.7e-8
+     * at t = 0, 6.3e-10 at t = 1, 1.4e-6 at t = 1e3 and 4.5e-5 at t = 1e6,
+     * where the increment is 1.5e-5) */
+    static const double TIMES[] = { 0.0, 0.3, 1.0, 1e3 + 0.3, 1e6 + 0.3 };
+    modelInstance* m = newModel(&FORCED);
+
+    for (size_t k = 0; k < ARRAY_LEN(TIMES); k++) {
+        m->time = TIMES[k];
+        m->states[0] = 0.5;
+
+        m->getTimeDerivative = forcedTimeDerivative;
+        TEST_ASSERT_EQUAL_INT(SIM_OK, evaluateTimeDerivative(m));
+        double analytic = m->timeDerivative[0];
+
+        m->getTimeDerivative = NULL;
+        TEST_ASSERT_EQUAL_INT(SIM_OK, evaluateTimeDerivative(m));
+
+        TEST_ASSERT_TRUE_MESSAGE(fabs(m->timeDerivative[0] - analytic) <= 1e-4 * OMEGA,
+                                 "finite differences in time differ from the analytic df/dt");
+    }
+
+    freeModel(m);
+}
+
+void test_timeFiniteDifferences_leaveTimeStatesAndDerivativesAsTheyWere(void)
+{
+    modelInstance* m = newModel(&FORCED);
+    m->getTimeDerivative = NULL;
+    m->time = 1e6 + 0.3;
+    m->states[0] = 0.5;
+    m->stateDerivatives[0] = NAN;
+
+    TEST_ASSERT_EQUAL_INT(SIM_OK, evaluateTimeDerivative(m));
+
+    TEST_ASSERT_TRUE(m->time == 1e6 + 0.3);
+    TEST_ASSERT_TRUE(m->states[0] == 0.5);
+    TEST_ASSERT_TRUE(m->stateDerivatives[0] == -0.5 + sin(OMEGA * (1e6 + 0.3)));
+
+    freeModel(m);
+}
+
+void test_timeFiniteDifferences_ofAModelWithoutTime_areExactlyZero(void)
+{
+    /* van der Pol does not depend on the time: f(t + delta, x) is f(t, x)
+     * bit for bit */
+    setPoint(1000.0, 0.3, -2.5);
+    model->time = 12.5;
+
+    TEST_ASSERT_EQUAL_INT(SIM_OK, evaluateTimeDerivative(model));
+
+    TEST_ASSERT_TRUE(model->timeDerivative[0] == 0.0);
+    TEST_ASSERT_TRUE(model->timeDerivative[1] == 0.0);
+}
+
+void test_evaluateTimeDerivative_handlesAModelWithoutStates(void)
+{
+    modelInstance* m = newModel(&NO_STATES);
+
+    TEST_ASSERT_NULL(m->timeDerivative);
+    TEST_ASSERT_EQUAL_INT(SIM_OK, evaluateTimeDerivative(m));
+
+    freeModel(m);
+}
+
 // ============ Test Runner ============
 
 int main(void)
@@ -350,6 +538,15 @@ int main(void)
     RUN_TEST(test_evaluateJacobian_handlesAModelWithoutStates);
 
     RUN_TEST(test_jacobian_solvesTheSystemOfABackwardEulerStep);
+
+    RUN_TEST(test_withoutTheWorkMemory_theJacobianIsRefused);
+
+    RUN_TEST(test_newModel_bindsTheModelsTimeDerivative);
+    RUN_TEST(test_evaluateTimeDerivative_usesTheModelsTimeDerivative);
+    RUN_TEST(test_timeFiniteDifferences_matchTheAnalyticTimeDerivative);
+    RUN_TEST(test_timeFiniteDifferences_leaveTimeStatesAndDerivativesAsTheyWere);
+    RUN_TEST(test_timeFiniteDifferences_ofAModelWithoutTime_areExactlyZero);
+    RUN_TEST(test_evaluateTimeDerivative_handlesAModelWithoutStates);
 
     return UNITY_END();
 }

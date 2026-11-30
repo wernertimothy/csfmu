@@ -15,7 +15,10 @@
  * The damping is negative for |x1| < 1 and positive beyond, so every
  * solution except the rest point approaches a limit cycle. For mu = 1 its
  * period is 6.6633 and its amplitude max|x1| = 2.0086. For a large mu the
- * oscillator is stiff: slow phases along x1^2 = 1 alternate with fast jumps.
+ * oscillator is stiff: slow phases, in which x1 creeps from +-2 to +-1,
+ * alternate with fast jumps to -+2. For mu = 1000 the period is 1614.40
+ * (SciPy's Radau at rtol = 1e-9; the asymptotic estimate is
+ * (3 - 2*ln 2)*mu = 1613.7).
  *
  * Implementation notes:
  * - The equations do not depend on time, and the model has no inputs

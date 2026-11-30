@@ -103,6 +103,25 @@ typedef void (*stateDerivativesFn)(modelInstance* model);
 typedef void (*jacobianFn)(modelInstance* model);
 
 /**
+ * @brief Function pointer type for computing the time derivative of the state equation.
+ *
+ * Model-specific implementations compute the partial derivatives of
+ * dx/dt = f(t, x, u) with respect to the time t, with the states and inputs
+ * held fixed, at model->time and the current states and inputs, and store
+ * them in model->timeDerivative:
+ *
+ *     model->timeDerivative[i] = df_i/dt
+ *
+ * It is 0 for a model whose equations do not depend on the time explicitly.
+ * It must be the derivative of the state equation the model uses. A model
+ * without one gets it by finite differences in time (see
+ * evaluateTimeDerivative() in evaluate.h).
+ *
+ * @param model Pointer to the model instance containing current states and inputs
+ */
+typedef void (*timeDerivativeFn)(modelInstance* model);
+
+/**
  * @brief Description of a numerical integration method.
  *
  * A model selects its method in the definition, e.g.
@@ -133,6 +152,10 @@ typedef struct integratorDef {
     size_t sizeOfState;     /**< Bytes of memory the method keeps from step to step
                                  (modelInstance.integratorState), e.g. its step-size guess.
                                  Zeroed by resetModel() and part of the model data; 0 = none */
+    bool needsJacobian;     /**< The method uses the Jacobian df/dx or the time derivative df/dt
+                                 (evaluateJacobian(), evaluateTimeDerivative() in evaluate.h), as an
+                                 implicit method does: newModel() allocates their work memory only
+                                 then. false (default): the method uses neither */
 } integratorDef;
 
 /**
@@ -327,11 +350,12 @@ typedef struct {
  * variables, equations and integration settings.
  *
  * Naming of the model's functions: a function that computes a quantity is
- * named get<Quantity> (getStateDerivatives, getOutputs, getJacobian), as in
- * FMI (fmi2GetDerivatives), here and in the model instance, where the plain
- * name is the quantity itself (model->stateDerivatives, model->outputs,
- * model->jacobian). A function that performs an action is named by the
- * action (calculateParameters, initialize).
+ * named get<Quantity> (getStateDerivatives, getOutputs, getJacobian,
+ * getTimeDerivative), as in FMI (fmi2GetDerivatives), here and in the model
+ * instance, where the plain name is the quantity itself
+ * (model->stateDerivatives, model->outputs, model->jacobian,
+ * model->timeDerivative). A function that performs an action is named by
+ * the action (calculateParameters, initialize).
  */
 typedef struct {
     const char* name;         /**< Model name */
@@ -358,6 +382,8 @@ typedef struct {
     outputsFn          getOutputs;           /**< y = h(t,x,u) */
     jacobianFn         getJacobian;          /**< df/dx (optional): NULL = finite differences
                                                   (see evaluateJacobian() in evaluate.h) */
+    timeDerivativeFn   getTimeDerivative;    /**< df/dt (optional): NULL = finite differences in time
+                                                  (see evaluateTimeDerivative() in evaluate.h) */
     const integratorDef* integrator;         /**< Numerical integration method, e.g. &RUNGE_KUTTA_4
                                                   (see integrator.h) */
     double             maxStepSize;          /**< Largest allowed integration step */
@@ -386,8 +412,9 @@ typedef struct {
  *   nor part of saveModelData())
  * - The state of the integrator, which it keeps from step to step (e.g. a
  *   step-size guess): zeroed by resetModel() and part of saveModelData()
- * - Work memory for the Jacobian of the state equation and the solution of
- *   linear systems of its size (the same rules apply)
+ * - Work memory for the Jacobian and the time derivative of the state
+ *   equation and the solution of linear systems of its size, allocated only
+ *   for an integrator that needs it (.needsJacobian; the same rules apply)
  * - A buffer for rolling back a failed step (see stepStart)
  * - Function pointers for model equations and integration
  * - A message buffer that explains the last error (see modelError())
@@ -404,7 +431,8 @@ struct modelInstance {
     double time;                             /**< Current time t. simulateTo() sets it at the start of every
                                                   integration step and to the end of the interval; the
                                                   integrator sets the times of its stages in between */
-    double relTol;                           /**< Relative tolerance for adaptive integrators (not used by fixed-step methods) */
+    double relTol;                           /**< Relative tolerance for adaptive integrators and the Newton iteration of
+                                                  implicit methods (not used by explicit fixed-step methods) */
     void* params;                            /**< Parameter block [def->sizeOfParams bytes] */
     void* inputs;                            /**< Input block [def->sizeOfInputs bytes] */
     void* outputs;                           /**< Output block [def->sizeOfOutputs bytes] */
@@ -427,12 +455,20 @@ struct modelInstance {
                                                   that needs more */
     double* jacobian;                        /**< Jacobian df/dx [nx*nx], row by row (jacobian[i*nx + j] =
                                                   df_i/dx_j), written by evaluateJacobian(). Work memory like
-                                                  scratch: NULL if the model has no states, neither reset by
+                                                  scratch: NULL if the model has no states or its integrator
+                                                  does not need it (.needsJacobian), neither reset by
                                                   resetModel() nor part of the model data */
+    double* iterationMatrix;                 /**< A matrix of the size of the Jacobian [nx*nx] for the linear
+                                                  systems of an implicit method (e.g. I - h*gamma*J), decomposed
+                                                  in place with luDecompose(), so that model->jacobian is kept.
+                                                  Work memory like jacobian */
     size_t* pivots;                          /**< Row interchanges of an LU decomposition of an nx x nx matrix
                                                   [nx] (see luDecompose() in linalg.h). Work memory like jacobian */
-    double* jacobianScratch;                 /**< Work memory of evaluateJacobian() [nx]: the state derivatives
-                                                  at the unperturbed states. Work memory like jacobian */
+    double* jacobianScratch;                 /**< Work memory of evaluateJacobian() and evaluateTimeDerivative()
+                                                  [nx]: the state derivatives at the unperturbed point. Work
+                                                  memory like jacobian */
+    double* timeDerivative;                  /**< Time derivative df/dt [nx], written by
+                                                  evaluateTimeDerivative(). Work memory like jacobian */
     void* integratorState;                   /**< Memory the integrator keeps from step to step
                                                   [def->integrator->sizeOfState bytes], e.g. the step-size
                                                   guess of an adaptive method; NULL if it keeps none. Zeroed by
@@ -448,6 +484,9 @@ struct modelInstance {
     jacobianFn getJacobian;                  /**< Function to compute df/dx (the definition's, bound by
                                                   resetModel()), NULL = finite differences. A caller that replaces
                                                   getStateDerivatives replaces or clears it, too */
+    timeDerivativeFn getTimeDerivative;      /**< Function to compute df/dt (the definition's, bound by
+                                                  resetModel()), NULL = finite differences in time. A caller that
+                                                  replaces getStateDerivatives replaces or clears it, too */
     char message[MODEL_MESSAGE_SIZE];        /**< Reason of the last SIM_ERROR or SIM_DISCARD (see modelError(), modelDiscard()), "" if
                                                   none. Cleared by resetModel(), not part of the model data */
     char* resourcePath;                      /**< Absolute path of the folder with the model's data files

@@ -16,6 +16,7 @@ dx/dt = f(t, x, u)      x: vector of doubles
 where **t** is the time, **x** are the states, **u** are the inputs and **y** are the outputs. Parameters enter both equations.
 
 - `f` and `h` may be nonlinear.
+- `f` may be **stiff**: an implicit integrator steps over its fast dynamics (see [Integration](#integration)).
 - A model may have no states at all. It is then a static map `y = h(t, u)`, such as a lookup table.
 - `f` and `h` may depend explicitly on time. `model->time` is the time of the integrator stage inside `f` and the communication point inside `h`.
 - `h` may use the inputs directly (direct feedthrough). You declare which inputs an output depends on with `.dependsOn`, and the `modelDescription.xml` publishes it.
@@ -37,11 +38,14 @@ How to write the two equations is explained in [getting started](csfmu_gettingSt
 
 ## Integration
 
-- The models are integrated with explicit methods for non-stiff systems, selected with `.integrator` in the model definition (see `include/integrator.h`): `FORWARD_EULER` and `RUNGE_KUTTA_4` with a fixed step, and `DORMAND_PRINCE_5` with step-size control. A model can also bring its own method, for example a Runge-Kutta method given by its Butcher tableau, with or without step-size control (see [getting started](csfmu_gettingStarted.md#how-to-add-your-own-integrator)).
+- The integration method is selected with `.integrator` in the model definition (see `include/integrator.h`). For non-stiff models there are explicit methods: `FORWARD_EULER` and `RUNGE_KUTTA_4` with a fixed step, and `DORMAND_PRINCE_5` with step-size control.
+- **Stiff models**, whose fastest dynamics are much faster than the solution they follow (fast reactions, strongly damped components, relaxation oscillations), are integrated with implicit methods, which are stable at any step: `ROS34PW2`, a linearly implicit (Rosenbrock) method of order 3 with step-size control, and `BACKWARD_EULER` with a fixed step, solved by Newton's method. With both, the fast components die out within one step (they are L-stable).
+- A model can also bring its own method, for example a Runge-Kutta method given by its Butcher tableau (explicit or diagonally implicit), with or without step-size control, or a Rosenbrock method given by its coefficients (see [getting started](csfmu_gettingStarted.md#how-to-add-your-own-integrator)).
 - With a fixed-step method, every communication step is split into equal sub-steps that are not larger than the model's `maxStepSize`. You choose `maxStepSize` small enough for your model to integrate stably, and the integration tool can use any communication step size.
-- `DORMAND_PRINCE_5` follows the **tolerance** of the experiment: it estimates the error of every step and chooses the longest step that meets the relative tolerance (from the integration tool, or the model's suggested one), with an absolute tolerance scaled by the nominal value of each state. Its steps are never longer than `maxStepSize` and end at every communication point. Its step size is part of the FMU state, so a restored state continues with the same steps.
+- `DORMAND_PRINCE_5` and `ROS34PW2` follow the **tolerance** of the experiment: they estimate the error of every step and choose the longest step that meets the relative tolerance (from the integration tool, or the model's suggested one), with an absolute tolerance scaled by the nominal value of each state. Their steps are never longer than `maxStepSize` and end at every communication point. Their step size is part of the FMU state, so a restored state continues with the same steps. `BACKWARD_EULER` uses the tolerance to decide when Newton's method has converged.
 - Results depend slightly on the communication step size, because each communication step is divided into its own sub-steps. With a fixed-step method, if every communication step is an integer multiple of `maxStepSize`, the sub-step grid is the same however the master groups its steps (up to rounding).
-- The **Jacobian** of the state equation, `∂f/∂x`, is available to every integrator. A model can provide it (`.getJacobian`); otherwise it is computed by finite differences, with increments scaled by the nominal values of the states (see [getting started](csfmu_gettingStarted.md#jacobian-optional)).
+- The **Jacobian** of the state equation, `∂f/∂x`, is available to every integrator that asks for it (the implicit ones do). A model can provide it (`.getJacobian`); otherwise it is computed by finite differences, with increments scaled by the nominal values of the states (see [getting started](csfmu_gettingStarted.md#jacobian-optional)).
+- The **time derivative** of the state equation, `∂f/∂t`, which `ROS34PW2` uses for models that depend on time, is available the same way: a model can provide it (`.getTimeDerivative`); otherwise it is computed by a finite difference in time (see [getting started](csfmu_gettingStarted.md#time-derivative-optional)).
 
 ## Interaction with the integration tool
 
@@ -50,7 +54,7 @@ How to write the two equations is explained in [getting started](csfmu_gettingSt
 - The communication step size can change from step to step.
 - The FMU state can be saved, restored and serialized, e.g. to repeat a step.
 - The FMU finds its data files wherever the integration tool unzips it, also below a path with spaces or non-ASCII characters.
-- If a state, a Real output or a Real local variable becomes NaN or infinite during a step, the FMU discards the step: it returns `fmi2Discard` and is rolled back to the start of the step, so the integration tool can go back to a saved FMU state and continue.
+- If a state, a Real output or a Real local variable becomes NaN or infinite during a step, or the integrator cannot complete it (Newton's method does not converge, or the step size would fall below what the time resolves), the FMU discards the step: it returns `fmi2Discard` and is rolled back to the start of the step, so the integration tool can go back to a saved FMU state and continue.
 
 ## Demo models
 
@@ -67,7 +71,11 @@ The repository ships demo models, each of which showcases a certain feature. Use
 | [`fault_injection`](../src/models/fault_injection/) | A model without inputs, and a numerical failure on request: the FMU discards the step and rolls back (`fmi2Discard`) |
 | [`thermal_mass`](../src/models/thermal_mass/) | A local variable (`Q_loss`, the heat loss to the ambient) that can be read but not set; a calculated parameter (`tau = R*C`); an initialization that can start in steady state (`init_mode`, an enumeration), with a state published as `initial="approx"` |
 | [`lookup_table_1d`](../src/models/lookup_table_1d/) | A model without states: a static map that interpolates its input in a table (clamped at both ends), with direct feedthrough. The table is a data file of the FMU (`resources/table.csv`), read by the initialization; its name is a String parameter (`table_file`). Before the initialization the output is NaN |
-| [`van_der_pol`](../src/models/van_der_pol/) | A nonlinear oscillator that settles on a limit cycle. It provides the Jacobian of its state equation (`.getJacobian`), which is otherwise computed by finite differences |
+| [`van_der_pol`](../src/models/van_der_pol/) | A nonlinear oscillator that settles on a limit cycle, and is stiff for a large damping parameter (`mu = 1000`): slow phases alternate with fast jumps. Integrated with `ROS34PW2`, which steps through a period of 1614 s in a few thousand steps where an explicit method would need about a million. It provides the Jacobian of its state equation (`.getJacobian`), which is otherwise computed by finite differences. [Example](../examples/van_der_pol/) |
+| [`robertson`](../src/models/robertson/) | Robertson's chemical reactions, whose rates differ by nine orders of magnitude: severely stiff, with the invariant `y1 + y2 + y3 = 1`, which `ROS34PW2` keeps to rounding with the analytic Jacobian. A state with a nominal far from 1 (`.nominal = 1e-5` for the concentration of B) |
+| [`prothero_robinson`](../src/models/prothero_robinson/) | A stiff model that depends on time and is nonlinear in its state, integrated with `ROS34PW2`. It provides the time derivative of its state equation (`.getTimeDerivative`), which is otherwise computed by a finite difference in time |
+| [`second_order_reaction`](../src/models/second_order_reaction/) | A fast second-order reaction, stiff at the start, integrated with `BACKWARD_EULER`: a fixed-step implicit method that solves every step with Newton's method and keeps the concentration positive |
 | [`arenstorf_orbit`](../src/models/arenstorf_orbit/) | Step-size control (`DORMAND_PRINCE_5`): a satellite orbit around earth and moon whose steps are short close to the moon and long far out. Its accuracy follows the tolerance the integration tool sets. [Example](../examples/arenstorf_orbit/) |
+| [`lorenz_attractor`](../src/models/lorenz_attractor/) | A chaotic model, the model of the [tutorial](csfmu_gettingStarted.md#how-to-add-your-own-model): two starts that differ by 1e-6 end up on different wings of the butterfly-shaped attractor. Start values of states are set by the integration tool like parameters; `DORMAND_PRINCE_5` keeps the numerical error below the difference. [Example](../examples/lorenz_attractor/) |
 
 When the template learns a new kind of model, this page and the list of demo models are extended.

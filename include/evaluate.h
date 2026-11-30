@@ -8,8 +8,9 @@
  * tasks add in front of and behind the state equation (an input provider
  * that interpolates the inputs, the solution of algebraic equations, the
  * solution with a mass matrix) apply everywhere f is used. The same holds
- * for the Jacobian: evaluateJacobian() takes the model's own or computes it
- * by finite differences of evaluateDerivatives().
+ * for the Jacobian and the time derivative: evaluateJacobian() and
+ * evaluateTimeDerivative() take the model's own or compute them by finite
+ * differences of evaluateDerivatives().
  *
  * FMI-agnostic: the model layer does not include an FMI header.
  */
@@ -61,13 +62,49 @@ simStatus evaluateDerivatives(modelInstance* model);
  * the time are never changed: every perturbed state is set back exactly.
  * A model without states has nothing to compute.
  *
+ * The work memory (model->jacobian, ...) is allocated by newModel() only if
+ * the model's integrator is marked .needsJacobian; without it the function
+ * refuses to run.
+ *
  * @param model Pointer to the model instance
  *
- * @return SIM_OK, or the status of an evaluation of f that did not return
+ * @return SIM_OK; the status of an evaluation of f that did not return
  *         SIM_OK (at once; model->stateDerivatives and model->jacobian are
- *         then undefined)
+ *         then undefined); or SIM_ERROR with the reason in model->message if
+ *         the instance has no work memory for the Jacobian
  */
 simStatus evaluateJacobian(modelInstance* model);
+
+/**
+ * @brief Computes the time derivative df/dt at the current time, states and inputs.
+ *
+ * Writes the partial derivatives of the state equation with respect to the
+ * time, with the states and inputs held fixed, into model->timeDerivative:
+ *
+ * - with the model's time derivative (model->getTimeDerivative, bound from
+ *   def->getTimeDerivative) if it has one;
+ * - otherwise by a forward difference in time:
+ *
+ *       df/dt = (f(t + delta, x, u) - f(t, x, u)) / delta
+ *
+ *   with the increment delta = timeDifferenceIncrement(t) (linalg.h). This
+ *   costs one more evaluation of f; for a model that does not depend on the
+ *   time explicitly, the result is exactly 0.
+ *
+ * Self-contained, like evaluateJacobian(): it evaluates f(t, x, u) itself
+ * first, and on SIM_OK model->stateDerivatives holds f(t, x, u) on return,
+ * with either source. The states and the time are never changed: the
+ * perturbed time is set back exactly. A model without states has nothing to
+ * compute. It uses the work memory of the Jacobian (see evaluateJacobian()).
+ *
+ * @param model Pointer to the model instance
+ *
+ * @return SIM_OK; the status of an evaluation of f that did not return
+ *         SIM_OK (at once; model->stateDerivatives and model->timeDerivative
+ *         are then undefined); or SIM_ERROR with the reason in model->message
+ *         if the instance has no work memory for the Jacobian
+ */
+simStatus evaluateTimeDerivative(modelInstance* model);
 
 #ifdef __cplusplus
 }

@@ -42,7 +42,7 @@ All functions follow the same rules:
 - In the Error state every further call fails, except: `fmi2Reset` (start over), `fmi2FreeInstance`, `fmi2SetFMUstate` (go back to a snapshot), `fmi2GetXXX` and `fmi2SetDebugLogging` (diagnosis), and the functions that only handle snapshots (`fmi2FreeFMUstate`, serialization).
 - `fmi2Warning` means the call had its effect, but something is worth reporting. It does not change the state.
 - `fmi2Discard` is returned in two cases:
-  - by `fmi2DoStep` when the integration fails numerically (a state, a Real output or a Real local variable becomes NaN or infinite). The FMU is rolled back to the communication point and enters the **Step Failed** state (see [`fmi2DoStep`](#fmi2dostep)).
+  - by `fmi2DoStep` when the integration fails numerically: a state, a Real output or a Real local variable becomes NaN or infinite, Newton's method of `BACKWARD_EULER` does not converge, or the step size of `DORMAND_PRINCE_5` or `ROS34PW2` falls below what the time can resolve. The FMU is rolled back to the communication point and enters the **Step Failed** state (see [`fmi2DoStep`](#fmi2dostep)).
   - by the status queries, for a status that is not available. This does not change the state.
 - A NULL component returns `fmi2Error` (there is no instance whose state could change).
 
@@ -303,7 +303,7 @@ Informs the FMU about the simulation time window and numerical tolerances before
 |------|------|-------------|
 | `c` | `fmi2Component` | The FMU instance |
 | `toleranceDefined` | `fmi2Boolean` | Whether `tolerance` parameter is meaningful |
-| `tolerance` | `fmi2Real` | Relative tolerance for numerical integration, stored as `model->relTol`. `DORMAND_PRINCE_5` chooses its step size from it; the fixed-step integrators (`FORWARD_EULER`, `RUNGE_KUTTA_4`) ignore it |
+| `tolerance` | `fmi2Real` | Relative tolerance for numerical integration, stored as `model->relTol`. `DORMAND_PRINCE_5` and `ROS34PW2` choose their step size from it, and `BACKWARD_EULER` stops Newton's method by it; the explicit fixed-step integrators (`FORWARD_EULER`, `RUNGE_KUTTA_4`) ignore it |
 | `startTime` | `fmi2Real` | Start time of the experiment in seconds |
 | `stopTimeDefined` | `fmi2Boolean` | Whether `stopTime` parameter is meaningful |
 | `stopTime` | `fmi2Real` | Stop time of the experiment in seconds |
@@ -345,7 +345,7 @@ if (status != fmi2OK) {
 #### Notes
 - Must be called before `fmi2EnterInitializationMode`
 - **Tolerance**: a defined `tolerance` becomes `model->relTol`. One that is not finite and greater than zero is ignored: the function returns `fmi2Warning` (logged in `logStatusWarning`), and the default applies as if `toleranceDefined` were false. FMI 2.0 defines no range for the tolerance and allows a Co-Simulation FMU to ignore it, so this is no reason to fail. If `toleranceDefined` is false, `tolerance` is not read and the model's default applies: `defaultExperiment.tolerance` of the model definition, or `1e-6` (`MODEL_DEFAULT_TOLERANCE`) if the model suggests none. The last call before `fmi2EnterInitializationMode` counts, and `fmi2Reset` restores the default
-- **How the tolerance is used**: `DORMAND_PRINCE_5` takes, in every step, the longest step whose estimated error meets the relative tolerance and an absolute tolerance of `0.01 * tolerance * nominal` per state ("absoluteTolerance = nominal*tolerance*0.01", FMI 2.0.4, `nominal`). A tolerance below `100 * DBL_EPSILON` (about `2.2e-14`) is used as that value, the accuracy a step can reach
+- **How the tolerance is used**: `DORMAND_PRINCE_5` and `ROS34PW2` take, in every step, the longest step whose estimated error meets the relative tolerance and an absolute tolerance of `0.01 * tolerance * nominal` per state ("absoluteTolerance = nominal*tolerance*0.01", FMI 2.0.4, `nominal`). `BACKWARD_EULER` ends Newton's method in every step when the last correction is below `1e-3` of these tolerances. A tolerance below `100 * DBL_EPSILON` (about `2.2e-14`) is used as that value, the accuracy a step can reach
 - The start time, stop time and tolerance are written to the log (category `logEvents`)
 - Internally stores `startTime`, `stopTime`, and initializes the internal clock to `startTime`. The clock is the model's time `model->time`, so the equations `f(t,x,u)` and `h(t,x,u)` see `t = startTime` during initialization. Outputs are recomputed with the new time when they are read next
 - If `stopTimeDefined` is true, `stopTime` must be `>= startTime`, and [`fmi2DoStep`](#fmi2dostep) later refuses to step beyond it. If it is false, `stopTime` is ignored
@@ -1040,7 +1040,7 @@ The heart of co-simulation - advances the FMU's internal state from time `t` to 
 |--------|-----------|
 | `fmi2OK` | Step completed successfully |
 | `fmi2Warning` | Step completed, but `currentCommunicationPoint` differed from the FMU's internal clock by more than rounding (still within the tolerance). The FMU continued from `currentCommunicationPoint` (see [Time Validation](#time-validation)) |
-| `fmi2Discard` | The integration failed numerically (a state, a Real output or a Real local variable became NaN or infinite; with `DORMAND_PRINCE_5` also when its step size would have to fall below what the time can resolve, or the derivatives at the start of a step are not finite). The FMU was rolled back to `currentCommunicationPoint` |
+| `fmi2Discard` | The integration failed numerically (a state, a Real output or a Real local variable became NaN or infinite; with `DORMAND_PRINCE_5` and `ROS34PW2` also when the step size would have to fall below what the time can resolve, or the derivatives (with `ROS34PW2` also the Jacobian or the time derivative) at the start of a step are not finite; with `BACKWARD_EULER` when Newton's method does not converge). The FMU was rolled back to `currentCommunicationPoint` |
 | `fmi2Error` | Invalid component, wrong state, step size not finite or not positive, time inconsistency, step ends behind the stop time, or the integrator took another step than allowed or left `model->time` at another time than the end of the sub-step (see [Algorithm](#algorithm-sub-stepping-for-numerical-stability)) |
 
 #### FMI State Requirements
@@ -1071,11 +1071,13 @@ The step is computed by `simulateTo()` (`include/simulation.h`), the FMI-indepen
    - After each sub-step: the integrator must have left `model->time` at the end of the sub-step (its contract in `include/model.h`), up to `1e-6` of the sub-step or rounding. Otherwise the integrator is broken, and the function fails with `fmi2Error`. The model keeps the values the integrator left, and the outputs are recomputed from them when they are read
    - After each sub-step: if a state is NaN or infinite, the integration has failed. The model data are restored from the buffer, so the FMU is back at `currentCommunicationPoint` (not at the last good sub-step). The function returns `fmi2Discard` and the FMU enters **Step Failed**
 
-   **With step-size control** (`DORMAND_PRINCE_5`) the sub-steps are not equal. Every sub-step is offered `min(maxStepSize, tEnd - t)`, and the integrator takes as much of it as its error estimate allows:
+   **With an implicit integrator** (`BACKWARD_EULER`, `ROS34PW2`) every sub-step also evaluates the Jacobian of the state equation (the model's or by finite differences) and solves linear systems with it. `BACKWARD_EULER` solves each sub-step with Newton's method; if it does not converge within 10 iterations, the integration has failed: the model data are restored and the function returns `fmi2Discard`.
+
+   **With step-size control** (`DORMAND_PRINCE_5`, `ROS34PW2`) the sub-steps are not equal. Every sub-step is offered `min(maxStepSize, tEnd - t)`, and the integrator takes as much of it as its error estimate allows:
    - It starts from the step size it suggested at the end of its last step (part of the FMU state); the first step after `fmi2Instantiate` or `fmi2Reset` estimates one from the derivatives
    - An attempt whose error misses the tolerance (see [`fmi2SetupExperiment`](#fmi2setupexperiment)), or whose error estimate is not finite, is repeated from the start of the sub-step with a shorter step; the time does not advance
    - The next sub-step starts where this one ended, and the one that takes all that remains ends exactly at `tEnd`
-   - The derivatives at the end of a sub-step are those at the start of the next, so they are evaluated once per communication step, at its start
+   - With `DORMAND_PRINCE_5` the derivatives at the end of a sub-step are those at the start of the next, so they are evaluated once per communication step, at its start
    - If the step would have to be shorter than `1e-14 * max(1, |t|)` (the resolution of the time), or the sub-steps do not reach `tEnd` within 10^9 steps, the integration has failed: the model data are restored and the function returns `fmi2Discard`. A short communication step is never such a failure: its sub-step is taken as it is
 
 4. **Update time and outputs** (only if all sub-steps succeeded):
@@ -1089,7 +1091,7 @@ The step is computed by `simulateTo()` (`include/simulation.h`), the FMI-indepen
 
 #### Discarded Steps
 
-FMI 2.0 (section 4.2.2) lets a slave report with `fmi2Discard` that it could not compute the whole communication step. This FMU does so on numerical failure only, never to stop at an event. Numerical failure means that a state becomes NaN or infinite during a sub-step, that a Real output or a Real local variable is NaN or infinite at the end of the step, or, with step-size control, that the step size would have to fall below what the time can resolve. Outputs that are computed between steps (when they are read after a set, or in `fmi2ExitInitializationMode`) are not checked; the next step then discards. The FMU always rolls back to `currentCommunicationPoint`, so the master sees:
+FMI 2.0 (section 4.2.2) lets a slave report with `fmi2Discard` that it could not compute the whole communication step. This FMU does so on numerical failure only, never to stop at an event. Numerical failure means that a state becomes NaN or infinite during a sub-step, that a Real output or a Real local variable is NaN or infinite at the end of the step, with step-size control, that the step size would have to fall below what the time can resolve, or, with `BACKWARD_EULER`, that Newton's method does not converge. Outputs that are computed between steps (when they are read after a set, or in `fmi2ExitInitializationMode`) are not checked; the next step then discards. The FMU always rolls back to `currentCommunicationPoint`, so the master sees:
 
 | Query | Answer after a discarded step |
 |-------|-------------------------------|
@@ -1115,7 +1117,7 @@ if (fmi2DoStep(fmu, time, h, fmi2False) == fmi2Discard) {
 fmi2FreeFMUstate(fmu, &atStart);
 ```
 
-A fixed-step integrator works with sub-steps of a fixed size (see `maxStepSize`), and `DORMAND_PRINCE_5` already shortens its steps as far as the time resolves, so retrying with a smaller communication step size usually gives the same failure. The `fault_injection` model (`src/models/fault_injection/`) demonstrates the protocol. Its tests in `tests/models/fault_injection/test_discard.py` exercise every allowed and refused call.
+A fixed-step integrator works with sub-steps of a fixed size (see `maxStepSize`), and `DORMAND_PRINCE_5` and `ROS34PW2` already shorten their steps as far as the time resolves, so retrying with a smaller communication step size usually gives the same failure. The exception is `BACKWARD_EULER`: a communication step shorter than `maxStepSize` is one shorter sub-step, which may let Newton's method converge. The `fault_injection` model (`src/models/fault_injection/`) demonstrates the protocol. Its tests in `tests/models/fault_injection/test_discard.py` exercise every allowed and refused call.
 
 #### Time Validation
 

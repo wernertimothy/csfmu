@@ -381,11 +381,11 @@ void test_tableauThatIsNotExplicit_isRefused(void)
 {
     /* the checks of explicitRungeKuttaStep() apply too */
     static const double ONE[] = { 1.0 };
-    static const butcherTableau BACKWARD_EULER = {
+    static const butcherTableau IMPLICIT_TABLEAU = {  /* backward Euler with embedded weights */
         .stages = 1, .a = ONE, .b = ONE, .c = ONE, .bHat = ONE, .embeddedOrder = 1,
     };
     useIntegrator(&PLAIN_ADAPTIVE);
-    assertRefused(&BACKWARD_EULER, "not explicit");
+    assertRefused(&IMPLICIT_TABLEAU, "not explicit");
 }
 
 void test_modelWithoutStates_onlyAdvancesTheTime(void)

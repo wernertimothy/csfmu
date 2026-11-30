@@ -34,6 +34,22 @@ simStatus evaluateDerivatives(modelInstance* model)
  * - Column j divides by the increment x_j + delta_j actually takes (see
  *   finiteDifferenceIncrement())
  */
+/**
+ * Refuses an instance without the work memory of the Jacobian: newModel()
+ * allocates it only for an integrator marked .needsJacobian
+ */
+static simStatus checkJacobianMemory(modelInstance* model, const char* function)
+{
+    if (!model->jacobian || !model->iterationMatrix || !model->pivots || !model->jacobianScratch ||
+        !model->timeDerivative) {
+        const integratorDef* integrator = model->def->integrator;
+        return modelError(model, "%s() needs the work memory of the Jacobian, but the integrator '%s' of the "
+                                 "model does not ask for it: set .needsJacobian = true in its descriptor.",
+                          function, (integrator && integrator->name) ? integrator->name : "(none)");
+    }
+    return SIM_OK;
+}
+
 simStatus evaluateJacobian(modelInstance* model)
 {
     const modelDefinition* def = model->def;
@@ -42,7 +58,12 @@ simStatus evaluateJacobian(modelInstance* model)
         return SIM_OK;
     }
 
-    simStatus status = evaluateDerivatives(model);
+    simStatus status = checkJacobianMemory(model, "evaluateJacobian");
+    if (status != SIM_OK) {
+        return status;
+    }
+
+    status = evaluateDerivatives(model);
     if (status != SIM_OK) {
         return status;
     }
@@ -69,6 +90,60 @@ simStatus evaluateJacobian(modelInstance* model)
         for (size_t i = 0; i < nx; i++) {
             model->jacobian[i * nx + j] = (model->stateDerivatives[i] - unperturbed[i]) / increment;
         }
+    }
+
+    memcpy(model->stateDerivatives, unperturbed, nx * sizeof(double));
+    return SIM_OK;
+}
+
+/**
+ * Implementation notes for evaluateTimeDerivative():
+ * - The counterpart of evaluateJacobian() for the time: the same sources
+ *   (the model's function through model->getTimeDerivative, otherwise
+ *   finite differences of evaluateDerivatives()), the same promise on
+ *   return (model->stateDerivatives = f(t, x, u), states and time unchanged)
+ * - The finite difference moves the time only, so everything that later
+ *   steps make time-dependent inside evaluateDerivatives() (e.g. inputs
+ *   interpolated over the step) is part of the derivative
+ * - The time is set back to the value it had, not by subtracting the
+ *   increment, so it is unchanged bit for bit; also after an evaluation that
+ *   failed
+ */
+simStatus evaluateTimeDerivative(modelInstance* model)
+{
+    size_t nx = model->def->numberOfStates;
+    if (nx == 0) {
+        return SIM_OK;
+    }
+
+    simStatus status = checkJacobianMemory(model, "evaluateTimeDerivative");
+    if (status != SIM_OK) {
+        return status;
+    }
+
+    if ((status = evaluateDerivatives(model)) != SIM_OK) {
+        return status;
+    }
+
+    if (model->getTimeDerivative) {
+        model->getTimeDerivative(model);
+        return SIM_OK;
+    }
+
+    double* unperturbed = model->jacobianScratch;
+    memcpy(unperturbed, model->stateDerivatives, nx * sizeof(double));
+
+    double time = model->time;
+    double increment = timeDifferenceIncrement(time);
+    model->time = time + increment;
+    status = evaluateDerivatives(model);
+    model->time = time;
+    if (status != SIM_OK) {
+        return status;
+    }
+
+    for (size_t i = 0; i < nx; i++) {
+        model->timeDerivative[i] = (model->stateDerivatives[i] - unperturbed[i]) / increment;
     }
 
     memcpy(model->stateDerivatives, unperturbed, nx * sizeof(double));

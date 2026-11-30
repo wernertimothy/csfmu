@@ -29,7 +29,10 @@ csfmu_unit_test(test_forwardEuler)
 csfmu_unit_test(test_rungeKutta4)
 csfmu_unit_test(test_rungeKutta)  # explicitRungeKuttaStep / Butcher tableaus / order conditions
 csfmu_unit_test(test_embeddedRungeKutta)  # embeddedRungeKuttaStep / step-size control / DORMAND_PRINCE_5
+csfmu_unit_test(test_implicitRungeKutta)  # diagonallyImplicitRungeKuttaStep / Newton / BACKWARD_EULER
+csfmu_unit_test(test_rosenbrock)  # rosenbrockStep / ROS34PW2 / df/dt
 csfmu_unit_test(test_simulation)  # simulateTo / modelDiscard / model-layer result checks
+csfmu_unit_test(test_simulation_stiff)  # simulateTo on a stiff model: RUNGE_KUTTA_4 vs. ROS34PW2
 csfmu_unit_test(test_linalg)  # luDecompose / luSolve / finiteDifferenceIncrement
 csfmu_unit_test(test_jacobian)  # evaluateJacobian: the model's Jacobian and finite differences
 

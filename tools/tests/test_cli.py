@@ -232,8 +232,10 @@ def test_new_model_has_sources_and_a_test(project) -> None:
     assert '.name        = "my_model"' in variables_c
     assert "myModelSystem" in variables_c
     assert ".getJacobian         = myModelJacobian," in variables_c
+    assert ".getTimeDerivative   = myModelTimeDerivative," in variables_c
     equations = (project / "src/models/my_model/equations.c").read_text()
     assert "void myModelJacobian(modelInstance* model)" in equations
+    assert "void myModelTimeDerivative(modelInstance* model)" in equations
 
 
 def test_new_cpp_model_has_cpp_equations(project) -> None:

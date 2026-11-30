@@ -110,11 +110,8 @@ static const integratorDef THREE_EIGHTHS = {
     .order          = 4,
 };
 
-/* Tableaus the explicit engine must refuse */
-static const double BACKWARD_EULER_ONE[] = { 1.0 };
-static const butcherTableau BACKWARD_EULER_TABLEAU = {  /* a_11 = 1: implicit */
-    .stages = 1, .a = BACKWARD_EULER_ONE, .b = BACKWARD_EULER_ONE, .c = BACKWARD_EULER_ONE,
-};
+/* Tableaus the explicit engine must refuse (besides the built-in
+   BACKWARD_EULER_TABLEAU, a_11 = 1 and c_1 = 1: implicit) */
 
 static const double HALF_A[] = { 0.5 };  /* a_11 = 0.5 with c_1 = 0 */
 static const double ZERO_C[] = { 0.0 };
@@ -652,7 +649,7 @@ void test_engine_refusesAMissingOrIncompleteTableau(void)
 void test_engine_refusesAnImplicitTableau(void)
 {
     model = newModel(&FORCED_DECAY);
-    assertRefused(&BACKWARD_EULER_TABLEAU, "not explicit");  /* c_1 = 1 and a_11 = 1 */
+    assertRefused(&BACKWARD_EULER_TABLEAU, "not explicit");  /* the built-in: c_1 = 1 and a_11 = 1 */
     assertRefused(&DIAGONAL_TABLEAU, "row 1, column 1");
     assertRefused(&UPPER_TABLEAU, "row 1, column 2");
 }

@@ -68,7 +68,7 @@ The following files are created:
   |------|---------|
   | `src/models/<model>/variables.h` | The structs `Params`, `Inputs`, `Outputs`, `States` and the declarations of the equations |
   | `src/models/<model>/variables.c` | The variable table and the model definition, with a freshly generated GUID |
-  | `src/models/<model>/equations.c` (`equations.cpp` with `--cpp`) | The state and output equations, and the Jacobian of the state equation |
+  | `src/models/<model>/equations.c` (`equations.cpp` with `--cpp`) | The state and output equations, and the Jacobian and the time derivative of the state equation |
   | `tests/models/<model>/__init__.py` | Makes the tests a Python package |
   | `tests/models/<model>/test_<model>.py` | A starter test that checks the integrator against its exact solution |
 
@@ -91,11 +91,11 @@ uv run csfmu new my_model --bare
   | File | Content |
   |------|---------|
   | `src/models/<model>/variables.h` | All six structs, empty: `Params`, `Inputs`, `Outputs`, `Locals`, `States` and `Internals`, and the declarations of the four functions |
-  | `src/models/<model>/variables.c` | The model definition with every field written out and a freshly generated GUID, but no variable table and no unit table yet. Its `.getJacobian` is `NULL`: the Jacobian is computed by finite differences until you add one |
+  | `src/models/<model>/variables.c` | The model definition with every field written out and a freshly generated GUID, but no variable table and no unit table yet. Its `.getJacobian` and `.getTimeDerivative` are `NULL`: the Jacobian and the time derivative are computed by finite differences until you add them |
   | `src/models/<model>/equations.c` (`equations.cpp` with `--cpp`) | The state equation, the output equation, the calculated parameters and the initialization, all empty. Comments in each function show how to view the storage blocks it may use |
   | `tests/models/<model>/test_<model>.py` | Only a docstring, no tests yet |
 
-Implement what your model needs and delete what it does not need: a struct together with its line in `MODEL_DEFINITION`, and the calculated parameters or the initialization together with their declaration and their line in `MODEL_DEFINITION`. To provide the [Jacobian][] of your state equation, write the function, declare it and set `.getJacobian` to it.
+Implement what your model needs and delete what it does not need: a struct together with its line in `MODEL_DEFINITION`, and the calculated parameters or the initialization together with their declaration and their line in `MODEL_DEFINITION`. To provide the [Jacobian][] or the [time derivative][] of your state equation, write the function, declare it and set `.getJacobian` or `.getTimeDerivative` to it.
 The state and output equations, the integrator and `maxStepSize` are required, also for a model without states (see `lookup_table_1d`). [getting started][] explains each part.
 
 A bare model does not build into a working FMU as it is, it is only a starting point.
@@ -259,3 +259,4 @@ uv run csfmu clean
 [simulation]: csfmu_simulation.md
 [C++ models]: csfmu_gettingStarted.md#c-models
 [Jacobian]: csfmu_gettingStarted.md#jacobian-optional
+[time derivative]: csfmu_gettingStarted.md#time-derivative-optional

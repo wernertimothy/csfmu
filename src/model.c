@@ -44,8 +44,10 @@ static size_t integratorStateSize(const modelDefinition* def)
  *   partially allocated instance (unallocated blocks are NULL)
  * - Blocks of size 0 are not allocated and stay NULL
  * - stepStart is never empty: the model data always contain time and relTol
- * - The work memory of the Jacobian is allocated for every model with
- *   states, whether its integrator needs it or not
+ * - The work memory of the Jacobian (jacobian, iterationMatrix, pivots,
+ *   jacobianScratch, timeDerivative) is allocated only for a model with
+ *   states whose integrator needs it (.needsJacobian); otherwise it stays
+ *   NULL, and evaluateJacobian() refuses to run
  * - The state of the integrator is sized by the definition's integrator, like
  *   its work memory, but is part of the model data
  * - Start values and function pointers are set by resetModel()
@@ -68,7 +70,10 @@ modelInstance* newModel(const modelDefinition* def)
     size_t sizeOfStates = def->numberOfStates * sizeof(double);
     size_t scratchVectors = def->integrator ? def->integrator->scratchVectors : 0;
     size_t sizeOfIntegratorState = integratorStateSize(def);
-    size_t numberOfStates = def->numberOfStates;
+    bool needsJacobian = def->integrator && def->integrator->needsJacobian;
+    size_t jacobianOrder = needsJacobian ? def->numberOfStates : 0;
+    size_t sizeOfMatrix = jacobianOrder * jacobianOrder * sizeof(double);
+    size_t sizeOfVector = jacobianOrder * sizeof(double);
     if (!allocateBlock(&model->params, def->sizeOfParams) ||
         !allocateBlock(&model->inputs, def->sizeOfInputs) ||
         !allocateBlock(&model->outputs, def->sizeOfOutputs) ||
@@ -78,9 +83,11 @@ modelInstance* newModel(const modelDefinition* def)
         !allocateBlock((void**)&model->stateDerivatives, sizeOfStates) ||
         !allocateBlock((void**)&model->initialGuess, sizeOfStates) ||
         !allocateBlock((void**)&model->scratch, scratchVectors * sizeOfStates) ||
-        !allocateBlock((void**)&model->jacobian, numberOfStates * sizeOfStates) ||
-        !allocateBlock((void**)&model->pivots, numberOfStates * sizeof(size_t)) ||
-        !allocateBlock((void**)&model->jacobianScratch, sizeOfStates) ||
+        !allocateBlock((void**)&model->jacobian, sizeOfMatrix) ||
+        !allocateBlock((void**)&model->iterationMatrix, sizeOfMatrix) ||
+        !allocateBlock((void**)&model->pivots, jacobianOrder * sizeof(size_t)) ||
+        !allocateBlock((void**)&model->jacobianScratch, sizeOfVector) ||
+        !allocateBlock((void**)&model->timeDerivative, sizeOfVector) ||
         !allocateBlock(&model->integratorState, sizeOfIntegratorState) ||
         !allocateBlock(&model->stepStart, modelDataSize(def))) {
         freeModel(model);
@@ -176,6 +183,7 @@ void resetModel(modelInstance* model)
     model->integrator = def->integrator;
     model->getOutputs = def->getOutputs;
     model->getJacobian = def->getJacobian;
+    model->getTimeDerivative = def->getTimeDerivative;
 
     /* No error so far */
     model->message[0] = '\0';
@@ -626,8 +634,10 @@ void freeModel(modelInstance* model)
     free(model->initialGuess);
     free(model->scratch);
     free(model->jacobian);
+    free(model->iterationMatrix);
     free(model->pivots);
     free(model->jacobianScratch);
+    free(model->timeDerivative);
     free(model->integratorState);
     free(model->stepStart);
     free(model->resourcePath);

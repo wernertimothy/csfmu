@@ -49,6 +49,16 @@ static const modelDefinition DEFINITION = {
 /* A model without parameters, inputs, outputs, locals and internals */
 static const modelDefinition ONLY_STATES = { .numberOfStates = 2 };
 
+/* An integrator that asks for the work memory of the Jacobian (.needsJacobian) */
+static simStatus noStep(modelInstance* m, double hMax, double* hTaken) {
+    (void)m;
+    *hTaken = hMax;
+    return SIM_ERROR;
+}
+static const integratorDef WITH_JACOBIAN = { .name = "with Jacobian", .step = noStep, .needsJacobian = true };
+static const modelDefinition JACOBIAN_STATES = { .numberOfStates = 2, .integrator = &WITH_JACOBIAN };
+static const modelDefinition JACOBIAN_NO_STATES = { .sizeOfParams = sizeof(Params), .integrator = &WITH_JACOBIAN };
+
 /* A model without states */
 static const modelDefinition NO_STATES = { .sizeOfParams = sizeof(Params) };
 
@@ -80,10 +90,37 @@ void test_newModel_allocatesMemory(void) {
     /* FORWARD_EULER keeps nothing from step to step (an integrator that does
        gets its state, see test_modelData.c) */
     TEST_ASSERT_NULL(model->integratorState);
-    /* the work memory of the Jacobian, for every model with states */
-    TEST_ASSERT_NOT_NULL(model->jacobian);
-    TEST_ASSERT_NOT_NULL(model->pivots);
-    TEST_ASSERT_NOT_NULL(model->jacobianScratch);
+    /* the work memory of the Jacobian only for an integrator that needs it:
+       FORWARD_EULER does not (see test_newModel_allocatesTheJacobianMemory...) */
+    TEST_ASSERT_NULL(model->jacobian);
+    TEST_ASSERT_NULL(model->iterationMatrix);
+    TEST_ASSERT_NULL(model->pivots);
+    TEST_ASSERT_NULL(model->jacobianScratch);
+    TEST_ASSERT_NULL(model->timeDerivative);
+}
+
+void test_newModel_allocatesTheJacobianMemory_onlyForAnIntegratorThatNeedsIt(void) {
+    modelInstance* m = newModel(&JACOBIAN_STATES);
+
+    TEST_ASSERT_NOT_NULL(m);
+    TEST_ASSERT_NOT_NULL(m->jacobian);
+    TEST_ASSERT_NOT_NULL(m->iterationMatrix);
+    TEST_ASSERT_NOT_NULL(m->pivots);
+    TEST_ASSERT_NOT_NULL(m->jacobianScratch);
+    TEST_ASSERT_NOT_NULL(m->timeDerivative);
+    /* sized for nx = 2 (the sanitizers check the last elements) */
+    m->jacobian[3] = m->iterationMatrix[3] = 1.0;
+    m->pivots[1] = 1;
+    m->jacobianScratch[1] = m->timeDerivative[1] = 1.0;
+    freeModel(m);
+
+    /* nothing to allocate without states */
+    m = newModel(&JACOBIAN_NO_STATES);
+    TEST_ASSERT_NOT_NULL(m);
+    TEST_ASSERT_NULL(m->jacobian);
+    TEST_ASSERT_NULL(m->iterationMatrix);
+    TEST_ASSERT_NULL(m->timeDerivative);
+    freeModel(m);
 }
 
 void test_newModel_returnsNullWithoutDefinition(void) {
@@ -99,6 +136,7 @@ void test_newModel_bindsFunctionPointers(void) {
     TEST_ASSERT_TRUE(model->getOutputs == outputEquation);
     TEST_ASSERT_TRUE(model->integrator == &FORWARD_EULER);
     TEST_ASSERT_NULL(model->getJacobian);  /* no Jacobian: finite differences */
+    TEST_ASSERT_NULL(model->getTimeDerivative);  /* no time derivative: finite differences */
 }
 
 void test_newModel_appliesStartValuesOfAllTypes(void) {
@@ -162,8 +200,10 @@ void test_newModel_handlesModelWithoutStates(void) {
     TEST_ASSERT_NULL(m->stateDerivatives);
     TEST_ASSERT_NULL(m->scratch);
     TEST_ASSERT_NULL(m->jacobian);
+    TEST_ASSERT_NULL(m->iterationMatrix);
     TEST_ASSERT_NULL(m->pivots);
     TEST_ASSERT_NULL(m->jacobianScratch);
+    TEST_ASSERT_NULL(m->timeDerivative);
 
     freeModel(m);
 }
@@ -335,6 +375,7 @@ int main(void) {
     UNITY_BEGIN();
 
     RUN_TEST(test_newModel_allocatesMemory);
+    RUN_TEST(test_newModel_allocatesTheJacobianMemory_onlyForAnIntegratorThatNeedsIt);
     RUN_TEST(test_newModel_returnsNullWithoutDefinition);
     RUN_TEST(test_newModel_keepsDefinition);
     RUN_TEST(test_newModel_bindsFunctionPointers);

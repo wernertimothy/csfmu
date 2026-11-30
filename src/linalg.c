@@ -101,3 +101,14 @@ double finiteDifferenceIncrement(double x, double nominal)
     double perturbed = x + delta;
     return perturbed - x;
 }
+
+/* Smallest time scale of timeDifferenceIncrement(): its increment is
+   sqrt(eps * 1e-5) = 4.7e-11 near t = 0 */
+#define TIME_DIFFERENCE_FLOOR 1e-5
+
+double timeDifferenceIncrement(double t)
+{
+    double delta = sqrt(DBL_EPSILON * fmax(fabs(t), TIME_DIFFERENCE_FLOOR));
+    double perturbed = t + delta;
+    return perturbed - t;
+}

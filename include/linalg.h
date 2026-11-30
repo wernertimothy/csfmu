@@ -82,6 +82,29 @@ void luSolve(size_t n, const double* lu, const size_t* pivots, double* b);
  */
 double finiteDifferenceIncrement(double x, double nominal);
 
+/**
+ * @brief The increment of a forward difference in time.
+ *
+ *     delta = sqrt(eps * max(|t|, 1e-5))
+ *
+ * The time has no nominal value, and the time scale of a model's equations
+ * is not known, so finiteDifferenceIncrement() does not apply: its increment
+ * sqrt(eps) * |t| would grow with the time itself, to 0.015 at t = 1e6, far
+ * beyond the time scales of most models. This increment grows with sqrt(|t|)
+ * instead. It stays far above the resolution of the time, eps * |t|, by the
+ * factor sqrt(1 / (eps * |t|)) (1e5 at t = 1e6), so that t + delta is a
+ * different time. And it stays short against a time scale of 1 (1.5e-8 at
+ * t = 1, 1.5e-5 at t = 1e6). Near t = 0 the bound 1e-5 keeps it at 4.7e-11.
+ *
+ * As finiteDifferenceIncrement(), it returns the increment (t + delta) - t
+ * that the time actually takes in floating point.
+ *
+ * @param t The time
+ *
+ * @return The increment, > 0 for finite t
+ */
+double timeDifferenceIncrement(double t);
+
 #ifdef __cplusplus
 }
 #endif

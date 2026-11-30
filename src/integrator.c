@@ -3,6 +3,7 @@
 #include <string.h>
 #include "integrator.h"
 #include "evaluate.h"
+#include "linalg.h"
 
 /* Step-size control of embeddedRungeKuttaStep() (Hairer, Norsett, Wanner,
    Solving ODEs I, section II.4) */
@@ -18,6 +19,13 @@
 
 /* Smallest relative tolerance: the accuracy a step can reach (as in SciPy) */
 #define MIN_RELATIVE_TOLERANCE (100.0 * DBL_EPSILON)
+
+/* Newton iteration of diagonallyImplicitRungeKuttaStep(): at most this many
+   iterations per stage (as the algebraic equations of P3.4), converged when
+   the increment is at most NEWTON_TOLERANCE in the scaled norm of the error
+   estimate, i.e. 1e-3 of the tolerance */
+#define NEWTON_MAX_ITERATIONS 10
+#define NEWTON_TOLERANCE      1e-3
 
 /* Coefficient a_ij of a tableau, i and j counted from 0 */
 static double coefficient(const butcherTableau* tableau, size_t i, size_t j)
@@ -240,11 +248,11 @@ static double errorNorm(const modelInstance* model, const butcherTableau* tablea
  *   derivative d2; h1 = (0.01 / max(d1, d2))^(1/(q+1)) makes the error
  *   estimate about 0.01; the result is min(100 * h0, h1, hMax)
  * - Uses the work memory of the step: the states at the start are in
- *   scratch[0], f0 in scratch[1]; the states and model->stateDerivatives are
- *   restored, and the time set back, before it returns
+ *   scratch[0], f0 in scratch[1] (the layout of every adaptive engine); the
+ *   states and model->stateDerivatives are restored, and the time set back,
+ *   before it returns
  */
-static simStatus startingStepSize(modelInstance* model, const butcherTableau* tableau, double hMax, double rtol,
-                                  double* h)
+static simStatus startingStepSize(modelInstance* model, int embeddedOrder, double hMax, double rtol, double* h)
 {
     size_t nx = model->def->numberOfStates;
     double t0 = model->time;
@@ -276,7 +284,7 @@ static simStatus startingStepSize(modelInstance* model, const butcherTableau* ta
 
         double largest = fmax(secondDerivative, sqrt(normOfDerivatives));
         double h1 = (largest <= 1e-15) ? fmax(1e-6, h0 * 1e-3)
-                                       : pow(0.01 / largest, 1.0 / (double)(tableau->embeddedOrder + 1));
+                                       : pow(0.01 / largest, 1.0 / (double)(embeddedOrder + 1));
         *h = fmin(100.0 * h0, fmin(h1, hMax));
     }
 
@@ -284,6 +292,55 @@ static simStatus startingStepSize(modelInstance* model, const butcherTableau* ta
     memcpy(model->stateDerivatives, f0, nx * sizeof(double));
     model->time = t0;
     return status;
+}
+
+/**
+ * The length of the first attempt of an adaptive step: the guess the last
+ * step left (or Hairer's starting step size if there is none yet), at most
+ * hMax, and hMax itself if the guess is within 1 % of it, so that no tiny
+ * step is left before the end. Needs the work memory of startingStepSize()
+ */
+static simStatus firstAttemptStepSize(modelInstance* model, int embeddedOrder, double hMax, double rtol, double* h)
+{
+    const embeddedRungeKuttaState* memory = model->integratorState;
+    double size = memory->stepSizeGuess;
+    if (!(size > 0.0)) {
+        simStatus status = startingStepSize(model, embeddedOrder, hMax, rtol, &size);
+        if (status != SIM_OK) {
+            return status;
+        }
+    }
+    size = (size > 0.0) ? fmin(size, hMax) : hMax;
+    if (size >= hMax / STEP_STRETCH) {
+        size = hMax;
+    }
+    *h = size;
+    return SIM_OK;
+}
+
+/* The factor for the step after a taken attempt with this error (at most 1
+   right after a rejection) */
+static double takenStepFactor(double error, double exponent, bool rejected)
+{
+    double factor = (error > 0.0) ? STEP_SAFETY * pow(error, -exponent) : STEP_MAX_FACTOR;
+    factor = fmin(STEP_MAX_FACTOR, fmax(STEP_MIN_FACTOR, factor));
+    if (rejected) {
+        factor = fmin(factor, 1.0);
+    }
+    return factor;
+}
+
+/* The factor for the repetition of a rejected attempt; the smallest one for
+   an error that is not finite */
+static double rejectedStepFactor(double error, double exponent)
+{
+    return isfinite(error) ? fmax(STEP_MIN_FACTOR, STEP_SAFETY * pow(error, -exponent)) : STEP_MIN_FACTOR;
+}
+
+/* The smallest step the time can resolve at t */
+static double smallestStepSize(double t)
+{
+    return STEP_MIN_FRACTION * fmax(1.0, fabs(t));
 }
 
 /* The checks of an embedded step that come before anything is changed */
@@ -356,15 +413,9 @@ simStatus embeddedRungeKuttaStep(modelInstance* model, const butcherTableau* tab
     memcpy(start, model->states, nx * sizeof(double));
     memcpy(firstStage, model->stateDerivatives, nx * sizeof(double));
 
-    double h = memory->stepSizeGuess;
-    if (!(h > 0.0)) {
-        if ((status = startingStepSize(model, tableau, hMax, rtol, &h)) != SIM_OK) {
-            return status;
-        }
-    }
-    h = (h > 0.0) ? fmin(h, hMax) : hMax;
-    if (h >= hMax / STEP_STRETCH) {
-        h = hMax;
+    double h = 0.0;
+    if ((status = firstAttemptStepSize(model, tableau->embeddedOrder, hMax, rtol, &h)) != SIM_OK) {
+        return status;
     }
 
     bool rejected = false;
@@ -375,12 +426,7 @@ simStatus embeddedRungeKuttaStep(modelInstance* model, const butcherTableau* tab
 
         double error = errorNorm(model, tableau, h, rtol);
         if (error <= 1.0) {
-            double factor = (error > 0.0) ? STEP_SAFETY * pow(error, -exponent) : STEP_MAX_FACTOR;
-            factor = fmin(STEP_MAX_FACTOR, fmax(STEP_MIN_FACTOR, factor));
-            if (rejected) {
-                factor = fmin(factor, 1.0);
-            }
-            memory->stepSizeGuess = h * factor;
+            memory->stepSizeGuess = h * takenStepFactor(error, exponent, rejected);
             *hTaken = h;
             return SIM_OK;
         }
@@ -391,10 +437,566 @@ simStatus embeddedRungeKuttaStep(modelInstance* model, const butcherTableau* tab
         model->time = t0;
         rejected = true;
 
-        double factor = isfinite(error) ? fmax(STEP_MIN_FACTOR, STEP_SAFETY * pow(error, -exponent))
-                                        : STEP_MIN_FACTOR;
-        h *= factor;
-        double smallest = STEP_MIN_FRACTION * fmax(1.0, fabs(t0));
+        h *= rejectedStepFactor(error, exponent);
+        double smallest = smallestStepSize(t0);
+        if (h < smallest) {
+            return modelDiscard(model, "The step size fell below %.3g at t = %.16g: the error estimate of the step "
+                                       "is %s even for the smallest step the time can resolve.",
+                                smallest, t0, isfinite(error) ? "too large" : "not finite");
+        }
+    }
+}
+
+/***************************************************
+ * Diagonally implicit methods: Newton iteration
+ ***************************************************/
+
+/* Vector of the work memory of diagonallyImplicitRungeKuttaStep(), counted
+   from 0: the states at the start, the stages k_1 ... k_s, the explicit part
+   of the stage being solved, the Newton increment */
+static double* implicitVector(modelInstance* model, size_t index)
+{
+    return model->scratch + index * model->def->numberOfStates;
+}
+
+/**
+ * target = start + h * sum_j weights[j] * k_j over the first count stages,
+ * which are in the work memory of diagonallyImplicitRungeKuttaStep(). Terms
+ * with a weight of exactly 0 are left out, as in combine(); works per
+ * component, so target may be model->states
+ */
+static void combineImplicitStages(modelInstance* model, double* target, const double* start, const double* weights,
+                                  size_t count, double h)
+{
+    size_t nx = model->def->numberOfStates;
+    for (size_t i = 0; i < nx; i++) {
+        double sum = 0.0;
+        for (size_t j = 0; j < count; j++) {
+            if (weights[j] != 0.0) {
+                sum += weights[j] * implicitVector(model, 1 + j)[i];
+            }
+        }
+        target[i] = start[i] + h * sum;
+    }
+}
+
+/**
+ * Checks that a tableau describes a diagonally implicit method (no
+ * coefficient above the diagonal), and that the instance has the work memory
+ * for it and for the Jacobian
+ */
+static simStatus checkDiagonallyImplicitTableau(modelInstance* model, const butcherTableau* tableau)
+{
+    if (!tableau || tableau->stages == 0 || !tableau->a || !tableau->b || !tableau->c) {
+        return modelError(model, "The Butcher tableau is missing or incomplete: it needs at least one stage and "
+                                 "the coefficients a, b and c.");
+    }
+
+    size_t stages = tableau->stages;
+    for (size_t i = 0; i < stages; i++) {
+        for (size_t j = i + 1; j < stages; j++) {
+            if (coefficient(tableau, i, j) != 0.0) {
+                return modelError(model, "The Butcher tableau is not diagonally implicit: a_ij in row %zu, column "
+                                         "%zu (counted from 1) is %.16g, but must be 0 above the diagonal.",
+                                  i + 1, j + 1, coefficient(tableau, i, j));
+            }
+        }
+    }
+
+    if (model->def->numberOfStates == 0) {
+        return SIM_OK;
+    }
+
+    const integratorDef* integrator = model->def->integrator;
+    size_t available = integrator ? integrator->scratchVectors : 0;
+    size_t needed = DIAGONALLY_IMPLICIT_RUNGE_KUTTA_SCRATCH_VECTORS(stages);
+    if (needed > available) {
+        return modelError(model, "A diagonally implicit Butcher tableau of %zu stages needs %zu vectors of work "
+                                 "memory, but the instance has %zu: set .scratchVectors = "
+                                 "DIAGONALLY_IMPLICIT_RUNGE_KUTTA_SCRATCH_VECTORS(%zu) in the descriptor of the "
+                                 "model's integrator.", stages, needed, available, stages);
+    }
+    if (!model->jacobian || !model->iterationMatrix || !model->pivots) {
+        return modelError(model, "A diagonally implicit Runge-Kutta step needs the work memory of the Jacobian: "
+                                 "set .needsJacobian = true in the descriptor of the model's integrator.");
+    }
+    return SIM_OK;
+}
+
+/**
+ * Implementation notes for solveImplicitStage():
+ * - Solves the stage equation X = z + h*a_ii*f(t_i, X) for the stage value
+ *   X, with z = x(t) + h * sum_(j<i) a_ij*k_j (the explicit part) and t_i in
+ *   model->time, by Newton's method from X = z
+ * - The full Newton method: the Jacobian is evaluated at every iterate, so
+ *   that a stiff and strongly nonlinear stage converges. With the Jacobian of
+ *   the start of the step (simplified Newton) the iteration converges only
+ *   linearly there, e.g. about 0.9 per iteration for dA/dt = -1e4*A^2 from
+ *   A = 1 with h = 0.01
+ * - evaluateJacobian() at (t_i, X) leaves f(t_i, X) in
+ *   model->stateDerivatives, so one call gives the residual and the matrix
+ * - The increment solves (I - h*a_ii*J) * dX = z + h*a_ii*f(t_i, X) - X in
+ *   model->iterationMatrix; it is measured in the scaled RMS norm of the
+ *   error estimate of the adaptive methods (errorScale(), with the tolerance
+ *   model->relTol), and the stage is converged when it is at most
+ *   NEWTON_TOLERANCE
+ * - The stage k_i = (X - z) / (h*a_ii) is reconstructed from X rather than
+ *   evaluated as f(t_i, X), which would amplify the remaining Newton error
+ *   by the stiffness
+ * - A singular or non-finite matrix, a non-finite increment and an
+ *   iteration that does not converge are numerical failures (SIM_DISCARD):
+ *   a shorter step may succeed
+ */
+static simStatus solveImplicitStage(modelInstance* model, size_t stage, size_t stages, double diagonal, double h,
+                                    double rtol)
+{
+    size_t nx = model->def->numberOfStates;
+    const double* explicitPart = implicitVector(model, stages + 1);
+    double* increment = implicitVector(model, stages + 2);
+    double* matrix = model->iterationMatrix;
+    double factor = h * diagonal;
+
+    memcpy(model->states, explicitPart, nx * sizeof(double));
+
+    for (int iteration = 1; iteration <= NEWTON_MAX_ITERATIONS; iteration++) {
+        simStatus status = evaluateJacobian(model);
+        if (status != SIM_OK) {
+            return status;
+        }
+
+        for (size_t i = 0; i < nx; i++) {
+            for (size_t j = 0; j < nx; j++) {
+                matrix[i * nx + j] = ((i == j) ? 1.0 : 0.0) - factor * model->jacobian[i * nx + j];
+            }
+            increment[i] = explicitPart[i] + factor * model->stateDerivatives[i] - model->states[i];
+        }
+        if (luDecompose(nx, matrix, model->pivots) < nx) {
+            return modelDiscard(model, "The Newton matrix of stage %zu is singular or not finite at t = %.16g.",
+                                stage + 1, model->time);
+        }
+        luSolve(nx, matrix, model->pivots, increment);
+
+        double sum = 0.0;
+        for (size_t i = 0; i < nx; i++) {
+            model->states[i] += increment[i];
+            double scaled = increment[i] / errorScale(model, i, rtol, fabs(model->states[i]));
+            sum += scaled * scaled;
+        }
+        double norm = sqrt(sum / (double)nx);
+        if (!isfinite(norm)) {
+            return modelDiscard(model, "The Newton iteration of stage %zu is not finite at t = %.16g.", stage + 1,
+                                model->time);
+        }
+        if (norm <= NEWTON_TOLERANCE) {
+            double* k = implicitVector(model, 1 + stage);
+            for (size_t i = 0; i < nx; i++) {
+                k[i] = (model->states[i] - explicitPart[i]) / factor;
+            }
+            return SIM_OK;
+        }
+    }
+    return modelDiscard(model, "The Newton iteration of stage %zu did not converge in %d iterations at t = %.16g.",
+                        stage + 1, NEWTON_MAX_ITERATIONS, model->time);
+}
+
+/**
+ * Implementation notes for diagonallyImplicitRungeKuttaStep():
+ * - All checks come first, so a refused step changes nothing
+ * - Stage i at t + c_i*h: a stage with a_ii != 0 is solved by Newton's
+ *   method (solveImplicitStage()), a stage with a_ii = 0 is explicit; an
+ *   explicit first stage at c_1 = 0 is f(t, x), which simulateTo() has
+ *   evaluated
+ * - Work memory: the states at the start, all stages k_1 ... k_s, the
+ *   explicit part of the stage being solved and the Newton increment
+ * - A model without states has no stages to solve and only advances the
+ *   time
+ * - A failed stage returns its status at once; the states then hold an
+ *   intermediate value, and simulateTo() restores or keeps them
+ */
+simStatus diagonallyImplicitRungeKuttaStep(modelInstance* model, const butcherTableau* tableau, double h)
+{
+    simStatus status = checkDiagonallyImplicitTableau(model, tableau);
+    if (status != SIM_OK) {
+        return status;
+    }
+
+    double t0 = model->time;
+    size_t nx = model->def->numberOfStates;
+    size_t stages = tableau->stages;
+
+    if (nx > 0) {
+        double rtol = relativeTolerance(model);
+        double* start = implicitVector(model, 0);
+        double* explicitPart = implicitVector(model, stages + 1);
+        memcpy(start, model->states, nx * sizeof(double));
+
+        for (size_t i = 0; i < stages; i++) {
+            combineImplicitStages(model, explicitPart, start, &tableau->a[i * stages], i, h);
+            model->time = t0 + tableau->c[i] * h;
+
+            double diagonal = coefficient(tableau, i, i);
+            if (diagonal != 0.0) {
+                status = solveImplicitStage(model, i, stages, diagonal, h, rtol);
+            } else if (i == 0 && tableau->c[0] == 0.0) {
+                /* k_1 = f(t, x), from simulateTo() */
+                memcpy(implicitVector(model, 1), model->stateDerivatives, nx * sizeof(double));
+            } else {
+                memcpy(model->states, explicitPart, nx * sizeof(double));
+                status = evaluateDerivatives(model);
+                if (status == SIM_OK) {
+                    memcpy(implicitVector(model, 1 + i), model->stateDerivatives, nx * sizeof(double));
+                }
+            }
+            if (status != SIM_OK) {
+                return status;
+            }
+        }
+
+        /* x(t + h) = x(t) + h * sum_j b_j * k_j */
+        combineImplicitStages(model, model->states, start, tableau->b, stages, h);
+    }
+
+    model->time = t0 + h;
+    return SIM_OK;
+}
+
+/***************************************************
+ * Rosenbrock methods
+ ***************************************************/
+
+/* Coefficient alpha_ij or gamma_ij of a Rosenbrock method, i and j counted from 0 */
+static double rosenbrockCoefficient(const double* table, size_t stages, size_t i, size_t j)
+{
+    return table[i * stages + j];
+}
+
+/**
+ * The coefficients of a Rosenbrock method in the form a step computes with
+ * (Hairer, Wanner, Solving ODEs II, section IV.7): with the stage
+ * increments u_i = sum_(j<=i) gamma_ij*k_j (u = Gamma*k), the stages need no
+ * product of the Jacobian with a vector:
+ *
+ *     (I/(h*gamma) - J) * u_i = f(t + alpha_i*h, x + sum_(j<i) a_ij*u_j)
+ *                               + sum_(j<i) (c_ij/h)*u_j + gamma_i*h*df/dt
+ *     x(t + h) = x(t) + sum_j m_j*u_j
+ *
+ * with A = alpha*Gamma^-1, C = diag(1/gamma) - Gamma^-1, m = b*Gamma^-1 (and
+ * mHat = bHat*Gamma^-1 for the error estimate)
+ */
+typedef struct {
+    double a[ROSENBROCK_MAX_STAGES * ROSENBROCK_MAX_STAGES];  /* strictly lower, row-major */
+    double c[ROSENBROCK_MAX_STAGES * ROSENBROCK_MAX_STAGES];  /* strictly lower, row-major */
+    double m[ROSENBROCK_MAX_STAGES];
+    double mHat[ROSENBROCK_MAX_STAGES];
+    double alphaSum[ROSENBROCK_MAX_STAGES];  /* alpha_i = sum_j alpha_ij: the stage times */
+    double gammaSum[ROSENBROCK_MAX_STAGES];  /* gamma_i = sum_(j<=i) gamma_ij: the weights of df/dt */
+} rosenbrockForm;
+
+/**
+ * Implementation notes for transformRosenbrockMethod():
+ * - Gamma is lower triangular with gamma on the diagonal, so its inverse is
+ *   too, found column by column by forward substitution
+ * - Fixed-size arrays of ROSENBROCK_MAX_STAGES (the checks refuse more
+ *   stages): no variable-length array and no allocation
+ */
+static void transformRosenbrockMethod(const rosenbrockMethod* method, rosenbrockForm* form)
+{
+    size_t s = method->stages;
+    double inverse[ROSENBROCK_MAX_STAGES * ROSENBROCK_MAX_STAGES] = { 0.0 };
+
+    for (size_t j = 0; j < s; j++) {
+        inverse[j * s + j] = 1.0 / rosenbrockCoefficient(method->gamma, s, j, j);
+        for (size_t i = j + 1; i < s; i++) {
+            double sum = 0.0;
+            for (size_t k = j; k < i; k++) {
+                sum += rosenbrockCoefficient(method->gamma, s, i, k) * inverse[k * s + j];
+            }
+            inverse[i * s + j] = -sum / rosenbrockCoefficient(method->gamma, s, i, i);
+        }
+    }
+
+    memset(form, 0, sizeof(*form));
+    for (size_t i = 0; i < s; i++) {
+        for (size_t j = 0; j < i; j++) {
+            double sum = 0.0;
+            for (size_t k = j; k < i; k++) {
+                sum += rosenbrockCoefficient(method->alpha, s, i, k) * inverse[k * s + j];
+            }
+            form->a[i * s + j] = sum;
+            form->c[i * s + j] = -inverse[i * s + j];
+        }
+        for (size_t j = 0; j < s; j++) {
+            form->alphaSum[i] += rosenbrockCoefficient(method->alpha, s, i, j);
+            form->gammaSum[i] += rosenbrockCoefficient(method->gamma, s, i, j);
+        }
+    }
+    for (size_t j = 0; j < s; j++) {
+        for (size_t i = j; i < s; i++) {
+            form->m[j] += method->b[i] * inverse[i * s + j];
+            form->mHat[j] += method->bHat[i] * inverse[i * s + j];
+        }
+    }
+}
+
+/**
+ * The checks of a Rosenbrock step that come before anything is changed: the
+ * coefficients describe a Rosenbrock method with one gamma and an embedded
+ * method, and the instance has the work memory for it, the integrator state
+ * for the step-size guess and the work memory of the Jacobian
+ */
+static simStatus checkRosenbrockMethod(modelInstance* model, const rosenbrockMethod* method)
+{
+    if (!method || method->stages == 0 || !method->alpha || !method->gamma || !method->b) {
+        return modelError(model, "The Rosenbrock method is missing or incomplete: it needs at least one stage and "
+                                 "the coefficients alpha, gamma and b.");
+    }
+
+    size_t s = method->stages;
+    if (s > ROSENBROCK_MAX_STAGES) {
+        return modelError(model, "The Rosenbrock method has %zu stages, more than the %d a step can take.", s,
+                          ROSENBROCK_MAX_STAGES);
+    }
+
+    double gamma = rosenbrockCoefficient(method->gamma, s, 0, 0);
+    if (!(isfinite(gamma) && gamma > 0.0)) {
+        return modelError(model, "The Rosenbrock method has gamma = %.16g, but gamma must be greater than 0.", gamma);
+    }
+    for (size_t i = 0; i < s; i++) {
+        if (rosenbrockCoefficient(method->gamma, s, i, i) != gamma) {
+            return modelError(model, "The Rosenbrock method has gamma_ii = %.16g in row %zu (counted from 1), but "
+                                     "every stage must have the same gamma_ii = %.16g.",
+                              rosenbrockCoefficient(method->gamma, s, i, i), i + 1, gamma);
+        }
+        for (size_t j = i; j < s; j++) {
+            if (rosenbrockCoefficient(method->alpha, s, i, j) != 0.0) {
+                return modelError(model, "The Rosenbrock method is not linearly implicit: alpha_ij in row %zu, "
+                                         "column %zu (counted from 1) is %.16g, but must be 0 on and above the "
+                                         "diagonal.", i + 1, j + 1, rosenbrockCoefficient(method->alpha, s, i, j));
+            }
+            if (j > i && rosenbrockCoefficient(method->gamma, s, i, j) != 0.0) {
+                return modelError(model, "The Rosenbrock method is not linearly implicit: gamma_ij in row %zu, "
+                                         "column %zu (counted from 1) is %.16g, but must be 0 above the diagonal.",
+                                  i + 1, j + 1, rosenbrockCoefficient(method->gamma, s, i, j));
+            }
+        }
+    }
+
+    if (!method->bHat || method->embeddedOrder < 1) {
+        return modelError(model, "The Rosenbrock method has no embedded method: set .bHat and .embeddedOrder for "
+                                 "the error estimate of an adaptive step.");
+    }
+
+    const integratorDef* integrator = model->def->integrator;
+    if (model->integrator && model->integrator->firstSameAsLast) {
+        return modelError(model, "The integrator is marked firstSameAsLast, but a Rosenbrock step does not leave "
+                                 "the derivatives at its end.");
+    }
+    if (model->def->numberOfStates == 0) {
+        return SIM_OK;
+    }
+
+    size_t available = integrator ? integrator->scratchVectors : 0;
+    size_t needed = ROSENBROCK_SCRATCH_VECTORS(s);
+    if (needed > available) {
+        return modelError(model, "A Rosenbrock method of %zu stages needs %zu vectors of work memory, but the "
+                                 "instance has %zu: set .scratchVectors = ROSENBROCK_SCRATCH_VECTORS(%zu) in the "
+                                 "descriptor of the model's integrator.", s, needed, available, s);
+    }
+    size_t state = integrator ? integrator->sizeOfState : 0;
+    if (state < sizeof(embeddedRungeKuttaState)) {
+        return modelError(model, "A Rosenbrock step keeps its step size in the integrator state, but the instance "
+                                 "has %zu bytes of it: set .sizeOfState = sizeof(embeddedRungeKuttaState) in the "
+                                 "descriptor of the model's integrator.", state);
+    }
+    if (!model->jacobian || !model->iterationMatrix || !model->pivots || !model->timeDerivative) {
+        return modelError(model, "A Rosenbrock step needs the work memory of the Jacobian: set .needsJacobian = "
+                                 "true in the descriptor of the model's integrator.");
+    }
+    return SIM_OK;
+}
+
+/**
+ * Implementation notes for rosenbrockAttempt():
+ * - One attempt of length h from the start in the work memory (the states
+ *   in scratch[0], f in scratch[1]) with the Jacobian and df/dt of the start
+ * - The matrix I/(h*gamma) - J is decomposed once in model->iterationMatrix,
+ *   so model->jacobian stays for a repeated attempt
+ * - A singular matrix gives an error of infinity: the attempt is rejected,
+ *   and a shorter step changes the matrix
+ * - The first stage is at the start (alpha_1 = 0, no earlier stages), so its
+ *   f is the one simulateTo() evaluated; the others are evaluated with
+ *   evaluateDerivatives() at t + alpha_i*h
+ * - The stage increments u_i are in scratch[2 ...]; on return the states
+ *   hold the solution, and *error its estimated error in the scaled RMS norm
+ *   of the embedded methods
+ */
+static simStatus rosenbrockAttempt(modelInstance* model, const rosenbrockMethod* method, const rosenbrockForm* form,
+                                   double t0, double h, double rtol, double* error)
+{
+    size_t nx = model->def->numberOfStates;
+    size_t s = method->stages;
+    double gamma = rosenbrockCoefficient(method->gamma, s, 0, 0);
+    const double* start = model->scratch;
+    const double* firstStage = model->scratch + nx;
+    double* matrix = model->iterationMatrix;
+
+    for (size_t i = 0; i < nx; i++) {
+        for (size_t j = 0; j < nx; j++) {
+            matrix[i * nx + j] = ((i == j) ? 1.0 / (h * gamma) : 0.0) - model->jacobian[i * nx + j];
+        }
+    }
+    if (luDecompose(nx, matrix, model->pivots) < nx) {
+        *error = INFINITY;
+        return SIM_OK;
+    }
+
+    for (size_t i = 0; i < s; i++) {
+        double* u = model->scratch + (2 + i) * nx;
+        const double* f = firstStage;
+        if (i > 0) {
+            for (size_t k = 0; k < nx; k++) {
+                double sum = 0.0;
+                for (size_t j = 0; j < i; j++) {
+                    if (form->a[i * s + j] != 0.0) {
+                        sum += form->a[i * s + j] * model->scratch[(2 + j) * nx + k];
+                    }
+                }
+                model->states[k] = start[k] + sum;
+            }
+            model->time = t0 + form->alphaSum[i] * h;
+            simStatus status = evaluateDerivatives(model);
+            if (status != SIM_OK) {
+                return status;
+            }
+            f = model->stateDerivatives;
+        }
+
+        for (size_t k = 0; k < nx; k++) {
+            double sum = f[k] + h * form->gammaSum[i] * model->timeDerivative[k];
+            for (size_t j = 0; j < i; j++) {
+                if (form->c[i * s + j] != 0.0) {
+                    sum += (form->c[i * s + j] / h) * model->scratch[(2 + j) * nx + k];
+                }
+            }
+            u[k] = sum;
+        }
+        luSolve(nx, matrix, model->pivots, u);
+    }
+
+    double sum = 0.0;
+    for (size_t k = 0; k < nx; k++) {
+        double solution = 0.0;
+        double estimate = 0.0;
+        for (size_t j = 0; j < s; j++) {
+            double increment = model->scratch[(2 + j) * nx + k];
+            solution += form->m[j] * increment;
+            estimate += (form->m[j] - form->mHat[j]) * increment;
+        }
+        model->states[k] = start[k] + solution;
+        double scaled = estimate / errorScale(model, k, rtol, fmax(fabs(start[k]), fabs(model->states[k])));
+        sum += scaled * scaled;
+    }
+    *error = sqrt(sum / (double)nx);
+    return SIM_OK;
+}
+
+/* The first index of a vector that is not finite, or n */
+static size_t firstNonFinite(const double* values, size_t n)
+{
+    size_t k = 0;
+    while (k < n && isfinite(values[k])) {
+        k++;
+    }
+    return k;
+}
+
+/**
+ * Implementation notes for rosenbrockStep():
+ * - All checks come first, so a refused step changes nothing
+ * - f at the start comes from simulateTo(); if it is not finite, no step
+ *   size can help, so the step is discarded at once. The same holds for the
+ *   Jacobian and df/dt, which are evaluated once per step at the start
+ *   (evaluateJacobian() and evaluateTimeDerivative() leave the states, the
+ *   time and f as they were) and serve every attempt
+ * - The step-size control is the one of embeddedRungeKuttaStep() (shared
+ *   helpers): Hairer's starting step size, the guess in
+ *   model->integratorState, the factors and the smallest step
+ * - A rejected attempt restores the states, f at the start (the starting
+ *   step size and the next attempt use it) and the time
+ */
+simStatus rosenbrockStep(modelInstance* model, const rosenbrockMethod* method, double hMax, double* hTaken)
+{
+    simStatus status = checkRosenbrockMethod(model, method);
+    if (status != SIM_OK) {
+        return status;
+    }
+
+    const modelDefinition* def = model->def;
+    size_t nx = def->numberOfStates;
+    double t0 = model->time;
+
+    if (nx == 0) {
+        model->time = t0 + hMax;
+        *hTaken = hMax;
+        return SIM_OK;
+    }
+
+    size_t failed = firstNonFinite(model->stateDerivatives, nx);
+    if (failed < nx) {
+        return modelDiscard(model, "The derivative of state '%s' is not finite at t = %.16g, where the step "
+                                   "starts.", modelStateName(def, failed), t0);
+    }
+
+    double* start = model->scratch;
+    double* firstStage = model->scratch + nx;
+    memcpy(start, model->states, nx * sizeof(double));
+    memcpy(firstStage, model->stateDerivatives, nx * sizeof(double));
+
+    if ((status = evaluateJacobian(model)) != SIM_OK || (status = evaluateTimeDerivative(model)) != SIM_OK) {
+        return status;
+    }
+    if (firstNonFinite(model->jacobian, nx * nx) < nx * nx) {
+        return modelDiscard(model, "The Jacobian of the state equation is not finite at t = %.16g, where the step "
+                                   "starts.", t0);
+    }
+    if ((failed = firstNonFinite(model->timeDerivative, nx)) < nx) {
+        return modelDiscard(model, "The time derivative of the derivative of state '%s' is not finite at t = %.16g, "
+                                   "where the step starts.", modelStateName(def, failed), t0);
+    }
+
+    rosenbrockForm form;
+    transformRosenbrockMethod(method, &form);
+
+    embeddedRungeKuttaState* memory = model->integratorState;
+    double rtol = relativeTolerance(model);
+    double exponent = 1.0 / (double)(method->embeddedOrder + 1);
+    double h = 0.0;
+    if ((status = firstAttemptStepSize(model, method->embeddedOrder, hMax, rtol, &h)) != SIM_OK) {
+        return status;
+    }
+
+    bool rejected = false;
+    for (;;) {
+        double error = 0.0;
+        if ((status = rosenbrockAttempt(model, method, &form, t0, h, rtol, &error)) != SIM_OK) {
+            return status;
+        }
+
+        if (error <= 1.0) {
+            memory->stepSizeGuess = h * takenStepFactor(error, exponent, rejected);
+            model->time = t0 + h;
+            *hTaken = h;
+            return SIM_OK;
+        }
+
+        /* Rejected: back to the start, try again with a smaller step */
+        memcpy(model->states, start, nx * sizeof(double));
+        memcpy(model->stateDerivatives, firstStage, nx * sizeof(double));
+        model->time = t0;
+        rejected = true;
+
+        h *= rejectedStepFactor(error, exponent);
+        double smallest = smallestStepSize(t0);
         if (h < smallest) {
             return modelDiscard(model, "The step size fell below %.3g at t = %.16g: the error estimate of the step "
                                        "is %s even for the smallest step the time can resolve.",
@@ -509,4 +1111,83 @@ const integratorDef DORMAND_PRINCE_5 = {
     .adaptive        = true,
     .firstSameAsLast = true,
     .sizeOfState     = sizeof(embeddedRungeKuttaState),
+};
+
+/***************************************************
+ * Backward Euler
+ ***************************************************/
+
+static const double BACKWARD_EULER_ONE[] = { 1.0 };
+
+const butcherTableau BACKWARD_EULER_TABLEAU = {
+    .stages = ARRAY_LEN(BACKWARD_EULER_ONE),
+    .a      = BACKWARD_EULER_ONE,
+    .b      = BACKWARD_EULER_ONE,
+    .c      = BACKWARD_EULER_ONE,
+};
+
+static simStatus backwardEulerStep(modelInstance* model, double hMax, double* hTaken)
+{
+    *hTaken = hMax;
+    return diagonallyImplicitRungeKuttaStep(model, &BACKWARD_EULER_TABLEAU, hMax);
+}
+
+const integratorDef BACKWARD_EULER = {
+    .name           = "Backward Euler",
+    .step           = backwardEulerStep,
+    .scratchVectors = DIAGONALLY_IMPLICIT_RUNGE_KUTTA_SCRATCH_VECTORS(ARRAY_LEN(BACKWARD_EULER_ONE)),
+    .order          = 1,
+    .needsJacobian  = true,
+};
+
+/***************************************************
+ * ROS34PW2
+ ***************************************************/
+
+/* J. Rang, L. Angermann, "New Rosenbrock W-methods of order 3 for partial
+   differential algebraic equations of index 1", BIT Numer. Math. 45 (2005)
+   761-787. The coefficients as PETSc registers them (TSROSWRA34PW2,
+   src/ts/impls/rosw/rosw.c): alpha strictly lower triangular, gamma lower
+   triangular with gamma = 0.43586652150845900 on the diagonal */
+static const double ROS34PW2_ALPHA[] = {
+    0.0,                    0.0,                     0.0, 0.0,
+    8.7173304301691801e-01, 0.0,                     0.0, 0.0,
+    8.4457060015369423e-01, -1.1299064236484185e-01, 0.0, 0.0,
+    0.0,                    0.0,                     1.0, 0.0,
+};
+static const double ROS34PW2_GAMMA[] = {
+    4.3586652150845900e-01,  0.0,                     0.0,                    0.0,
+    -8.7173304301691801e-01, 4.3586652150845900e-01,  0.0,                    0.0,
+    -9.0338057013044082e-01, 5.4180672388095326e-02,  4.3586652150845900e-01, 0.0,
+    2.4212380706095346e-01,  -1.2232505839045147e+00, 5.4526025533510214e-01, 4.3586652150845900e-01,
+};
+static const double ROS34PW2_B[] = {
+    2.4212380706095346e-01, -1.2232505839045147e+00, 1.5452602553351020e+00, 4.3586652150845900e-01,
+};
+static const double ROS34PW2_B_HAT[] = {
+    3.7810903145819369e-01, -9.6042292212423178e-02, 5.0000000000000000e-01, 2.1793326075422950e-01,
+};
+
+const rosenbrockMethod ROS34PW2_METHOD = {
+    .stages        = ARRAY_LEN(ROS34PW2_B),
+    .alpha         = ROS34PW2_ALPHA,
+    .gamma         = ROS34PW2_GAMMA,
+    .b             = ROS34PW2_B,
+    .bHat          = ROS34PW2_B_HAT,
+    .embeddedOrder = 2,
+};
+
+static simStatus ros34pw2Step(modelInstance* model, double hMax, double* hTaken)
+{
+    return rosenbrockStep(model, &ROS34PW2_METHOD, hMax, hTaken);
+}
+
+const integratorDef ROS34PW2 = {
+    .name           = "ROS34PW2",
+    .step           = ros34pw2Step,
+    .scratchVectors = ROSENBROCK_SCRATCH_VECTORS(ARRAY_LEN(ROS34PW2_B)),
+    .order          = 3,
+    .adaptive       = true,
+    .sizeOfState    = sizeof(embeddedRungeKuttaState),
+    .needsJacobian  = true,
 };

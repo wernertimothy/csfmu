@@ -13,7 +13,8 @@ import math
 PERIOD = 6.6633
 AMPLITUDE = 2.0086
 
-# Communication step: equal to maxStepSize, so every step is one RK4 step
+# Communication step: the steps of the integrator (ROS34PW2) end at every
+# communication point, so they are at most this long
 STEP_SIZE = 0.01
 
 # From here on the solution is on the limit cycle (the reference values are

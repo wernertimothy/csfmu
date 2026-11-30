@@ -57,12 +57,7 @@ To run the FMU and record its trajectory as CSV, use `uv run csfmu simulate firs
 
 ## How to add your own Model
 
-Start by picking an apropreate **name** for you model.
-Let's go with the famous **lorenz_attractor** for the sake of this tutorial.
-
-First, create a new folder called `src/models/lorenz_attractor`, for your model.
-
-Second, add the following files and fill them with life:
+A model is a folder `src/models/<name>` with three files. This tutorial walks through the **lorenz_attractor** model, the famous chaotic system of E. N. Lorenz, which lives in [`src/models/lorenz_attractor`](../src/models/lorenz_attractor/): every piece of code below is taken from its files (its [example](../examples/lorenz_attractor/) shows what it does). To start a model of your own, pick a **name** and create its folder with the three files:
 
 | File | Content |
 |------|-------------|
@@ -71,9 +66,9 @@ Second, add the following files and fill them with life:
 | **equations.c** or **equations.cpp** | The state and output equations, that describe your model (C or C++) |
 | **resources/** (optional) | Data files of your model, such as tables, which the FMU carries along (see [Resources](#resources)) |
 
-That is all. You do not have to touch any other file of the project: the model is picked up by `-DMODEL=lorenz_attractor`.
+That is all. You do not have to touch any other file of the project: a model is picked up by `-DMODEL=<name>`, e.g. `-DMODEL=lorenz_attractor`.
 
-**Tip:** `uv run csfmu new lorenz_attractor` creates the folder and all three files for you, filled with a simple integrator that builds and passes the tests right away. Add `--cpp` to get the equations in C++, or `--bare` to get an empty skeleton of every part a model can have, instead of the integrator. See [the project manager](csfmu_cli.md) for details.
+**Tip:** `uv run csfmu new <name>` creates the folder and all three files for you, filled with a simple integrator that builds and passes the tests right away. Add `--cpp` to get the equations in C++, or `--bare` to get an empty skeleton of every part a model can have, instead of the integrator. See [the project manager](csfmu_cli.md) for details.
 
 The build system auto-detects whether your model uses C or C++ based on the file extension. If `equations.cpp` exists it will be compiled with the C++ compiler; otherwise `equations.c` is used.
 
@@ -190,20 +185,20 @@ For a time-varying model read **t** from `model->time`, e.g. `double t = model->
 
 The state vector is an array of doubles, because that is what the numerical integrators work on. Your `States` struct consists only of doubles, so it can be used as a view on that array that gives every entry a name. This is the one place where a cast is needed.
 
-Here is an exampe implemenation of the **lorenz_attractor**
+Here is the state equation of the **lorenz_attractor** (`equations.c`, which also documents the equations in a comment above each function):
 
 ```c
 #include "variables.h"
 
-void lorenzAttractor(modelInstance* model) {
-  const Params* p  = model->params;
-  const States* x  = (const States*)model->states;
-  States*       dx = (States*)model->stateDerivatives;
+void lorenzAttractor(modelInstance* model)
+{
+    const Params* p  = model->params;
+    const States* x  = (const States*)model->states;
+    States*       dx = (States*)model->stateDerivatives;
 
-  /* lorenz attractor state equtions */
-  dx->x = p->sigma * (x->y - x->x);
-  dx->y = x->x * (p->rho - x->z) - x->y;
-  dx->z = x->x * x->y - p->beta * x->z;
+    dx->x = p->sigma * (x->y - x->x);
+    dx->y = x->x * (p->rho - x->z) - x->y;
+    dx->z = x->x * x->y - p->beta * x->z;
 }
 ```
 
@@ -224,6 +219,8 @@ if (p->fail && model->time >= p->t_fail) {
 ```
 
 The output equation may return `NAN` too, for an output or a local variable, which discards the step in the same way. This also works for a model without states. Values that the master reads with `fmi2GetReal` between steps (e.g. right after setting an input) are not checked; the next step discards.
+
+The integrators discard a step for their own reasons too: `BACKWARD_EULER` when Newton's method does not converge within 10 iterations, and the methods with step-size control (`DORMAND_PRINCE_5`, `ROS34PW2`) when the step they need falls below what the time can resolve. A shorter communication step may then succeed (see [Choosing the integrator](#choosing-the-integrator)).
 
 #### Jacobian (optional)
 
@@ -250,6 +247,31 @@ Bind it with `.getJacobian` in the [model definition](#the-model-definition). It
 
 **Without a Jacobian of your own**, it is computed by finite differences of the state equation: once more per state, with that state moved by the increment `sqrt(eps) * max(|x_i|, nominal_i)`, where `eps` is the machine precision (about 2.2e-16). The result is accurate to about `1e-8` relative to its largest entry. The **nominal** of a state is its typical magnitude, `.nominal` in the [variable table](#the-variable-table), and 1 if you set none. Set it for a state whose size is far from 1, e.g. `.nominal = 300.0` for a temperature in kelvin. A nominal must be greater than 0; the build refuses a negative one.
 
+#### Time derivative (optional)
+
+The **time derivative** of the state equation is its partial derivative with respect to the time, with the states and inputs held fixed, **∂f/∂t**. It is 0 for a model whose equations do not use `model->time`. The stiff integrator `ROS34PW2` needs it in every step, next to the Jacobian; an integrator gets it with `evaluateTimeDerivative(model)` (`include/evaluate.h`). You can provide it as a function, with any name:
+```c
+void whateverTheTimeDerivative(modelInstance* model);
+```
+It writes the derivatives at `model->time`, the current states and the current inputs into `model->timeDerivative`: `model->timeDerivative[i]` is **∂f_i/∂t**. Here is the time derivative of the **prothero_robinson** model (`dx/dt = -k*(d + c*d^3) + omega*cos(omega*t)` with `d = x - sin(omega*t)`; `d` depends on the time too):
+
+```c
+void protheroRobinsonTimeDerivative(modelInstance* model) {
+  const Params* p    = model->params;
+  const States* x    = (const States*)model->states;
+  double*       dfdt = model->timeDerivative;
+  double        t    = model->time;
+
+  double d = x->x - sin(p->omega * t);
+  dfdt[0] = p->k * (1.0 + 3.0 * p->c * d * d) * p->omega * cos(p->omega * t)
+          - p->omega * p->omega * sin(p->omega * t);
+}
+```
+
+Bind it with `.getTimeDerivative` in the [model definition](#the-model-definition). It must be the derivative of your state equation, so change the two together. A function that writes 0 is only right if your equations do not depend on the time.
+
+**Without a time derivative of your own**, it is computed by a finite difference in time: the state equation is evaluated once more per step, at the time moved by `sqrt(eps * max(|t|, 1e-5))`. For the integrator this is as good as the exact derivative (on `prothero_robinson` both give the same accuracy and the same steps); your own saves the evaluation. For a model that does not depend on the time, the result is exactly 0.
+
 #### Output Equation
 
 You can define your outputs and calculate them using an output equation **y=h(t,x,u)**.
@@ -259,16 +281,17 @@ void whateverAnothername(modelInstance* model);
 ```
 and it should calculate all outputs and write them to your `Outputs` struct, and all [local variables](#local-variables) into your `Locals` struct.
 
-Here is an example implementation that defines all three states of the lorenz attractor as outputs.
+Here is the output equation of the lorenz_attractor, which publishes all three states as outputs:
 
 ```c
-void lorenzAttractorOutputs(modelInstance* model) {
-  const States* x   = (const States*)model->states;
-  Outputs*      out = model->outputs;
+void lorenzAttractorOutputs(modelInstance* model)
+{
+    const States* x   = (const States*)model->states;
+    Outputs*      out = model->outputs;
 
-  out->x = x->x;
-  out->y = x->y;
-  out->z = x->z;
+    out->x = x->x;
+    out->y = x->y;
+    out->z = x->z;
 }
 ```
 
@@ -512,7 +535,7 @@ After the macro you can add optional properties:
 | `.unit` | Unit name (real variables) | `.unit = "s"` |
 | `.description` | Human readable description | `.description = "Prandtl number"` |
 | `.min`, `.max` | Bounds | `.min = SOME(0.0)` |
-| `.nominal` | Nominal value: the typical magnitude (real variables). For a state it scales the finite differences of the [Jacobian](#jacobian-optional) and must be greater than 0; 0 (default) means 1 | `.nominal = 1.0` |
+| `.nominal` | Nominal value: the typical magnitude (real variables). For a state it scales the finite differences of the [Jacobian](#jacobian-optional) and the absolute tolerance of the integrators (see [Choosing the integrator](#choosing-the-integrator)) and must be greater than 0; 0 (default) means 1 | `.nominal = 1.0` |
 | `.variability` | Parameters and calculated parameters only: `VAR_TUNABLE` (default) or `VAR_FIXED` | `.variability = VAR_FIXED` |
 | `.initial` | States only: `VAR_EXACT` (default) or `VAR_APPROX` if the initialize function may replace the start value (see [Initialization](#initialization)) | `.initial = VAR_APPROX` |
 | `.dependsOn` | Outputs only: the inputs the output depends on directly (see [below](#direct-feedthrough)) | `.dependsOn = ""` |
@@ -527,9 +550,9 @@ static const modelVariable VARIABLES[] = {
     { PARAM(sigma), .start = 10.0,      .min = SOME(0.0), .description = "Prandtl number" },
     { PARAM(rho),   .start = 28.0,      .min = SOME(0.0), .description = "Rayleigh number" },
     { PARAM(beta),  .start = 8.0 / 3.0, .min = SOME(0.0), .description = "Geometric factor" },
-    { OUTPUT(x) },
-    { OUTPUT(y) },
-    { OUTPUT(z) },
+    { OUTPUT(x), .dependsOn = "" },
+    { OUTPUT(y), .dependsOn = "" },
+    { OUTPUT(z), .dependsOn = "" },
     { STATE_AS(x, "state_x"), .start = 1.0 },
     { STATE_AS(y, "state_y"), .start = 1.0 },
     { STATE_AS(z, "state_z"), .start = 1.0 },
@@ -542,6 +565,7 @@ Things to know:
 2. **Names must be unique.** By default a variable is published under its field name. Here `Outputs` and `States` both have a field `x`, so the states are published under a different name with `STATE_AS(field, "name")`. The same exists as `PARAM_AS`, `CALCULATED_PARAM_AS`, `INPUT_AS`, `OUTPUT_AS` and `LOCAL_AS`.
 3. **Every state must be listed.** All fields of `States` have to appear in the table. The start value of a state is its initial condition.
 4. **List every parameter, input, output and local variable too.** Only listed variables appear in the `modelDescription.xml`. The build does not stop you from leaving out a field of `Params`, `Inputs`, `Outputs` or `Locals`, but such a field cannot be reached from outside: an input that is never set, an output nobody can read, a parameter without a start value. Memory that your model needs but does not publish belongs into [`Internals`](#internals).
+5. **Outputs declare the inputs they use.** `.dependsOn = ""` says that an output uses no input directly (the Lorenz attractor has none); see [Direct feedthrough](#direct-feedthrough).
 
 If you break rule 2 or 3, the build stops with a message that tells you what to fix.
 
@@ -553,7 +577,7 @@ The second part of the file ties everything together in one constant, which must
 const modelDefinition MODEL_DEFINITION = {
     /* model identifier */
     .name        = "lorenz_attractor",
-    .guid        = "{8c4e8905-3735-4ba7-ab72-cf5f62a3ef77}",
+    .guid        = "{8f2b38bf-0364-4276-913c-e8454dabf021}",
     .description = "Lorenz attractor",
     .version     = "1.0.0",
 
@@ -571,11 +595,11 @@ const modelDefinition MODEL_DEFINITION = {
     .getOutputs          = lorenzAttractorOutputs,
 
     /* method for numerical integration */
-    .integrator  = &FORWARD_EULER,
-    .maxStepSize = 1e-4,
+    .integrator  = &DORMAND_PRINCE_5,
+    .maxStepSize = 0.1,
 
     /* suggested simulation settings */
-    .defaultExperiment = { .startTime = 0.0, .stopTime = 30.0, .stepSize = 0.01 },
+    .defaultExperiment = { .startTime = 0.0, .stopTime = 30.0, .tolerance = 1e-6, .stepSize = 0.01 },
 };
 ```
 
@@ -590,19 +614,27 @@ const modelDefinition MODEL_DEFINITION = {
 | `numberOfStates` | Number of states, `NUMBER_OF_DOUBLES(States)` |
 | `getStateDerivatives`, `getOutputs` | Your two equations |
 | `getJacobian` | Optional: the Jacobian of the state equation (see [Jacobian](#jacobian-optional)). Without it, it is computed by finite differences |
-| `integrator` | Numerical integration method: `&FORWARD_EULER` or `&RUNGE_KUTTA_4` with a fixed step, or `&DORMAND_PRINCE_5`, which chooses its step size from the tolerance (see `include/integrator.h` and [Choosing the integrator](#choosing-the-integrator)), or one of your own (see [How to add your own Integrator](#how-to-add-your-own-integrator)) |
-| `maxStepSize` | Maximum internal step size: the step of a fixed-step method, the upper bound of the steps of `DORMAND_PRINCE_5` |
+| `getTimeDerivative` | Optional: the time derivative of the state equation (see [Time derivative](#time-derivative-optional)). Without it, it is computed by a finite difference in time |
+| `integrator` | Numerical integration method: `&FORWARD_EULER` or `&RUNGE_KUTTA_4` with a fixed step, `&DORMAND_PRINCE_5`, which chooses its step size from the tolerance, and for stiff models `&ROS34PW2` (step size from the tolerance) or `&BACKWARD_EULER` (fixed step); see `include/integrator.h` and [Choosing the integrator](#choosing-the-integrator). Or one of your own (see [How to add your own Integrator](#how-to-add-your-own-integrator)) |
+| `maxStepSize` | Maximum internal step size: the step of a fixed-step method, the upper bound of the steps of `DORMAND_PRINCE_5` and `ROS34PW2` |
 | `calculateParameters`, `initialize` | Optional: computes the calculated parameters, and prepares the simulation (see [Initialization](#initialization)). `calculateParameters` is required if the model has calculated parameters |
 | `defaultExperiment` | Optional suggested simulation settings. Only the settings you give are published: the time window if `.stopTime` is greater than `.startTime`, `.tolerance` and `.stepSize` if they are greater than 0. Its `.tolerance` is also the relative tolerance the FMU uses when the integration tool defines none or an invalid one (`1e-6` if not set) |
 
-**Solver step size matters**: For systems like the Lorenz attractor, choose `maxStepSize` small enough to maintain numerical stability. The FMU will automatically subdivide larger simulation steps.
+**Step size of the integrator**: The FMU divides every communication step into steps of the integrator of at most `maxStepSize`. With a fixed-step method (`FORWARD_EULER`, `RUNGE_KUTTA_4`) it is the step itself: choose it small enough for the accuracy and stability you need. The Lorenz attractor uses `DORMAND_PRINCE_5`, which chooses its steps from the tolerance; there `maxStepSize = 0.1` only caps them (they stay below 0.05 at the tolerance 1e-6). See [Choosing the integrator](#choosing-the-integrator).
 
 #### Choosing the integrator
 
 - `FORWARD_EULER` and `RUNGE_KUTTA_4` take steps of a fixed size: every communication step is divided into equal steps of at most `maxStepSize`. You choose `maxStepSize` for the accuracy and stability you need. The tolerance of the experiment has no effect.
 - `DORMAND_PRINCE_5` chooses its step size itself: in every step it estimates the error and takes the longest step that meets the relative tolerance of the experiment (`model->relTol`, from `fmi2SetupExperiment` or `defaultExperiment.tolerance`) and an absolute tolerance of `0.01 * tolerance * nominal` per state. A step that is too inaccurate is repeated with a shorter one. Its steps are short where the solution changes fast and long where it is smooth, so it suits models whose time scales change during a run, and it reaches a given accuracy with fewer evaluations of the state equation. Set `.nominal` on states whose typical magnitude is far from 1. `maxStepSize` only caps its steps: set it large enough not to slow the method down, and small enough not to step over something your model does (e.g. a short pulse in time). The steps also end at every communication point.
 
-All three suit non-stiff systems. `arenstorf_orbit` is the worked example of `DORMAND_PRINCE_5`: a satellite orbit whose steps differ by orders of magnitude between the passes close to the moon and the slow arcs far out.
+These three suit **non-stiff** models. A model is **stiff** when its fastest dynamics are much faster than the solution it follows, e.g. a fast reaction that settles at once into a slowly drifting balance. An explicit method is then stable only for steps of the order of the fastest time scale, however smooth the solution is: a fixed-step method blows up unless `maxStepSize` is tiny (the FMU discards the step), and `DORMAND_PRINCE_5` crawls along in short steps. For stiff models there are two implicit methods, which are stable at any step. They use the [Jacobian](#jacobian-optional) of your state equation (provide it, or it is computed by finite differences):
+
+- `ROS34PW2` chooses its step size from the tolerance, like `DORMAND_PRINCE_5`, with the same relative and absolute tolerances. It is a linearly implicit (Rosenbrock) method of order 3: a step evaluates the Jacobian and the [time derivative](#time-derivative-optional) once, solves four linear systems with one matrix, and evaluates the state equation three more times; there is no iteration that could fail to converge. The fast components die out within one step (it is L-stable), so the steps follow the slow solution. Set `maxStepSize` large enough not to slow it down. This is the method for stiff models.
+- `BACKWARD_EULER` takes steps of a fixed size, like `RUNGE_KUTTA_4`, and solves each step with Newton's method, evaluating the Jacobian in every iteration; the tolerance of the experiment decides when Newton's method has converged. It is of order 1, so it is robust rather than accurate. If Newton's method does not converge within 10 iterations (a step that is too long for a strongly nonlinear model), the FMU discards the communication step, and a shorter one may succeed.
+
+A step of an implicit method costs more than an explicit one: it solves linear systems of the size of the state vector. It pays off when an explicit method would need far more steps for stability than for accuracy.
+
+`arenstorf_orbit` is the worked example of `DORMAND_PRINCE_5`: a satellite orbit whose steps differ by orders of magnitude between the passes close to the moon and the slow arcs far out. `van_der_pol` (with `mu = 1000`) and `robertson` are worked examples of `ROS34PW2` on stiff models, and `prothero_robinson` provides its own time derivative. `second_order_reaction` is the worked example of `BACKWARD_EULER`.
 
 #### Units (optional)
 
@@ -801,7 +833,7 @@ The coefficients are written as a table, the **Butcher tableau**. These are the 
                            | 1/6  1/3  1/3  1/6
 ```
 
-The left column holds the nodes `c`, the bottom row the weights `b`, and the block in between the coefficients `a`; empty cells are 0. The FMU integrates with **explicit** methods: every stage only uses the stages before it, so the coefficients on and above the diagonal are 0, and the first stage is `f(t, x)`, so `c_1 = 0`. Textbooks list many such tableaus; you can copy them as they are.
+The left column holds the nodes `c`, the bottom row the weights `b`, and the block in between the coefficients `a`; empty cells are 0. `explicitRungeKuttaStep()` takes **explicit** methods: every stage only uses the stages before it, so the coefficients on and above the diagonal are 0, and the first stage is `f(t, x)`, so `c_1 = 0`. Textbooks list many such tableaus; you can copy them as they are. (Implicit tableaus have an engine of their own, see [below](#a-diagonally-implicit-runge-kutta-method).)
 
 Here is the explicit midpoint method. Put it into your model's `variables.c`, above the `MODEL_DEFINITION` (it includes `integrator.h` already):
 
@@ -899,6 +931,45 @@ Things to know:
 3. **First same as last.** If the last row of `a` equals `b` and the last node is 1, the last stage of a step is the derivative at its end, and the next step can start with it. Mark such a method with `.firstSameAsLast = true` to save one evaluation per step, as `DORMAND_PRINCE_5` does. The step refuses the mark on a tableau that is not, and the build refuses it on a method that is not adaptive.
 4. **Failures.** A step whose error estimate is not finite (a stage that cannot be evaluated) is repeated with a shorter step, like one that is too inaccurate. If the step would have to be shorter than the time can resolve, the FMU discards the communication step.
 
+### A diagonally implicit Runge-Kutta method
+
+A **diagonally implicit** tableau may also have coefficients on the diagonal: every stage depends on itself and the stages before it, `a_ij = 0` for `j > i`. Such a method is stable at any step on a stiff model. `diagonallyImplicitRungeKuttaStep()` solves every stage with Newton's method (with the Jacobian at every iteration, the model's or by finite differences); `BACKWARD_EULER` is built on it. Here is the 2-stage method of Alexander (order 2, L-stable), with `gamma = 1 - sqrt(2)/2`:
+
+```
+  gamma | gamma
+  1     | 1-gamma  gamma
+  ------+----------------
+        | 1-gamma  gamma
+```
+
+```c
+#define GAMMA 0.29289321881345247560
+
+static const double SDIRK2_A[] = { GAMMA, 0.0, 1.0 - GAMMA, GAMMA };
+static const double SDIRK2_B[] = { 1.0 - GAMMA, GAMMA };
+static const double SDIRK2_C[] = { GAMMA, 1.0 };
+
+static const butcherTableau SDIRK2_TABLEAU = {
+    .stages = 2, .a = SDIRK2_A, .b = SDIRK2_B, .c = SDIRK2_C,
+};
+
+static simStatus sdirk2Step(modelInstance* model, double hMax, double* hTaken)
+{
+    *hTaken = hMax;
+    return diagonallyImplicitRungeKuttaStep(model, &SDIRK2_TABLEAU, hMax);
+}
+
+static const integratorDef SDIRK2 = {
+    .name           = "SDIRK2",
+    .step           = sdirk2Step,
+    .scratchVectors = DIAGONALLY_IMPLICIT_RUNGE_KUTTA_SCRATCH_VECTORS(2),
+    .order          = 2,
+    .needsJacobian  = true,  /* the instance gets the work memory of the Jacobian */
+};
+```
+
+The method takes fixed steps, and a stage whose Newton's method does not converge discards the communication step. A **Rosenbrock method** of your own works the same way with its coefficients: a `rosenbrockMethod` (`alpha`, `gamma`, `b`, `b^`, as they are published) passed to `rosenbrockStep()`, which chooses the step size; its descriptor sets `.adaptive`, `.needsJacobian`, `.sizeOfState = sizeof(embeddedRungeKuttaState)` and `.scratchVectors = ROSENBROCK_SCRATCH_VECTORS(s)`, as `ROS34PW2` in `src/integrator.c` does.
+
 ### Any other method
 
 A method that is not a Runge-Kutta method gets a step function of its own, which takes one step from the current time:
@@ -914,7 +985,7 @@ The contract is (see `include/integrator.h`):
 * Return `SIM_OK`. The content of **model->stateDerivatives** after the step does not matter: the derivatives are evaluated again at the start of the next step. A method with `.firstSameAsLast = true` instead leaves the derivatives at **t + \*hTaken** and the new states there, and the next step of the same communication step starts with them
 * What your method keeps from step to step (e.g. a step-size guess) goes into **model->integratorState**: `.sizeOfState` bytes, zero after a reset and part of the FMU state
 * For intermediate results use **model->scratch**. It holds as many vectors of length nx as your descriptor asks for (`scratchVectors`), allocated once per instance. Do not use variable-length arrays (`double k1[nx]`): MSVC does not support them
-* If your method needs the Jacobian (e.g. an implicit method), call **evaluateJacobian(model)** (`include/evaluate.h`) and pass a status other than `SIM_OK` on. It writes the model's [Jacobian](#jacobian-optional), or its finite differences, into **model->jacobian** (nx·nx, row by row), and leaves **model->stateDerivatives** at the derivatives of the current state. A linear system of that size is solved with **luDecompose()** and **luSolve()** (`include/linalg.h`), in place in **model->jacobian**, with **model->pivots** for the row interchanges. `luDecompose()` returns `nx` on success; any other value means the matrix is singular or not finite, and the step fails with `modelDiscard()`
+* If your method needs the Jacobian (e.g. an implicit method), set **`.needsJacobian = true`** in its descriptor, so that the instance gets the work memory for it, and call **evaluateJacobian(model)** (`include/evaluate.h`); pass a status other than `SIM_OK` on. It writes the model's [Jacobian](#jacobian-optional), or its finite differences, into **model->jacobian** (nx·nx, row by row), and leaves **model->stateDerivatives** at the derivatives of the current state. **evaluateTimeDerivative(model)** does the same for the [time derivative](#time-derivative-optional), into **model->timeDerivative**. A linear system of that size (e.g. with `I - h*gamma*J`) is solved with **luDecompose()** and **luSolve()** (`include/linalg.h`), in place in **model->iterationMatrix**, so that `model->jacobian` stays for the next attempt, with **model->pivots** for the row interchanges. `luDecompose()` returns `nx` on success; any other value means the matrix is singular or not finite, and the step fails with `modelDiscard()` (or, in a method that chooses its step size, is repeated with a shorter one)
 
 `explicitRungeKuttaStep()` in `src/integrator.c` follows this contract and is the reference implementation. A method that every model should be able to use belongs there too, with an `extern` declaration in `include/integrator.h`.
 

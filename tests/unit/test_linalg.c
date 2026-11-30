@@ -1,7 +1,7 @@
 /**
  * Test of the dense linear algebra (luDecompose, luSolve) and of the
- * increment of finite differences (finiteDifferenceIncrement), see
- * include/linalg.h.
+ * increments of finite differences (finiteDifferenceIncrement,
+ * timeDifferenceIncrement), see include/linalg.h.
  */
 
 #include <float.h>
@@ -268,6 +268,36 @@ void test_finiteDifferenceIncrement_isTheStepThatIsTaken(void)
     }
 }
 
+void test_timeDifferenceIncrement_isBoundedNearZero(void)
+{
+    TEST_ASSERT_EQUAL_DOUBLE(sqrt(DBL_EPSILON * 1e-5), timeDifferenceIncrement(0.0));
+    TEST_ASSERT_EQUAL_DOUBLE(sqrt(DBL_EPSILON * 1e-5), timeDifferenceIncrement(1e-9));
+}
+
+void test_timeDifferenceIncrement_growsWithTheSquareRootOfTheTime(void)
+{
+    /* Equal up to the rounding of t + delta */
+    double expected = sqrt(DBL_EPSILON * 1e6);
+    TEST_ASSERT_DOUBLE_WITHIN(expected * 1e-6, expected, timeDifferenceIncrement(1e6));
+    TEST_ASSERT_DOUBLE_WITHIN(expected * 1e-6, expected, timeDifferenceIncrement(-1e6));
+    TEST_ASSERT_DOUBLE_WITHIN(1e-20, sqrt(DBL_EPSILON), timeDifferenceIncrement(1.0));
+
+    /* far above the resolution of the time: t + delta is another time */
+    TEST_ASSERT_TRUE(timeDifferenceIncrement(1e6) >= 1e4 * DBL_EPSILON * 1e6);
+}
+
+void test_timeDifferenceIncrement_isTheStepThatIsTaken(void)
+{
+    static const double TIMES[] = { 0.0, 0.3, 1.0, -3.0, 1e3 + 0.3, 1e6 + 0.3, 1e9 };
+
+    for (size_t k = 0; k < sizeof(TIMES) / sizeof(TIMES[0]); k++) {
+        double t = TIMES[k];
+        double delta = timeDifferenceIncrement(t);
+        TEST_ASSERT_TRUE(delta > 0.0);
+        TEST_ASSERT_TRUE((t + delta) - t == delta);
+    }
+}
+
 // ============ Test Runner ============
 
 int main(void)
@@ -293,6 +323,10 @@ int main(void)
     RUN_TEST(test_finiteDifferenceIncrement_isScaledByTheNominalNearZero);
     RUN_TEST(test_finiteDifferenceIncrement_isScaledByTheValueAboveTheNominal);
     RUN_TEST(test_finiteDifferenceIncrement_isTheStepThatIsTaken);
+
+    RUN_TEST(test_timeDifferenceIncrement_isBoundedNearZero);
+    RUN_TEST(test_timeDifferenceIncrement_growsWithTheSquareRootOfTheTime);
+    RUN_TEST(test_timeDifferenceIncrement_isTheStepThatIsTaken);
 
     return UNITY_END();
 }

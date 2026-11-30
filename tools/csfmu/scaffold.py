@@ -210,6 +210,9 @@ void ${camel}Outputs(modelInstance* model);
 /* Jacobian of the state equation, df/dx (optional) */
 void ${camel}Jacobian(modelInstance* model);
 
+/* time derivative of the state equation, df/dt (optional) */
+void ${camel}TimeDerivative(modelInstance* model);
+
 #ifdef __cplusplus
 }
 #endif
@@ -257,11 +260,13 @@ const modelDefinition MODEL_DEFINITION = {
     .sizeOfOutputs  = sizeof(Outputs),
     .numberOfStates = NUMBER_OF_DOUBLES(States),
 
-    /* model equations; the Jacobian is optional (without it, it is computed
-     * by finite differences of the state equation) */
+    /* model equations; the Jacobian and the time derivative are optional
+     * (without them, they are computed by finite differences of the state
+     * equation) */
     .getStateDerivatives = ${camel}System,
     .getOutputs          = ${camel}Outputs,
     .getJacobian         = ${camel}Jacobian,
+    .getTimeDerivative   = ${camel}TimeDerivative,
 
     /* method for numerical integration */
     .integrator  = &FORWARD_EULER,
@@ -340,6 +345,28 @@ void ${camel}Jacobian(modelInstance* model)
     /* dx/dt = k*u does not depend on x */
     J[0] = 0.0;
 }
+
+/**
+ * Integrator time derivative: df/dt (optional)
+ *
+ * The partial derivatives of the state equation with respect to the time,
+ * with the states and inputs held fixed: model->timeDerivative[i] = df_i/dt.
+ * Here:
+ *     d(k*u)/dt = 0
+ *
+ * Implementation notes:
+ * - Optional: without .getTimeDerivative in variables.c, it is computed by
+ *   finite differences of the state equation in time
+ * - It must be the derivative of the state equation above: change both
+ *   together
+ */
+void ${camel}TimeDerivative(modelInstance* model)
+{
+    double* dfdt = model->timeDerivative;
+
+    /* dx/dt = k*u does not depend on the time explicitly */
+    dfdt[0] = 0.0;
+}
 """)
 
 EQUATIONS_CPP = Template("""\
@@ -414,6 +441,28 @@ void ${camel}Jacobian(modelInstance* model)
 
     /* dx/dt = k*u does not depend on x */
     J[0] = 0.0;
+}
+
+/**
+ * Integrator time derivative: df/dt (optional)
+ *
+ * The partial derivatives of the state equation with respect to the time,
+ * with the states and inputs held fixed: model->timeDerivative[i] = df_i/dt.
+ * Here:
+ *     d(k*u)/dt = 0
+ *
+ * Implementation notes:
+ * - Optional: without .getTimeDerivative in variables.c, it is computed by
+ *   finite differences of the state equation in time
+ * - It must be the derivative of the state equation above: change both
+ *   together
+ */
+void ${camel}TimeDerivative(modelInstance* model)
+{
+    double* dfdt = model->timeDerivative;
+
+    /* dx/dt = k*u does not depend on the time explicitly */
+    dfdt[0] = 0.0;
 }
 
 }  /* extern "C" */
@@ -536,11 +585,13 @@ const modelDefinition MODEL_DEFINITION = {
     .sizeOfInternals = sizeof(Internals),
     .numberOfStates  = NUMBER_OF_DOUBLES(States),
 
-    /* model equations; the Jacobian df/dx is optional: NULL = finite
-     * differences of the state equation (an empty function would give 0) */
+    /* model equations; the Jacobian df/dx and the time derivative df/dt are
+     * optional: NULL = finite differences of the state equation (an empty
+     * function would give 0) */
     .getStateDerivatives = ${camel}System,
     .getOutputs          = ${camel}Outputs,
     .getJacobian         = NULL,
+    .getTimeDerivative   = NULL,
 
     /* method for numerical integration */
     .integrator  = &FORWARD_EULER,

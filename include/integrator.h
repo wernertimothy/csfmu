@@ -75,6 +75,25 @@
  * step that is too inaccurate with a smaller h, and suggests the next h.
  * DORMAND_PRINCE_5 is built on it.
  *
+ * Implicit methods
+ *
+ * Explicit methods are stable only for steps h*|lambda| of order 1, where
+ * lambda is the fastest eigenvalue of the Jacobian df/dx. A stiff model,
+ * whose fastest dynamics are much faster than the solution it follows, then
+ * needs far more steps than its accuracy asks for. Implicit methods are
+ * stable for any step on such a model. They need the Jacobian of the state
+ * equation (evaluateJacobian() in evaluate.h), and their descriptors are
+ * marked .needsJacobian:
+ *
+ * - A diagonally implicit Runge-Kutta method has a tableau with a_ij = 0
+ *   for j > i: every stage depends on itself and the stages before it.
+ *   diagonallyImplicitRungeKuttaStep() solves each stage by Newton's method.
+ *   BACKWARD_EULER is built on it.
+ * - A Rosenbrock method (linearly implicit) builds one Newton step into its
+ *   coefficients: a step solves one linear system per stage with the same
+ *   matrix, without iteration. rosenbrockStep() takes such steps with
+ *   step-size control. ROS34PW2 is built on it.
+ *
  * FMI-agnostic: the model layer does not include an FMI header.
  */
 
@@ -219,6 +238,143 @@ typedef struct embeddedRungeKuttaState {
 simStatus embeddedRungeKuttaStep(modelInstance* model, const butcherTableau* tableau, double hMax, double* hTaken);
 
 /**
+ * @brief Work memory diagonallyImplicitRungeKuttaStep() needs for a tableau of s stages.
+ *
+ * In vectors of length nx, for the .scratchVectors of a descriptor: the
+ * states at the start, the stages k_1 ... k_s, the explicit part of the
+ * stage being solved and the Newton increment. A constant expression, so it
+ * can initialize a static descriptor.
+ */
+#define DIAGONALLY_IMPLICIT_RUNGE_KUTTA_SCRATCH_VECTORS(stages) ((size_t)(stages) + 3)
+
+/**
+ * @brief Takes one step of a diagonally implicit Runge-Kutta method.
+ *
+ * Advances the states from model->time by exactly h with the given tableau,
+ * under the contract of step() above. The tableau must be diagonally
+ * implicit (a_ij = 0 for j > i). Stage i is evaluated at t + c_i*h; it is
+ * the solution X of
+ *
+ *     X = x(t) + h * sum_(j<i) a_ij*k_j + h*a_ii*f(t + c_i*h, X),   k_i = f(t + c_i*h, X)
+ *
+ * which a stage with a_ii = 0 gives explicitly, and Newton's method finds
+ * for a_ii != 0, starting from the explicit part:
+ *
+ * - The full Newton method: the Jacobian (evaluateJacobian(), the model's or
+ *   by finite differences) and the matrix I - h*a_ii*J are evaluated and
+ *   decomposed at every iterate, so a stiff and strongly nonlinear stage
+ *   converges. The matrix lives in model->iterationMatrix.
+ * - The stage has converged when the Newton increment is at most 1e-3 in the
+ *   scaled RMS norm of embeddedRungeKuttaStep() (with the relative tolerance
+ *   model->relTol and atol_i = 0.01 * rtol * nominal_i): far below the
+ *   tolerance. At most 10 iterations.
+ *
+ * On return the states and model->time are at t + h. The method is not
+ * adaptive: a step it cannot complete is discarded, and a shorter
+ * communication step may succeed.
+ *
+ * @param model   Pointer to the model instance. Its work memory must hold
+ *                DIAGONALLY_IMPLICIT_RUNGE_KUTTA_SCRATCH_VECTORS(tableau->stages)
+ *                vectors, and its integrator must be marked .needsJacobian
+ * @param tableau The Butcher tableau of a diagonally implicit method
+ * @param h       Step size
+ *
+ * @return
+ * - SIM_OK: the states and model->time are at t + h.
+ * - SIM_DISCARD with the reason in model->message: the Newton iteration of a
+ *   stage does not converge in 10 iterations, its matrix is singular or not
+ *   finite, or its increment is not finite.
+ * - The status of an evaluation of f that did not return SIM_OK, at once.
+ *   The states then hold an intermediate value; simulateTo() restores or
+ *   keeps them.
+ * - SIM_ERROR with the reason in model->message if the tableau is missing or
+ *   incomplete, is not diagonally implicit, or the instance lacks the work
+ *   memory (scratch or Jacobian). The states and model->time are then
+ *   unchanged.
+ */
+simStatus diagonallyImplicitRungeKuttaStep(modelInstance* model, const butcherTableau* tableau, double h);
+
+/**
+ * @brief Coefficients of an s-stage Rosenbrock method.
+ *
+ * A Rosenbrock method takes the step
+ *
+ *     (I - h*gamma*J) * k_i = h * f(t + alpha_i*h, x + sum_(j<i) alpha_ij*k_j)
+ *                             + h * J * sum_(j<i) gamma_ij*k_j + gamma_i * h^2 * df/dt
+ *     x(t + h) = x(t) + sum_j b_j*k_j
+ *
+ * with the Jacobian J = df/dx and df/dt at the start (t, x), the nodes
+ * alpha_i = sum_j alpha_ij, gamma_i = sum_(j<=i) gamma_ij, and the same
+ * gamma_ii = gamma for every stage, so that all stages solve with one
+ * matrix. The embedded weights b^ give a solution of a lower order for the
+ * error estimate. A W-method keeps its order with any matrix in place of J
+ * (e.g. a Jacobian by finite differences).
+ *
+ * The coefficients are stored as they are published, row by row
+ * (alpha[i*s + j] = alpha_ij, counted from 0): alpha strictly lower
+ * triangular, gamma lower triangular with gamma on the diagonal (the layout
+ * of PETSc's TSRosWRegister).
+ */
+typedef struct rosenbrockMethod {
+    size_t stages;        /**< Number of stages s, 1 ... ROSENBROCK_MAX_STAGES */
+    const double* alpha;  /**< alpha_ij [s*s], row-major, 0 on and above the diagonal */
+    const double* gamma;  /**< gamma_ij [s*s], row-major, 0 above the diagonal, gamma > 0 on it */
+    const double* b;      /**< Weights b_j [s] */
+    const double* bHat;   /**< Embedded weights b^_j [s] */
+    int embeddedOrder;    /**< Order of the solution with the embedded weights */
+} rosenbrockMethod;
+
+/** @brief The largest number of stages of a Rosenbrock method. */
+#define ROSENBROCK_MAX_STAGES 8
+
+/**
+ * @brief Work memory rosenbrockStep() needs for a method of s stages.
+ *
+ * In vectors of length nx, for the .scratchVectors of a descriptor: the
+ * states and the derivatives at the start, and one increment per stage. A
+ * constant expression, so it can initialize a static descriptor.
+ */
+#define ROSENBROCK_SCRATCH_VECTORS(stages) ((size_t)(stages) + 2)
+
+/**
+ * @brief Takes one step of a Rosenbrock method, with step-size control.
+ *
+ * Advances the states from model->time by a step of at most hMax that meets
+ * the tolerance, under the contract of step() above, and writes its length
+ * to *hTaken. The Jacobian (evaluateJacobian()) and df/dt
+ * (evaluateTimeDerivative(), the model's .getTimeDerivative or a finite
+ * difference in time) are evaluated once, at the start, and every attempt
+ * solves its stages with one LU decomposition of I/(h*gamma) - J, in
+ * model->iterationMatrix: no Newton iteration. The step-size control, the
+ * error norm and the tolerances are those of embeddedRungeKuttaStep(): an
+ * attempt with an error estimate above 1, or a singular matrix, is repeated
+ * with a smaller step, and the guess for the next step is kept in
+ * model->integratorState.
+ *
+ * @param model   Pointer to the model instance. Its work memory must hold
+ *                ROSENBROCK_SCRATCH_VECTORS(method->stages) vectors, its
+ *                integrator state an embeddedRungeKuttaState, and its
+ *                integrator must be marked .needsJacobian
+ * @param method  The coefficients of the method
+ * @param hMax    Longest step to take
+ * @param hTaken  Receives the length of the step taken, 0 < *hTaken <= hMax
+ *
+ * @return
+ * - SIM_OK: the states and model->time are at t + *hTaken.
+ * - SIM_DISCARD with the reason in model->message: the derivatives, the
+ *   Jacobian or df/dt at the start are not finite, or the step size the
+ *   error estimate asks for is below 1e-14 * max(1, |t|).
+ * - The status of an evaluation of f that did not return SIM_OK, at once.
+ * - SIM_ERROR with the reason in model->message if the method is missing or
+ *   incomplete, has more than ROSENBROCK_MAX_STAGES stages, is not linearly
+ *   implicit, has different gamma_ii or no embedded weights, the instance
+ *   lacks work memory, integrator state or the work memory of the Jacobian,
+ *   or its integrator is marked .firstSameAsLast. The states and
+ *   model->time are then unchanged.
+ */
+simStatus rosenbrockStep(modelInstance* model, const rosenbrockMethod* method, double hMax, double* hTaken);
+
+/**
  * @brief Butcher tableau of the forward Euler method.
  *
  *     0 | 0
@@ -289,6 +445,59 @@ extern const butcherTableau DORMAND_PRINCE_5_TABLEAU;
  * vectors of work memory. Tableau: DORMAND_PRINCE_5_TABLEAU.
  */
 extern const integratorDef DORMAND_PRINCE_5;
+
+/**
+ * @brief Butcher tableau of the backward (implicit) Euler method.
+ *
+ *     1 | 1
+ *     --+--
+ *       | 1
+ */
+extern const butcherTableau BACKWARD_EULER_TABLEAU;
+
+/**
+ * @brief Backward (implicit) Euler method, order 1.
+ *
+ *     x(t + h) = x(t) + h * f(t + h, x(t + h))
+ *
+ * Solved by Newton's method in every step (see
+ * diagonallyImplicitRungeKuttaStep()). L-stable: stable for any step on a
+ * stiff model, and the fast components die out in one step. Takes steps of
+ * maxStepSize like the explicit fixed-step methods; its accuracy is of order
+ * 1, so it suits stiff models that need a robust rather than an accurate
+ * solution, and serves as a reference. Uses the Jacobian (.getJacobian of
+ * the model, or finite differences) and the tolerance model->relTol for the
+ * convergence of Newton's method. Needs 4 vectors of work memory and the
+ * work memory of the Jacobian. Tableau: BACKWARD_EULER_TABLEAU.
+ */
+extern const integratorDef BACKWARD_EULER;
+
+/**
+ * @brief Coefficients of the Rosenbrock method ROS34PW2.
+ *
+ * 4 stages; the solution is of order 3, the embedded one of order 2.
+ * L-stable (R(inf) = 0) and stiffly accurate, and a W-method. From J. Rang,
+ * L. Angermann, "New Rosenbrock W-methods of order 3 for partial
+ * differential algebraic equations of index 1", BIT Numer. Math. 45 (2005)
+ * 761-787, as PETSc registers it (TSROSWRA34PW2).
+ */
+extern const rosenbrockMethod ROS34PW2_METHOD;
+
+/**
+ * @brief Rosenbrock method ROS34PW2, adaptive, order 3, for stiff models.
+ *
+ * A linearly implicit method that chooses its step size so that the
+ * estimated error of every step meets the relative tolerance model->relTol
+ * (see rosenbrockStep()). Stable for any step on a stiff model, and the
+ * fast components die out in one step (L-stable); steps are never longer
+ * than maxStepSize. A step costs one Jacobian (.getJacobian of the model,
+ * or finite differences), one df/dt (.getTimeDerivative, or one more
+ * evaluation of f), one LU decomposition and three further evaluations of
+ * f. It keeps its order with an inexact Jacobian (a W-method). Needs 6
+ * vectors of work memory and the work memory of the Jacobian. Coefficients:
+ * ROS34PW2_METHOD.
+ */
+extern const integratorDef ROS34PW2;
 
 #ifdef __cplusplus
 }

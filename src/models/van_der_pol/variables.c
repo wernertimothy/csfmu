@@ -25,7 +25,7 @@ const modelDefinition MODEL_DEFINITION = {
     .name        = "van_der_pol",
     .guid        = "{695f0961-bf9c-4420-91b2-97f856cccb67}",
     .description = "Van der Pol oscillator dx1/dt = x2, dx2/dt = mu*(1 - x1^2)*x2 - x1, "
-                   "with its analytic Jacobian",
+                   "stiff for a large mu, with its analytic Jacobian",
     .version     = "1.0.0",
 
     /* variables and units */
@@ -39,17 +39,21 @@ const modelDefinition MODEL_DEFINITION = {
     .sizeOfOutputs  = sizeof(Outputs),
     .numberOfStates = NUMBER_OF_DOUBLES(States),
 
-    /* model equations, and the Jacobian of the state equation, which
-     * replaces the finite differences that would compute it otherwise */
+    /* model equations, and the Jacobian of the state equation, which the
+     * stiff integrator uses in every step (without it, it would be computed
+     * by finite differences) */
     .getStateDerivatives = vanDerPolSystem,
     .getOutputs          = vanDerPolOutputs,
     .getJacobian         = vanDerPolJacobian,
 
-    /* method for numerical integration: for mu = 1 the oscillator is not
-     * stiff, and with this step the period of its limit cycle is accurate to
-     * about 2e-5 */
-    .integrator  = &RUNGE_KUTTA_4,
-    .maxStepSize = 0.01,
+    /* method for numerical integration: the oscillator is stiff for a large
+     * mu (for mu = 1000 an explicit method would need steps below about
+     * 1e-3 on the slow branches), so a linearly implicit method with
+     * step-size control; its steps follow the tolerance and are at most
+     * maxStepSize. It uses the Jacobian above, and df/dt by a finite
+     * difference in time, which is 0: the equations do not depend on time */
+    .integrator  = &ROS34PW2,
+    .maxStepSize = 1.0,
 
     /* suggested simulation settings: about three periods for mu = 1 */
     .defaultExperiment = { .startTime = 0.0, .stopTime = 20.0, .tolerance = 1e-6, .stepSize = 0.01 },
