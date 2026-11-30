@@ -415,13 +415,16 @@ void test_protheroRobinson_needsTheTimeDerivative(void)
 void test_linearProtheroRobinson_doesNotDependOnTheTimeDerivative(void)
 {
     /* PR_C = 0: the term of df/dt cancels in the solution and in the error
-     * estimate (see the test of the coefficients); measured bit-identical */
+     * estimate (see the test of the coefficients), but only up to rounding,
+     * which differs per platform (fused multiply-adds, libm). Measured at
+     * 1e-6: |without - exact| <= 1e-9 * exact, while weights gamma_i off by
+     * 1e-6, so that the term no longer cancels, move the error by 78 % */
     PR_C = 0.0;
     double exact = protheroRobinsonError(protheroRobinsonTimeDerivative, 1e-6, 1.0);
     double without = protheroRobinsonError(noTimeDerivative, 1e-6, 1.0);
 
     TEST_ASSERT_TRUE(exact < 1e-6);
-    TEST_ASSERT_DOUBLE_WITHIN(1e-12 * exact, exact, without);
+    TEST_ASSERT_DOUBLE_WITHIN(0.01 * exact, exact, without);
 }
 
 void test_quadrature_isControlledToo(void)
