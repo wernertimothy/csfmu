@@ -1748,13 +1748,23 @@ static uint32_t guidHash(const myFMU2* fmu)
 
 /**
  * Check that a block of memory is a snapshot of this model
+ *
+ * Implementation notes:
+ * - The state of the state machine must be exactly one state in which a
+ *   snapshot can be taken (every state but the error state, see
+ *   STATE_fmi2GetFMUstate). The functions check the state as a bitmask, so a
+ *   value with more than one bit, which only damaged or crafted serialized
+ *   bytes can have, would allow the functions of all its states at once
+ * - state & (state - 1) clears the lowest set bit: it is 0 for a single bit
  */
 static fmi2Boolean snapshotIsValid(const myFMU2* fmu, const fmuSnapshot* snapshot)
 {
     return snapshot &&
            snapshot->magic == SNAPSHOT_MAGIC &&
            snapshot->guidHash == guidHash(fmu) &&
-           (snapshot->state & STATE_anyButError) != 0;
+           snapshot->state != 0 &&
+           (snapshot->state & ~(unsigned int)STATE_fmi2GetFMUstate) == 0 &&
+           (snapshot->state & (snapshot->state - 1)) == 0;
 }
 
 /**

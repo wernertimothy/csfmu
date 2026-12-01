@@ -291,6 +291,56 @@ void test_serializedFMUstate_carriesTheInternals(void)
     TEST_ASSERT_EQUAL_INT(fmi2OK, fmi2FreeFMUstate(fmu, &restored));
 }
 
+/* The bytes of a snapshot of the FMU taken now; free() them */
+static fmi2Byte* serializedSnapshot(size_t* size)
+{
+    fmi2FMUstate state = NULL;
+    TEST_ASSERT_EQUAL_INT(fmi2OK, fmi2GetFMUstate(fmu, &state));
+    TEST_ASSERT_EQUAL_INT(fmi2OK, fmi2SerializedFMUstateSize(fmu, state, size));
+    fmi2Byte* bytes = malloc(*size);
+    TEST_ASSERT_NOT_NULL(bytes);
+    TEST_ASSERT_EQUAL_INT(fmi2OK, fmi2SerializeFMUstate(fmu, state, bytes, *size));
+    TEST_ASSERT_EQUAL_INT(fmi2OK, fmi2FreeFMUstate(fmu, &state));
+    return bytes;
+}
+
+void test_deserializedFMUstate_mustBeInExactlyOneState(void)
+{
+    initializeFmu();
+    steps(0, 1);
+
+    /* Two snapshots that differ in nothing but the state of the state
+       machine: Step Complete, and Terminated (fmi2Terminate changes nothing
+       else). Their differing bytes are that field, wherever it is */
+    size_t size = 0;
+    size_t sizeTerminated = 0;
+    fmi2Byte* stepComplete = serializedSnapshot(&size);
+    TEST_ASSERT_EQUAL_INT(fmi2OK, fmi2Terminate(fmu));
+    fmi2Byte* terminated = serializedSnapshot(&sizeTerminated);
+    TEST_ASSERT_EQUAL_size_t(size, sizeTerminated);
+
+    /* Both states at once, as damaged or crafted bytes could have them */
+    fmi2Byte* both = malloc(size);
+    TEST_ASSERT_NOT_NULL(both);
+    size_t differing = 0;
+    for (size_t k = 0; k < size; k++) {
+        both[k] = (fmi2Byte)(stepComplete[k] | terminated[k]);
+        differing += (stepComplete[k] != terminated[k]) ? 1 : 0;
+    }
+    TEST_ASSERT_TRUE(differing >= 1 && differing <= sizeof(unsigned int));
+
+    /* Each snapshot on its own is accepted, the mix of both is refused */
+    fmi2FMUstate restored = NULL;
+    TEST_ASSERT_EQUAL_INT(fmi2OK, fmi2DeSerializeFMUstate(fmu, terminated, size, &restored));
+    TEST_ASSERT_EQUAL_INT(fmi2OK, fmi2FreeFMUstate(fmu, &restored));
+    TEST_ASSERT_EQUAL_INT(fmi2Error, fmi2DeSerializeFMUstate(fmu, both, size, &restored));
+    TEST_ASSERT_NULL(restored);
+
+    free(stepComplete);
+    free(terminated);
+    free(both);
+}
+
 void test_reset_zeroesTheInternals(void)
 {
     initializeFmu();
@@ -324,6 +374,7 @@ int main(void)
     RUN_TEST(test_internals_keepTheirValueFromStepToStep);
     RUN_TEST(test_setFMUstate_restoresTheInternals);
     RUN_TEST(test_serializedFMUstate_carriesTheInternals);
+    RUN_TEST(test_deserializedFMUstate_mustBeInExactlyOneState);
     RUN_TEST(test_reset_zeroesTheInternals);
     RUN_TEST(test_discardedStep_rollsBackTheInternals);
     return UNITY_END();
