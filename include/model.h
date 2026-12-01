@@ -407,6 +407,8 @@ typedef struct {
  * - State and state derivative vectors
  * - The initial guesses of the states, which every initialization starts
  *   from (see beginInitialization())
+ * - The nominal values of the states, taken once from the definition (see
+ *   modelStateNominal())
  * - Work memory for the integrator, sized for the definition's integrator
  *   (content is undefined between calls; it is neither reset by resetModel()
  *   nor part of saveModelData())
@@ -449,6 +451,11 @@ struct modelInstance {
     bool hasInitialGuess;                    /**< true once initializeModel() has taken initialGuess; false
                                                   after newModel(), resetModel() and beginInitialization().
                                                   Part of the model data */
+    double* stateNominals;                   /**< The nominal value of every state [nx], modelStateNominal() of the
+                                                  definition, set once by newModel(): the scale of the absolute
+                                                  tolerance and of the increments of finite differences. Read-only;
+                                                  it follows from the definition, so it is neither reset by
+                                                  resetModel() nor part of the model data. NULL without states */
     double* scratch;                         /**< Work memory for the integrator [def->integrator->scratchVectors
                                                   * nx], NULL if it needs none. Sized by newModel() for the
                                                   definition's integrator: don't switch model->integrator to one
@@ -635,8 +642,11 @@ const char* modelStateName(const modelDefinition* def, size_t index);
 /**
  * @brief Returns the nominal value of a state.
  *
- * The nominal is the typical magnitude of a state. It scales the increments
- * of finite differences (see finiteDifferenceIncrement() in linalg.h). As in
+ * The nominal is the typical magnitude of a state. It scales the absolute
+ * tolerance and the increments of finite differences (see
+ * finiteDifferenceIncrement() in linalg.h). The function searches the
+ * variable table, so newModel() calls it once per state and keeps the
+ * results in model->stateNominals, which the integrators read. As in
  * FMI 2.0.5 (section 2.2.3, nominal: "If not defined and no other information
  * about the nominal value is available, then nominal = 1 is assumed"), a
  * state without .nominal has the nominal 1. The build refuses a state whose

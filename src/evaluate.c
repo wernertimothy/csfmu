@@ -32,7 +32,8 @@ simStatus evaluateDerivatives(modelInstance* model)
  *   the increment, so the states are unchanged bit for bit; also after an
  *   evaluation that failed
  * - Column j divides by the increment x_j + delta_j actually takes (see
- *   finiteDifferenceIncrement())
+ *   finiteDifferenceIncrement()), scaled by the nominal of state j that
+ *   newModel() took from the definition (model->stateNominals)
  */
 /**
  * Refuses an instance without the work memory of the Jacobian: newModel()
@@ -78,7 +79,7 @@ simStatus evaluateJacobian(modelInstance* model)
 
     for (size_t j = 0; j < nx; j++) {
         double state = model->states[j];
-        double increment = finiteDifferenceIncrement(state, modelStateNominal(def, j));
+        double increment = finiteDifferenceIncrement(state, model->stateNominals[j]);
 
         model->states[j] = state + increment;
         status = evaluateDerivatives(model);

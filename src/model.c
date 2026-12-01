@@ -50,6 +50,10 @@ static size_t integratorStateSize(const modelDefinition* def)
  *   NULL, and evaluateJacobian() refuses to run
  * - The state of the integrator is sized by the definition's integrator, like
  *   its work memory, but is part of the model data
+ * - The nominal values of the states are looked up in the variable table once
+ *   here (modelStateNominal() searches it), so that an error norm or a finite
+ *   difference reads them in constant time. They follow from the definition
+ *   alone, so resetModel() leaves them as they are
  * - Start values and function pointers are set by resetModel()
  */
 modelInstance* newModel(const modelDefinition* def)
@@ -82,6 +86,7 @@ modelInstance* newModel(const modelDefinition* def)
         !allocateBlock((void**)&model->states, sizeOfStates) ||
         !allocateBlock((void**)&model->stateDerivatives, sizeOfStates) ||
         !allocateBlock((void**)&model->initialGuess, sizeOfStates) ||
+        !allocateBlock((void**)&model->stateNominals, sizeOfStates) ||
         !allocateBlock((void**)&model->scratch, scratchVectors * sizeOfStates) ||
         !allocateBlock((void**)&model->jacobian, sizeOfMatrix) ||
         !allocateBlock((void**)&model->iterationMatrix, sizeOfMatrix) ||
@@ -92,6 +97,10 @@ modelInstance* newModel(const modelDefinition* def)
         !allocateBlock(&model->stepStart, modelDataSize(def))) {
         freeModel(model);
         return NULL;
+    }
+
+    for (size_t i = 0; i < def->numberOfStates; i++) {
+        model->stateNominals[i] = modelStateNominal(def, i);
     }
 
     /* Apply start values and bind function pointers */
@@ -632,6 +641,7 @@ void freeModel(modelInstance* model)
     free(model->states);
     free(model->stateDerivatives);
     free(model->initialGuess);
+    free(model->stateNominals);
     free(model->scratch);
     free(model->jacobian);
     free(model->iterationMatrix);

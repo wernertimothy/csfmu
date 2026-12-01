@@ -200,10 +200,11 @@ static double relativeTolerance(const modelInstance* model)
     return fmax(model->relTol, MIN_RELATIVE_TOLERANCE);
 }
 
-/* Scale of state i for the error norm: atol_i + rtol * magnitude */
+/* Scale of state i for the error norm: atol_i + rtol * magnitude, with the
+   nominal newModel() took from the definition (modelStateNominal()) */
 static double errorScale(const modelInstance* model, size_t i, double rtol, double magnitude)
 {
-    double absoluteTolerance = ABSOLUTE_TOLERANCE_FRACTION * rtol * modelStateNominal(model->def, i);
+    double absoluteTolerance = ABSOLUTE_TOLERANCE_FRACTION * rtol * model->stateNominals[i];
     return absoluteTolerance + rtol * magnitude;
 }
 

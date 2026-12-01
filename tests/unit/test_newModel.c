@@ -84,6 +84,7 @@ void test_newModel_allocatesMemory(void) {
     TEST_ASSERT_NOT_NULL(model->internals);
     TEST_ASSERT_NOT_NULL(model->states);
     TEST_ASSERT_NOT_NULL(model->stateDerivatives);
+    TEST_ASSERT_NOT_NULL(model->stateNominals);
     /* the work memory is what the integrator needs: FORWARD_EULER needs none
        (RUNGE_KUTTA_4 gets its 4 vectors, see test_rungeKutta4.c) */
     TEST_ASSERT_NULL(model->scratch);
@@ -198,6 +199,7 @@ void test_newModel_handlesModelWithoutStates(void) {
     TEST_ASSERT_NOT_NULL(m->params);
     TEST_ASSERT_NULL(m->states);
     TEST_ASSERT_NULL(m->stateDerivatives);
+    TEST_ASSERT_NULL(m->stateNominals);
     TEST_ASSERT_NULL(m->scratch);
     TEST_ASSERT_NULL(m->jacobian);
     TEST_ASSERT_NULL(m->iterationMatrix);
@@ -371,6 +373,28 @@ void test_modelStateNominal_isOneForANominalThatIsNotPositive(void) {
     }
 }
 
+void test_newModel_takesTheNominalOfEveryState(void) {
+    /* the nominal of each state as modelStateNominal() gives it: x1 (published
+       as first_state) has none, which means 1, x2 has 5 */
+    TEST_ASSERT_EQUAL_DOUBLE(1.0, model->stateNominals[0]);
+    TEST_ASSERT_EQUAL_DOUBLE(5.0, model->stateNominals[1]);
+
+    /* without a variable table every state has the nominal 1 */
+    modelInstance* m = newModel(&ONLY_STATES);
+    TEST_ASSERT_NOT_NULL(m);
+    TEST_ASSERT_EQUAL_DOUBLE(1.0, m->stateNominals[0]);
+    TEST_ASSERT_EQUAL_DOUBLE(1.0, m->stateNominals[1]);
+    freeModel(m);
+}
+
+void test_resetModel_keepsTheStateNominals(void) {
+    /* they follow from the definition, which a reset does not change */
+    resetModel(model);
+
+    TEST_ASSERT_EQUAL_DOUBLE(1.0, model->stateNominals[0]);
+    TEST_ASSERT_EQUAL_DOUBLE(5.0, model->stateNominals[1]);
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -396,6 +420,8 @@ int main(void) {
     RUN_TEST(test_modelStateNominal_isTheNominalOfTheState);
     RUN_TEST(test_modelStateNominal_isOneWithoutNominal);
     RUN_TEST(test_modelStateNominal_isOneForANominalThatIsNotPositive);
+    RUN_TEST(test_newModel_takesTheNominalOfEveryState);
+    RUN_TEST(test_resetModel_keepsTheStateNominals);
 
     return UNITY_END();
 }
