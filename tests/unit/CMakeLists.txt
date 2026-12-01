@@ -11,10 +11,11 @@ target_include_directories(unity PUBLIC ${CMAKE_SOURCE_DIR}/external/unity/src)
 #==============================================================================
 
 # Builds <name>.c (plus further sources given after the name) against
-# model_core and Unity, and registers it with CTest
+# model_core and Unity, with the project's warnings, and registers it with CTest
 function(csfmu_unit_test name)
     add_executable(${name} ${name}.c ${ARGN})
     target_link_libraries(${name} PRIVATE model_core unity)
+    csfmu_enable_warnings(${name})
     add_test(NAME ${name} COMMAND ${name})
 endfunction()
 
@@ -91,6 +92,7 @@ add_executable(generate_fixture_description
 )
 # model_core provides the model-layer helpers the generator uses (e.g. modelEnumerationHasValue)
 target_link_libraries(generate_fixture_description PRIVATE model_core)
+csfmu_enable_warnings(generate_fixture_description)
 
 # The generated modelDescription.xml must be equal to the handwritten one
 add_test(NAME test_modelDescription_golden

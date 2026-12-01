@@ -18,7 +18,8 @@ defaults:
 
 jobs:
   # Build every model and run its unit tests and pytest suite, the same way
-  # as locally with "csfmu test <model>"
+  # as locally with "csfmu test <model>". A compiler warning (GCC, Apple
+  # clang, MSVC) fails the build
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -26,6 +27,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
+    env:
+      CSFMU_WARNINGS_AS_ERRORS: "ON"
     steps:
       - uses: actions/checkout@v7
 
@@ -109,10 +112,13 @@ jobs:
 
   # Tests of the csfmu tool, which do not depend on a model. Creating a model
   # with "csfmu new" and testing it catches a scaffold template, C or C++,
-  # that no longer fits the modelDefinition API
+  # that no longer fits the modelDefinition API, or that a new model would
+  # start with compiler warnings
   cli:
     name: CLI
     runs-on: ubuntu-latest
+    env:
+      CSFMU_WARNINGS_AS_ERRORS: "ON"
     steps:
       - uses: actions/checkout@v7
 

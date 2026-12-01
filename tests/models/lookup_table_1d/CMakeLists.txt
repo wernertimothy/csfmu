@@ -7,6 +7,7 @@
 # packaged table and writes its own tables into its build folder
 add_executable(test_table_parser test_table_parser.c)
 target_link_libraries(test_table_parser PRIVATE ${LIB_NAME}_static unity)
+csfmu_enable_warnings(test_table_parser)
 target_compile_definitions(test_table_parser PRIVATE
     PACKAGED_RESOURCES="${CMAKE_SOURCE_DIR}/src/models/lookup_table_1d/resources/"
     TABLE_DIR="${CMAKE_CURRENT_BINARY_DIR}/"

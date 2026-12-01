@@ -6,5 +6,6 @@
 # sanitizer job covers it
 add_executable(test_fmi2_discard test_fmi2_discard.c)
 target_link_libraries(test_fmi2_discard PRIVATE ${LIB_NAME}_static unity)
+csfmu_enable_warnings(test_fmi2_discard)
 
 add_test(NAME test_fmi2_discard COMMAND test_fmi2_discard)

@@ -65,6 +65,40 @@ set(LIB_NAME "${MODEL}")
 # Output directory for packaged FMU (User can override with -DFMU_OUTPUT_DIR=<path>)
 set(FMU_OUTPUT_DIR "${CMAKE_BINARY_DIR}" CACHE PATH "Directory where the packaged .fmu file is placed")
 
+# Warnings as errors (User can override with -DCSFMU_WARNINGS_AS_ERRORS=ON)
+# The default comes from the environment variable of the same name, because
+# "csfmu build" and "csfmu test" pass no options to CMake; CI sets it there.
+if(DEFINED ENV{CSFMU_WARNINGS_AS_ERRORS})
+    set(CSFMU_WARNINGS_AS_ERRORS_DEFAULT "$ENV{CSFMU_WARNINGS_AS_ERRORS}")
+else()
+    set(CSFMU_WARNINGS_AS_ERRORS_DEFAULT OFF)
+endif()
+option(CSFMU_WARNINGS_AS_ERRORS "Treat compiler warnings of the project's targets as errors"
+       ${CSFMU_WARNINGS_AS_ERRORS_DEFAULT})
+
+# Compiler warnings of a target of this project: csfmu_enable_warnings(<target>)
+# Every target built from the project's own code calls it, also the tests and
+# examples of a model; the code in external/ (Unity) keeps the compiler's
+# default warnings. MSVC deprecates standard C functions such as fopen() in
+# favor of its own _s variants, which are not portable C, so that warning is
+# switched off (_CRT_SECURE_NO_WARNINGS).
+function(csfmu_enable_warnings target)
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /W4)
+        if(CSFMU_WARNINGS_AS_ERRORS)
+            target_compile_options(${target} PRIVATE /WX)
+        endif()
+    else()
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
+        if(CSFMU_WARNINGS_AS_ERRORS)
+            target_compile_options(${target} PRIVATE -Werror)
+        endif()
+    endif()
+    if(WIN32)
+        target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
+endfunction()
+
 #==============================================================================
 # 3. Source Files
 #==============================================================================
@@ -143,10 +177,7 @@ if(UNIX)
     target_link_libraries(${LIB_NAME} PRIVATE m)
 endif()
 
-# Windows-specific settings
-if(WIN32)
-    target_compile_definitions(${LIB_NAME} PRIVATE _CRT_SECURE_NO_WARNINGS)
-endif()
+csfmu_enable_warnings(${LIB_NAME})
 
 #==============================================================================
 # 5. FMU Static Library for examples/test
@@ -167,6 +198,8 @@ if(UNIX)
     target_link_libraries(${LIB_NAME}_static PUBLIC m)
 endif()
 
+csfmu_enable_warnings(${LIB_NAME}_static)
+
 #==============================================================================
 # 6. Model core static library for unit tests (no model, no FMI)
 #==============================================================================
@@ -183,6 +216,8 @@ target_include_directories(model_core PUBLIC
 if(UNIX)
     target_link_libraries(model_core PUBLIC m)
 endif()
+
+csfmu_enable_warnings(model_core)
 
 #==============================================================================
 # 7. Subdirectories
@@ -208,6 +243,7 @@ add_executable(generate_model_description
 )
 
 target_link_libraries(generate_model_description PRIVATE ${LIB_NAME}_static)
+csfmu_enable_warnings(generate_model_description)
 
 set(MODEL_DESCRIPTION_XML "${CMAKE_BINARY_DIR}/modelDescription.xml")
 
