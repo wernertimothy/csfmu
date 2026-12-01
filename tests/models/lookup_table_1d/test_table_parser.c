@@ -36,13 +36,16 @@ static char previousLocale[128];
 /* Index of a variable in the variable table, looked up by name (never hardcoded) */
 static size_t indexOf(const char* name)
 {
-    for (size_t k = 0; k < MODEL_DEFINITION.numberOfVariables; k++) {
-        if (strcmp(MODEL_DEFINITION.variables[k].name, name) == 0) {
-            return k;
-        }
+    /* No code after the failure: Unity's fail does not return, so MSVC would
+       report a return behind it as unreachable (C4702) */
+    size_t k = 0;
+    while (k < MODEL_DEFINITION.numberOfVariables && strcmp(MODEL_DEFINITION.variables[k].name, name) != 0) {
+        k++;
     }
-    TEST_FAIL_MESSAGE("unknown variable");
-    return 0;
+    if (k == MODEL_DEFINITION.numberOfVariables) {
+        TEST_FAIL_MESSAGE("unknown variable");
+    }
+    return k;
 }
 
 static void pathOf(char* path, size_t size, const char* name)

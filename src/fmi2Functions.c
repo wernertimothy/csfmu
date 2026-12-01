@@ -19,8 +19,11 @@
    name a file by its full path, plus a prefix) */
 #define LOG_BUFFER_SIZE (MODEL_MESSAGE_SIZE + 256)
 
-/* Marks a block of memory as an FMU state of this template ("FMUS") */
-#define SNAPSHOT_MAGIC 0x464D5553u
+/* Marks a block of memory as an FMU state of this template, in the layout
+   of fmuSnapshot ("FMS2"). Changed with the layout, so that the serialized
+   state of an older build, which may have the same size, is refused
+   (layout 1, "FMUS": the model data were a flexible array member) */
+#define SNAPSHOT_MAGIC 0x464D5332u
 
 /***************************************************
  * Type Definitions and Enums
@@ -117,9 +120,16 @@ typedef enum {
  *
  * Holds everything that changes during a simulation. Instance name,
  * callbacks and log level belong to the instance and are not part of it.
- * The struct contains no pointers, so its bytes are also the serialized
- * form of the FMU state. The current time and the model's unpublished
- * internals are part of the model data.
+ * A snapshot is one block of memory: this header, directly followed by the
+ * model data (saveModelData(), modelDataSize() bytes at snapshot + 1). It
+ * contains no pointers, so its bytes are also the serialized form of the
+ * FMU state. The current time and the model's unpublished internals are
+ * part of the model data.
+ *
+ * The model data are not a flexible array member of the struct: the header
+ * is also used on its own (to check serialized bytes before they are
+ * accepted), and an object of a struct with a flexible array member has no
+ * room for its elements, which MSVC warns about (C4815).
  */
 typedef struct {
     uint32_t      magic;     /* SNAPSHOT_MAGIC */
@@ -129,7 +139,6 @@ typedef struct {
     fmi2Boolean   stopTimeDefined;
     fmi2Boolean   outputsAreStale;
     unsigned int  state;
-    unsigned char modelData[];  /* Filled by saveModelData() */
 } fmuSnapshot;
 
 /***************************************************
@@ -1713,7 +1722,7 @@ fmi2Status fmi2GetStringStatus(fmi2Component c, const fmi2StatusKind s, fmi2Stri
  ***************************************************/
 
 /**
- * Size in bytes of a snapshot of the model
+ * Size in bytes of a snapshot of the model: the header and the model data
  */
 static size_t snapshotSize(const myFMU2* fmu)
 {
@@ -1787,7 +1796,7 @@ fmi2Status fmi2GetFMUstate(fmi2Component c, fmi2FMUstate* FMUstate)
     snapshot->stopTimeDefined = myfmu2->stopTimeDefined;
     snapshot->outputsAreStale = myfmu2->outputsAreStale;
     snapshot->state           = myfmu2->state;
-    saveModelData(myfmu2->model, snapshot->modelData);
+    saveModelData(myfmu2->model, snapshot + 1);  /* the model data, right behind the header */
 
     *FMUstate = snapshot;
 
@@ -1823,7 +1832,7 @@ fmi2Status fmi2SetFMUstate(fmi2Component c, fmi2FMUstate FMUstate)
     myfmu2->stopTimeDefined = snapshot->stopTimeDefined;
     myfmu2->outputsAreStale = snapshot->outputsAreStale;
     myfmu2->state           = snapshot->state;
-    restoreModelData(myfmu2->model, snapshot->modelData);
+    restoreModelData(myfmu2->model, snapshot + 1);  /* the model data, right behind the header */
 
     logEventMessage(myfmu2, "FMU state restored to time %.16g.", myfmu2->model->time);
     return fmi2OK;
@@ -1920,7 +1929,7 @@ fmi2Status fmi2DeSerializeFMUstate(fmi2Component c, const fmi2Byte serializedSta
                                size, snapshotSize(myfmu2));
     }
 
-    /* Verify the header before touching an existing snapshot */
+    /* Verify the header (a copy, see above) before touching an existing snapshot */
     fmuSnapshot header;
     memcpy(&header, serializedState, sizeof(header));
     if (!snapshotIsValid(myfmu2, &header)) {

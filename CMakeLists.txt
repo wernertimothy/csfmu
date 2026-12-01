@@ -4,6 +4,24 @@
 #==============================================================================
 
 cmake_minimum_required(VERSION 3.21)
+
+# Build type (User can override with -DCMAKE_BUILD_TYPE=<type>)
+# The FMU is what gets shipped, so a single-config build (Makefiles, Ninja) is
+# optimized unless another type is asked for. The default must be set before
+# project(): project() fills in the platform's own default, which is none for
+# GCC and Clang (no optimization flags, so the compilers default to -O0) and
+# Debug for MSVC (CMAKE_BUILD_TYPE_INIT in CMake's Windows-MSVC.cmake), which
+# also links the debug C runtime that only machines with Visual Studio have.
+# The environment variable CMAKE_BUILD_TYPE (CMake >= 3.22) chooses the type
+# as well, e.g. Debug for coverage; project() applies it. Multi-config
+# generators (Visual Studio, Xcode) choose the configuration at build time
+# (--config).
+get_property(CSFMU_MULTI_CONFIG GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(NOT CSFMU_MULTI_CONFIG AND NOT DEFINED CMAKE_BUILD_TYPE AND NOT DEFINED ENV{CMAKE_BUILD_TYPE})
+    set(CMAKE_BUILD_TYPE "Release" CACHE STRING
+        "Build type: Release (default), Debug, RelWithDebInfo or MinSizeRel")
+endif()
+
 project(csfmu VERSION 1.0.0 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 11)
@@ -11,20 +29,13 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# Build type (User can override with -DCMAKE_BUILD_TYPE=<type>)
-# The FMU is what gets shipped, so a single-config build (Makefiles, Ninja) is
-# optimized unless another type is asked for: without a build type CMake adds
-# no optimization flags, and the compilers default to none (-O0, MSVC /Od).
-# The environment variable CMAKE_BUILD_TYPE (CMake >= 3.22) chooses the type
-# as well, e.g. Debug for coverage. An empty type left in the cache of an
-# older build folder is replaced too (FORCE). Multi-config generators (Visual
-# Studio, Xcode) choose the configuration at build time (--config).
-get_property(CSFMU_MULTI_CONFIG GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+# An empty build type left in the cache of an older build folder becomes
+# Release as well
 if(NOT CSFMU_MULTI_CONFIG AND NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE "Release" CACHE STRING
         "Build type: Release (default), Debug, RelWithDebInfo or MinSizeRel" FORCE)
-    message(STATUS "No build type specified, defaulting to: ${CMAKE_BUILD_TYPE}")
-elseif(NOT CSFMU_MULTI_CONFIG)
+endif()
+if(NOT CSFMU_MULTI_CONFIG)
     message(STATUS "Build type: ${CMAKE_BUILD_TYPE}")
 endif()
 
