@@ -11,6 +11,23 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# Build type (User can override with -DCMAKE_BUILD_TYPE=<type>)
+# The FMU is what gets shipped, so a single-config build (Makefiles, Ninja) is
+# optimized unless another type is asked for: without a build type CMake adds
+# no optimization flags, and the compilers default to none (-O0, MSVC /Od).
+# The environment variable CMAKE_BUILD_TYPE (CMake >= 3.22) chooses the type
+# as well, e.g. Debug for coverage. An empty type left in the cache of an
+# older build folder is replaced too (FORCE). Multi-config generators (Visual
+# Studio, Xcode) choose the configuration at build time (--config).
+get_property(CSFMU_MULTI_CONFIG GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(NOT CSFMU_MULTI_CONFIG AND NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE "Release" CACHE STRING
+        "Build type: Release (default), Debug, RelWithDebInfo or MinSizeRel" FORCE)
+    message(STATUS "No build type specified, defaulting to: ${CMAKE_BUILD_TYPE}")
+elseif(NOT CSFMU_MULTI_CONFIG)
+    message(STATUS "Build type: ${CMAKE_BUILD_TYPE}")
+endif()
+
 include(CTest)
 enable_testing()
 

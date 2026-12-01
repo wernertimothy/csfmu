@@ -47,6 +47,8 @@ cmake -DMODEL=first_order -DFMU_OUTPUT_DIR=../fmus ..
 cmake --build .
 ```
 
+The FMU is built optimized (build type `Release`). For a debug build add `-DCMAKE_BUILD_TYPE=Debug` to the first `cmake` call.
+
 Or let the project manager do it, which builds in `build/first_order/` and places the FMU at `build/first_order.fmu`:
 
 ```bash

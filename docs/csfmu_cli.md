@@ -194,6 +194,8 @@ cmake --build build/first_order
 
 where `-DFMU_OUTPUT_DIR` sets the folder the FMU is placed in.
 
+The build is optimized (build type `Release`). For a debug build of a model, configure its folder once with `-DCMAKE_BUILD_TYPE=Debug` added to the `cmake -S` call above; `csfmu build` keeps the build type of an existing folder. The environment variable `CMAKE_BUILD_TYPE=Debug` does the same for a folder that is configured for the first time.
+
 ### `test [<model>] [-- <pytest args>]`
 
 Tests a model.

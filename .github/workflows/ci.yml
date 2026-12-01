@@ -142,11 +142,14 @@ jobs:
 
   # Line coverage of src/ over the C and Python tests of every model. Report
   # only, there is no threshold. CMake takes CFLAGS, CXXFLAGS and LDFLAGS from
-  # the environment when it configures a build folder for the first time
+  # the environment when it configures a build folder for the first time, and
+  # the build type from CMAKE_BUILD_TYPE (CMake >= 3.22): Debug, because the
+  # line coverage of optimized code (the default, Release) is misleading
   coverage:
     name: Coverage
     runs-on: ubuntu-latest
     env:
+      CMAKE_BUILD_TYPE: Debug
       CFLAGS: --coverage
       CXXFLAGS: --coverage
       LDFLAGS: --coverage
