@@ -37,6 +37,19 @@
 }
 
 
+/* The memory callbacks: calloc and free behind functions of this program.
+   On Windows the C library is a DLL, and MSVC does not take the address of
+   one of its functions as a constant in an initializer (C4232) */
+static void* allocateMemory(size_t numberOfObjects, size_t size)
+{
+    return calloc(numberOfObjects, size);
+}
+
+static void freeMemory(void* object)
+{
+    free(object);
+}
+
 int main(void) {
 
     /* simualtion config */
@@ -51,8 +64,8 @@ int main(void) {
     fmi2String fmuResourceLocation = "";
     
     const fmi2CallbackFunctions callbacks = {
-        .allocateMemory       = calloc,
-        .freeMemory           = free,
+        .allocateMemory       = allocateMemory,
+        .freeMemory           = freeMemory,
         .stepFinished         = NULL,      // only relevant for asynchronous co-Simulation
         .componentEnvironment = NULL,      // no context needed for this example
         .logger               = myLogger

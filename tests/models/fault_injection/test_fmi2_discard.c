@@ -33,10 +33,23 @@ static void logger(fmi2ComponentEnvironment environment, fmi2String instanceName
     va_end(args);
 }
 
+/* The memory callbacks: calloc and free behind functions of this program.
+   On Windows the C library is a DLL, and MSVC does not take the address of
+   one of its functions as a constant in an initializer (C4232) */
+static void* allocateMemory(size_t numberOfObjects, size_t size)
+{
+    return calloc(numberOfObjects, size);
+}
+
+static void freeMemory(void* object)
+{
+    free(object);
+}
+
 static const fmi2CallbackFunctions CALLBACKS = {
     .logger               = logger,
-    .allocateMemory       = calloc,
-    .freeMemory           = free,
+    .allocateMemory       = allocateMemory,
+    .freeMemory           = freeMemory,
     .stepFinished         = NULL,
     .componentEnvironment = NULL,
 };
