@@ -1,4 +1,5 @@
 #include <stdlib.h>
+#include <string.h>
 #include "unity.h"
 #include "model.h"
 #include "integrator.h"
@@ -345,6 +346,77 @@ void test_modelData_handlesNull(void) {
     TEST_ASSERT_TRUE(1);
 }
 
+/* Index of a variable of VARIABLES by name */
+static size_t variableIndex(const char* name)
+{
+    size_t k = 0;
+    while (k < ARRAY_LEN(VARIABLES) && strcmp(VARIABLES[k].name, name) != 0) {
+        k++;
+    }
+    TEST_ASSERT_TRUE_MESSAGE(k < ARRAY_LEN(VARIABLES), name);
+    return k;
+}
+
+void test_modelDataLayoutHash_tellsMovedVariablesApart(void) {
+    /* The states x1 and x2 swapped in the struct States: the same blocks of
+       the same sizes, so model data of the same size, but each state at the
+       place of the other */
+    modelVariable variables[ARRAY_LEN(VARIABLES)];
+    memcpy(variables, VARIABLES, sizeof(VARIABLES));
+    size_t x1 = variableIndex("x1");
+    size_t x2 = variableIndex("x2");
+    variables[x1].offset = VARIABLES[x2].offset;
+    variables[x2].offset = VARIABLES[x1].offset;
+    modelDefinition swapped = DEFINITION;
+    swapped.variables = variables;
+
+    TEST_ASSERT_EQUAL_size_t(modelDataSize(&DEFINITION), modelDataSize(&swapped));
+    TEST_ASSERT_NOT_EQUAL_UINT32(modelDataLayoutHash(&DEFINITION), modelDataLayoutHash(&swapped));
+}
+
+void test_modelDataLayoutHash_isTheSameForAnEqualLayout(void) {
+    /* A copy of the definition and its table at other addresses, with other
+       start values, units and descriptions: no layout changes */
+    modelVariable variables[ARRAY_LEN(VARIABLES)];
+    memcpy(variables, VARIABLES, sizeof(VARIABLES));
+    for (size_t k = 0; k < ARRAY_LEN(variables); k++) {
+        variables[k].start += 1.0;
+        variables[k].unit = "m";
+        variables[k].description = "another description";
+    }
+    modelDefinition copy = DEFINITION;
+    copy.variables = variables;
+
+    TEST_ASSERT_EQUAL_UINT32(modelDataLayoutHash(&DEFINITION), modelDataLayoutHash(&DEFINITION));
+    TEST_ASSERT_EQUAL_UINT32(modelDataLayoutHash(&DEFINITION), modelDataLayoutHash(&copy));
+}
+
+void test_modelDataLayoutHash_changesWithEveryPartOfTheLayout(void) {
+    uint32_t original = modelDataLayoutHash(&DEFINITION);
+    size_t mode = variableIndex("mode");
+
+    /* each variant changes one part of the layout of DEFINITION */
+    for (int variant = 0; variant < 6; variant++) {
+        modelVariable variables[ARRAY_LEN(VARIABLES)];
+        memcpy(variables, VARIABLES, sizeof(VARIABLES));
+        modelDefinition changed = DEFINITION;
+        changed.variables = variables;
+        switch (variant) {
+            case 0: variables[mode].name = "mode_renamed"; break;
+            case 1: variables[mode].type = VAR_BOOLEAN; break;
+            case 2: variables[mode].role = VAR_INPUT; break;
+            case 3: variables[mode].size = 2 * sizeof(int); break;
+            case 4: changed.sizeOfInternals += sizeof(double); break;
+            case 5: changed.integrator = &WITH_STATE; break;
+        }
+        TEST_ASSERT_NOT_EQUAL_UINT32_MESSAGE(original, modelDataLayoutHash(&changed), "a changed layout");
+    }
+}
+
+void test_modelDataLayoutHash_handlesNull(void) {
+    TEST_ASSERT_EQUAL_UINT32(0, modelDataLayoutHash(NULL));
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -363,6 +435,10 @@ int main(void) {
     RUN_TEST(test_resetModel_zeroesTheIntegratorState);
     RUN_TEST(test_integratorWithoutState_hasNoIntegratorState);
     RUN_TEST(test_modelData_handlesNull);
+    RUN_TEST(test_modelDataLayoutHash_tellsMovedVariablesApart);
+    RUN_TEST(test_modelDataLayoutHash_isTheSameForAnEqualLayout);
+    RUN_TEST(test_modelDataLayoutHash_changesWithEveryPartOfTheLayout);
+    RUN_TEST(test_modelDataLayoutHash_handlesNull);
 
     return UNITY_END();
 }

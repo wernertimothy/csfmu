@@ -25,6 +25,7 @@
 
 #include <stddef.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 
 #ifdef __cplusplus
@@ -753,6 +754,29 @@ void* modelVariableAddress(modelInstance* model, size_t index);
  *         restoreModelData(), or 0 if def is NULL
  */
 size_t modelDataSize(const modelDefinition* def);
+
+/**
+ * @brief Returns a hash of the layout of the data of a model.
+ *
+ * Two definitions with the same hash keep the same variables at the same
+ * places of their model data (see saveModelData()). The hash covers the
+ * name, type, role, offset and size of every variable of the table, the
+ * sizes of the storage blocks, the number of states and the size of the
+ * state of the integrator. Model data saved by a build with another layout
+ * (e.g. an older version of the model whose variables moved, but whose
+ * blocks kept their sizes) can be told apart with it before it is restored.
+ * The internals are not published, so only their size counts. Start values,
+ * units and descriptions change no layout and do not count either.
+ *
+ * The hash is 32-bit FNV-1a over a fixed byte representation of these
+ * values, so equal definitions give equal hashes; like the model data
+ * itself, it is meant for one platform.
+ *
+ * @param def Definition of the model
+ *
+ * @return The hash, or 0 if def is NULL
+ */
+uint32_t modelDataLayoutHash(const modelDefinition* def);
 
 /**
  * @brief Copies the data of a model instance into a buffer.

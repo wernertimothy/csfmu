@@ -20,10 +20,11 @@
 #define LOG_BUFFER_SIZE (MODEL_MESSAGE_SIZE + 256)
 
 /* Marks a block of memory as an FMU state of this template, in the layout
-   of fmuSnapshot ("FMS2"). Changed with the layout, so that the serialized
+   of fmuSnapshot ("FMS3"). Changed with the layout, so that the serialized
    state of an older build, which may have the same size, is refused
-   (layout 1, "FMUS": the model data were a flexible array member) */
-#define SNAPSHOT_MAGIC 0x464D5332u
+   (layout 1, "FMUS": the model data were a flexible array member;
+   layout 2, "FMS2": no layoutHash) */
+#define SNAPSHOT_MAGIC 0x464D5333u
 
 /***************************************************
  * Type Definitions and Enums
@@ -52,6 +53,9 @@ typedef struct {
 
     /* Outputs must be recomputed before they are read */
     fmi2Boolean outputsAreStale;
+
+    /* modelDataLayoutHash() of the model, written into every snapshot */
+    uint32_t layoutHash;
 
     /* Integration tool callbacks */
     fmi2CallbackLogger       logger;
@@ -132,8 +136,11 @@ typedef enum {
  * room for its elements, which MSVC warns about (C4815).
  */
 typedef struct {
-    uint32_t      magic;     /* SNAPSHOT_MAGIC */
-    uint32_t      guidHash;  /* Identifies the model the snapshot was taken from */
+    uint32_t      magic;       /* SNAPSHOT_MAGIC */
+    uint32_t      guidHash;    /* Identifies the model the snapshot was taken from */
+    uint32_t      layoutHash;  /* The layout of its model data (modelDataLayoutHash()), so that the
+                                  serialized state of a build of the model whose variables moved is
+                                  refused, also if its size and GUID are the same */
     fmi2Real      startTime;
     fmi2Real      stopTime;
     fmi2Boolean   stopTimeDefined;
@@ -679,6 +686,7 @@ fmi2Component fmi2Instantiate(
         fmi2FreeInstance((fmi2Component)myfmu2);
         return instantiationFailed(functions, instanceName, "Memory allocation failed.");
     }
+    myfmu2->layoutHash = modelDataLayoutHash(&MODEL_DEFINITION);
 
     /* Outputs are computed when they are read for the first time */
     myfmu2->outputsAreStale = fmi2True;
@@ -1756,12 +1764,16 @@ static uint32_t guidHash(const myFMU2* fmu)
  *   value with more than one bit, which only damaged or crafted serialized
  *   bytes can have, would allow the functions of all its states at once
  * - state & (state - 1) clears the lowest set bit: it is 0 for a single bit
+ * - The layout hash refuses a snapshot of a build of the model whose model
+ *   data are arranged differently, which the size and the GUID cannot tell
+ *   (see modelDataLayoutHash())
  */
 static fmi2Boolean snapshotIsValid(const myFMU2* fmu, const fmuSnapshot* snapshot)
 {
     return snapshot &&
            snapshot->magic == SNAPSHOT_MAGIC &&
            snapshot->guidHash == guidHash(fmu) &&
+           snapshot->layoutHash == fmu->layoutHash &&
            snapshot->state != 0 &&
            (snapshot->state & ~(unsigned int)STATE_fmi2GetFMUstate) == 0 &&
            (snapshot->state & (snapshot->state - 1)) == 0;
@@ -1801,6 +1813,7 @@ fmi2Status fmi2GetFMUstate(fmi2Component c, fmi2FMUstate* FMUstate)
 
     snapshot->magic           = SNAPSHOT_MAGIC;
     snapshot->guidHash        = guidHash(myfmu2);
+    snapshot->layoutHash      = myfmu2->layoutHash;
     snapshot->startTime       = myfmu2->startTime;
     snapshot->stopTime        = myfmu2->stopTime;
     snapshot->stopTimeDefined = myfmu2->stopTimeDefined;

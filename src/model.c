@@ -510,6 +510,74 @@ size_t modelDataSize(const modelDefinition* def)
            integratorStateSize(def);
 }
 
+/* 32-bit FNV-1a, the hash of modelDataLayoutHash() */
+#define FNV_OFFSET_BASIS 2166136261u
+#define FNV_PRIME        16777619u
+
+static uint32_t hashBytes(uint32_t hash, const void* bytes, size_t length)
+{
+    const unsigned char* byte = bytes;
+    for (size_t k = 0; k < length; k++) {
+        hash ^= byte[k];
+        hash *= FNV_PRIME;
+    }
+    return hash;
+}
+
+/* A number as 8 bytes, the least significant first, so that neither the
+   width of its type nor the byte order of the machine change the hash */
+static uint32_t hashNumber(uint32_t hash, unsigned long long value)
+{
+    for (int k = 0; k < 8; k++) {
+        unsigned char byte = (unsigned char)(value >> (8 * k));
+        hash = hashBytes(hash, &byte, 1);
+    }
+    return hash;
+}
+
+/* A text with its terminating '\0', so that "ab" + "c" and "a" + "bc" differ;
+   NULL counts as "" */
+static uint32_t hashText(uint32_t hash, const char* text)
+{
+    const char* value = text ? text : "";
+    return hashBytes(hash, value, strlen(value) + 1);
+}
+
+/**
+ * Implementation notes for modelDataLayoutHash():
+ * - The blocks first, in the order copyModelData() writes them, then the
+ *   number of variables and every variable in the order of the table
+ * - Everything that decides where a value lies in the model data and what it
+ *   means: a variable moved to another offset, renamed, retyped or given to
+ *   another block changes the hash, a new start value does not
+ */
+uint32_t modelDataLayoutHash(const modelDefinition* def)
+{
+    if (!def) {
+        return 0;
+    }
+
+    uint32_t hash = FNV_OFFSET_BASIS;
+    hash = hashNumber(hash, def->sizeOfParams);
+    hash = hashNumber(hash, def->sizeOfInputs);
+    hash = hashNumber(hash, def->sizeOfOutputs);
+    hash = hashNumber(hash, def->numberOfStates);
+    hash = hashNumber(hash, def->sizeOfInternals);
+    hash = hashNumber(hash, def->sizeOfLocals);
+    hash = hashNumber(hash, integratorStateSize(def));
+
+    hash = hashNumber(hash, def->numberOfVariables);
+    for (size_t k = 0; k < def->numberOfVariables; k++) {
+        const modelVariable* variable = &def->variables[k];
+        hash = hashText(hash, variable->name);
+        hash = hashNumber(hash, variable->type);
+        hash = hashNumber(hash, variable->role);
+        hash = hashNumber(hash, variable->offset);
+        hash = hashNumber(hash, variable->size);
+    }
+    return hash;
+}
+
 /**
  * Implementation notes for saveModelData():
  * - The const is cast away only to share copyModelData() with

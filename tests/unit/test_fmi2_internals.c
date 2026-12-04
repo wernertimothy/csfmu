@@ -341,6 +341,34 @@ void test_deserializedFMUstate_mustBeInExactlyOneState(void)
     free(both);
 }
 
+void test_deserializedFMUstate_mustHaveTheLayoutOfThisBuild(void)
+{
+    initializeFmu();
+    steps(0, 1);
+
+    /* The serialized state of this build holds the layout hash of its model
+       data; changing one bit of it makes the bytes look like the state of a
+       build whose variables lie elsewhere, with the same size and GUID */
+    size_t size = 0;
+    fmi2Byte* bytes = serializedSnapshot(&size);
+    uint32_t layoutHash = modelDataLayoutHash(&MODEL_DEFINITION);
+    size_t position = 0;
+    while (position + sizeof(layoutHash) <= size && memcmp(bytes + position, &layoutHash, sizeof(layoutHash)) != 0) {
+        position++;
+    }
+    TEST_ASSERT_TRUE_MESSAGE(position + sizeof(layoutHash) <= size, "the layout hash is in the bytes");
+
+    fmi2FMUstate restored = NULL;
+    TEST_ASSERT_EQUAL_INT(fmi2OK, fmi2DeSerializeFMUstate(fmu, bytes, size, &restored));
+    TEST_ASSERT_EQUAL_INT(fmi2OK, fmi2FreeFMUstate(fmu, &restored));
+
+    bytes[position] = (fmi2Byte)(bytes[position] ^ 1);
+    TEST_ASSERT_EQUAL_INT(fmi2Error, fmi2DeSerializeFMUstate(fmu, bytes, size, &restored));
+    TEST_ASSERT_NULL(restored);
+
+    free(bytes);
+}
+
 void test_reset_zeroesTheInternals(void)
 {
     initializeFmu();
@@ -375,6 +403,7 @@ int main(void)
     RUN_TEST(test_setFMUstate_restoresTheInternals);
     RUN_TEST(test_serializedFMUstate_carriesTheInternals);
     RUN_TEST(test_deserializedFMUstate_mustBeInExactlyOneState);
+    RUN_TEST(test_deserializedFMUstate_mustHaveTheLayoutOfThisBuild);
     RUN_TEST(test_reset_zeroesTheInternals);
     RUN_TEST(test_discardedStep_rollsBackTheInternals);
     return UNITY_END();

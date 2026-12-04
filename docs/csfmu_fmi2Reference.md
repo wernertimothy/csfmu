@@ -1497,7 +1497,7 @@ free(bytes);
 
 #### Notes
 - **The serialized form is a copy of the snapshot's memory**: This is possible because a snapshot contains no pointers. The bytes can only be read back by the same FMU binary: not on another platform and not after the model's structs have changed
-- **Bytes from outside are verified**: Size, a marker, a hash of the model's GUID and the stored state (exactly one state of the state machine in which an FMU state can be taken) are checked before the bytes are accepted. This catches states of another model and corrupted headers, but not manipulated variable values
+- **Bytes from outside are verified**: Size, a marker, a hash of the model's GUID, a hash of the layout of the model data (every variable with its type, block, offset and size, and the sizes of the blocks; see `modelDataLayoutHash()`) and the stored state (exactly one state of the state machine in which an FMU state can be taken) are checked before the bytes are accepted. So the serialized state of another build of the model is refused if its variables lie elsewhere, also when its size and GUID are the same. This catches states of another model and corrupted headers, but not manipulated variable values
 - **Deterministic**: Two snapshots of the same FMU state serialize to the same bytes
 
 ---
