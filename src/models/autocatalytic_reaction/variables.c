@@ -41,8 +41,10 @@ const modelDefinition MODEL_DEFINITION = {
     .numberOfStates = NUMBER_OF_DOUBLES(States),
 
     /* model equations. No .getJacobian: ROS34PW2 computes df/dx by finite
-     * differences of the state equation (and df/dt, which is 0, by a finite
-     * difference in time) */
+     * differences of the state equation. No .getTimeDerivative either, on
+     * purpose, so the model covers that finite difference too: df/dt is 0,
+     * and a model of your own that does not depend on time binds
+     * zeroTimeDerivative (evaluate.h) and saves an evaluation per step */
     .getStateDerivatives = autocatalyticReactionSystem,
     .getOutputs          = autocatalyticReactionOutputs,
 

@@ -270,9 +270,9 @@ void protheroRobinsonTimeDerivative(modelInstance* model) {
 }
 ```
 
-Bind it with `.getTimeDerivative` in the [model definition](#the-model-definition). It must be the derivative of your state equation, so change the two together. A function that writes 0 is only right if your equations do not depend on the time.
+Bind it with `.getTimeDerivative` in the [model definition](#the-model-definition). It must be the derivative of your state equation, so change the two together. If your equations do not depend on the time, bind the ready-made `zeroTimeDerivative` (`include/evaluate.h`), as **van_der_pol** and **robertson** do: `.getTimeDerivative = zeroTimeDerivative`. A function that writes 0 is only right then.
 
-**Without a time derivative of your own**, it is computed by a finite difference in time: the state equation is evaluated once more per step, at the time moved by `sqrt(eps * max(|t|, 1e-5))`. For the integrator this is as good as the exact derivative (on `prothero_robinson` both give the same accuracy and the same steps); your own saves the evaluation. For a model that does not depend on the time, the result is exactly 0.
+**Without a time derivative of your own**, it is computed by a finite difference in time: the state equation is evaluated once more per step, at the time moved by `sqrt(eps * max(|t|, 1e-5))`. For the integrator this is as good as the exact derivative (on `prothero_robinson` both give the same accuracy and the same steps); your own saves the evaluation. For a model that does not depend on the time, the result is exactly 0, which `zeroTimeDerivative` gives without the evaluation.
 
 #### Output Equation
 
@@ -616,7 +616,7 @@ const modelDefinition MODEL_DEFINITION = {
 | `numberOfStates` | Number of states, `NUMBER_OF_DOUBLES(States)` |
 | `getStateDerivatives`, `getOutputs` | Your two equations |
 | `getJacobian` | Optional: the Jacobian of the state equation (see [Jacobian](#jacobian-optional)). Without it, it is computed by finite differences |
-| `getTimeDerivative` | Optional: the time derivative of the state equation (see [Time derivative](#time-derivative-optional)). Without it, it is computed by a finite difference in time |
+| `getTimeDerivative` | Optional: the time derivative of the state equation (see [Time derivative](#time-derivative-optional)). Without it, it is computed by a finite difference in time. `zeroTimeDerivative` if your equations do not depend on the time |
 | `integrator` | Numerical integration method: `&FORWARD_EULER` or `&RUNGE_KUTTA_4` with a fixed step, `&DORMAND_PRINCE_5`, which chooses its step size from the tolerance, and for stiff models `&ROS34PW2` (step size from the tolerance) or `&BACKWARD_EULER` (fixed step); see `include/integrator.h` and [Choosing the integrator](#choosing-the-integrator). Or one of your own (see [How to add your own Integrator](#how-to-add-your-own-integrator)) |
 | `maxStepSize` | Maximum internal step size: the step of a fixed-step method, the upper bound of the steps of `DORMAND_PRINCE_5` and `ROS34PW2` |
 | `calculateParameters`, `initialize` | Optional: computes the calculated parameters, and prepares the simulation (see [Initialization](#initialization)). `calculateParameters` is required if the model has calculated parameters |

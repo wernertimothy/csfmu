@@ -10,7 +10,9 @@
  * solution with a mass matrix) apply everywhere f is used. The same holds
  * for the Jacobian and the time derivative: evaluateJacobian() and
  * evaluateTimeDerivative() take the model's own or compute them by finite
- * differences of evaluateDerivatives().
+ * differences of evaluateDerivatives(). An integrator that already holds
+ * f(t, x, u), as at the start of every step, uses their variants
+ * ...WithCurrentDerivatives(), which do not evaluate it again.
  *
  * FMI-agnostic: the model layer does not include an FMI header.
  */
@@ -105,6 +107,56 @@ simStatus evaluateJacobian(modelInstance* model);
  *         if the instance has no work memory for the Jacobian
  */
 simStatus evaluateTimeDerivative(modelInstance* model);
+
+/**
+ * @brief Computes the Jacobian df/dx from the state derivatives the caller already holds.
+ *
+ * Same as evaluateJacobian(), but model->stateDerivatives must already hold
+ * f(t, x, u) at model->time, the current states and the current inputs, as
+ * on entry of an integrator step (see the contract of step() in
+ * integrator.h). It is taken as f at the unperturbed point instead of being
+ * evaluated again: the finite differences cost one evaluation of f per
+ * state, the model's own Jacobian none. Derivatives that are not current give
+ * a wrong Jacobian, so evaluateJacobian() is the choice whenever in doubt.
+ * On SIM_OK, model->stateDerivatives is unchanged on return; the states and
+ * the time are never changed.
+ *
+ * @param model Pointer to the model instance, with model->stateDerivatives = f(t, x, u)
+ *
+ * @return As evaluateJacobian()
+ */
+simStatus evaluateJacobianWithCurrentDerivatives(modelInstance* model);
+
+/**
+ * @brief Computes the time derivative df/dt from the state derivatives the caller already holds.
+ *
+ * Same as evaluateTimeDerivative(), with the precondition of
+ * evaluateJacobianWithCurrentDerivatives(): model->stateDerivatives holds
+ * f(t, x, u). The finite difference costs one evaluation of f, the model's
+ * own time derivative none. On SIM_OK, model->stateDerivatives is unchanged
+ * on return; the states and the time are never changed.
+ *
+ * @param model Pointer to the model instance, with model->stateDerivatives = f(t, x, u)
+ *
+ * @return As evaluateTimeDerivative()
+ */
+simStatus evaluateTimeDerivativeWithCurrentDerivatives(modelInstance* model);
+
+/**
+ * @brief The time derivative of a state equation that does not depend on the time: df/dt = 0.
+ *
+ * A model whose equations do not depend on the time explicitly binds it as
+ * its time derivative,
+ *
+ *     .getTimeDerivative = zeroTimeDerivative,
+ *
+ * so that a Rosenbrock step (ROS34PW2) needs no finite difference in time,
+ * which would cost one evaluation of f to give exactly 0. Writes 0 into
+ * model->timeDerivative.
+ *
+ * @param model Pointer to the model instance
+ */
+void zeroTimeDerivative(modelInstance* model);
 
 #ifdef __cplusplus
 }

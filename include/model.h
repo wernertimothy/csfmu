@@ -462,8 +462,8 @@ struct modelInstance {
                                                   definition's integrator: don't switch model->integrator to one
                                                   that needs more */
     double* jacobian;                        /**< Jacobian df/dx [nx*nx], row by row (jacobian[i*nx + j] =
-                                                  df_i/dx_j), written by evaluateJacobian(). Work memory like
-                                                  scratch: NULL if the model has no states or its integrator
+                                                  df_i/dx_j), written by evaluateJacobian() (or its variant
+                                                  ...WithCurrentDerivatives()). Work memory like scratch: NULL if the model has no states or its integrator
                                                   does not need it (.needsJacobian), neither reset by
                                                   resetModel() nor part of the model data */
     double* iterationMatrix;                 /**< A matrix of the size of the Jacobian [nx*nx] for the linear
@@ -473,10 +473,12 @@ struct modelInstance {
     size_t* pivots;                          /**< Row interchanges of an LU decomposition of an nx x nx matrix
                                                   [nx] (see luDecompose() in linalg.h). Work memory like jacobian */
     double* jacobianScratch;                 /**< Work memory of evaluateJacobian() and evaluateTimeDerivative()
-                                                  [nx]: the state derivatives at the unperturbed point. Work
-                                                  memory like jacobian */
+                                                  (and their variants ...WithCurrentDerivatives()) [nx]: the
+                                                  state derivatives at the unperturbed point. Work memory like
+                                                  jacobian */
     double* timeDerivative;                  /**< Time derivative df/dt [nx], written by
-                                                  evaluateTimeDerivative(). Work memory like jacobian */
+                                                  evaluateTimeDerivative() (or its variant
+                                                  ...WithCurrentDerivatives()). Work memory like jacobian */
     void* integratorState;                   /**< Memory the integrator keeps from step to step
                                                   [def->integrator->sizeOfState bytes], e.g. the step-size
                                                   guess of an adaptive method; NULL if it keeps none. Zeroed by

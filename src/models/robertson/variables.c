@@ -1,4 +1,5 @@
 #include "variables.h"
+#include "evaluate.h"
 #include "integrator.h"
 
 /* published variables (order is free) */
@@ -51,10 +52,14 @@ const modelDefinition MODEL_DEFINITION = {
     /* model equations, and the Jacobian of the state equation: the stiff
      * integrator uses it in every step, and as its column sums are exactly
      * 0, the steps keep y1 + y2 + y3 = 1 to rounding (finite differences
-     * would keep it only to their accuracy) */
+     * would keep it only to their accuracy). The equations do not depend
+     * on time, so df/dt is 0: zeroTimeDerivative saves the integrator the
+     * finite difference in time, one evaluation of the state equation per
+     * step */
     .getStateDerivatives = robertsonSystem,
     .getOutputs          = robertsonOutputs,
     .getJacobian         = robertsonJacobian,
+    .getTimeDerivative   = zeroTimeDerivative,
 
     /* method for numerical integration: the rates differ by 9 orders of
      * magnitude, so a linearly implicit method with step-size control. Its

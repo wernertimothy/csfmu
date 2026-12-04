@@ -10,7 +10,9 @@ the solution
 A seed B0 = 1e-3 turns A into B in a burst at about 7 ms; afterwards the
 model is stiff (eigenvalue -k*C0 = -1000 1/s). The model brings no Jacobian,
 so these are the FMU-level tests of the finite-difference Jacobian
-(evaluateJacobian()), which ROS34PW2 evaluates in every step.
+(evaluateJacobianWithCurrentDerivatives(), the variant of evaluateJacobian()
+that reuses f at the start of the step), which ROS34PW2 evaluates in every
+step, and of the finite difference in time for df/dt.
 
 ROS34PW2 is a W-method: it keeps its order with any matrix in place of the
 Jacobian, so the accuracy below shows that the finite-difference path works

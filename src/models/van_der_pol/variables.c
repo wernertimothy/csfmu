@@ -1,4 +1,5 @@
 #include "variables.h"
+#include "evaluate.h"
 #include "integrator.h"
 
 /* published variables (order is free) */
@@ -41,17 +42,19 @@ const modelDefinition MODEL_DEFINITION = {
 
     /* model equations, and the Jacobian of the state equation, which the
      * stiff integrator uses in every step (without it, it would be computed
-     * by finite differences) */
+     * by finite differences). The equations do not depend on time, so df/dt
+     * is 0: zeroTimeDerivative saves the integrator the finite difference
+     * in time, one evaluation of the state equation per step */
     .getStateDerivatives = vanDerPolSystem,
     .getOutputs          = vanDerPolOutputs,
     .getJacobian         = vanDerPolJacobian,
+    .getTimeDerivative   = zeroTimeDerivative,
 
     /* method for numerical integration: the oscillator is stiff for a large
      * mu (for mu = 1000 an explicit method would need steps below about
      * 1e-3 on the slow branches), so a linearly implicit method with
      * step-size control; its steps follow the tolerance and are at most
-     * maxStepSize. It uses the Jacobian above, and df/dt by a finite
-     * difference in time, which is 0: the equations do not depend on time */
+     * maxStepSize. It uses the Jacobian and df/dt above */
     .integrator  = &ROS34PW2,
     .maxStepSize = 1.0,
 

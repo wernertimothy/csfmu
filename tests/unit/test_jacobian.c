@@ -418,6 +418,14 @@ void test_withoutTheWorkMemory_theJacobianIsRefused(void)
     TEST_ASSERT_EQUAL_INT(SIM_ERROR, evaluateTimeDerivative(m));
     TEST_ASSERT_NOT_NULL(strstr(m->message, "evaluateTimeDerivative()"));
 
+    m->message[0] = '\0';
+    TEST_ASSERT_EQUAL_INT(SIM_ERROR, evaluateJacobianWithCurrentDerivatives(m));
+    TEST_ASSERT_NOT_NULL(strstr(m->message, "evaluateJacobianWithCurrentDerivatives()"));
+
+    m->message[0] = '\0';
+    TEST_ASSERT_EQUAL_INT(SIM_ERROR, evaluateTimeDerivativeWithCurrentDerivatives(m));
+    TEST_ASSERT_NOT_NULL(strstr(m->message, "evaluateTimeDerivativeWithCurrentDerivatives()"));
+
     freeModel(m);
 }
 
@@ -523,6 +531,115 @@ void test_evaluateTimeDerivative_handlesAModelWithoutStates(void)
 
 // ============ Test Runner ============
 
+/***************************************************
+ * With the derivatives the caller already holds
+ ***************************************************/
+
+/* The Jacobian of recordingSystem: diag(2*x1, 2*x2) */
+static void recordingJacobian(modelInstance* m)
+{
+    const States* x = (const States*)m->states;
+    m->jacobian[0] = 2.0 * x->x1;
+    m->jacobian[1] = 0.0;
+    m->jacobian[2] = 0.0;
+    m->jacobian[3] = 2.0 * x->x2;
+}
+
+void test_jacobianWithCurrentDerivatives_needsNoEvaluationAtTheUnperturbedStates(void)
+{
+    /* The Jacobian of evaluateJacobian() bit for bit, from the f the caller
+     * holds: one evaluation per state instead of one more */
+    modelInstance* recording = newModel(&RECORDING);
+    recording->states[0] = 1e3;
+    recording->states[1] = -50.0;
+    TEST_ASSERT_EQUAL_INT(SIM_OK, evaluateJacobian(recording));
+    TEST_ASSERT_EQUAL_size_t(3, numberOfCalls);
+    double expected[4];
+    double derivatives[2];
+    memcpy(expected, recording->jacobian, sizeof(expected));
+    memcpy(derivatives, recording->stateDerivatives, sizeof(derivatives));
+
+    numberOfCalls = 0;
+    TEST_ASSERT_EQUAL_INT(SIM_OK, evaluateJacobianWithCurrentDerivatives(recording));
+
+    TEST_ASSERT_EQUAL_size_t(2, numberOfCalls);
+    TEST_ASSERT_TRUE(calls[0].x1 - 1e3 == finiteDifferenceIncrement(1e3, 300.0));
+    TEST_ASSERT_TRUE(calls[1].x2 - (-50.0) == finiteDifferenceIncrement(-50.0, 1.0));
+    TEST_ASSERT_EQUAL_MEMORY(expected, recording->jacobian, sizeof(expected));
+    TEST_ASSERT_EQUAL_MEMORY(derivatives, recording->stateDerivatives, sizeof(derivatives));
+    TEST_ASSERT_TRUE(recording->states[0] == 1e3 && recording->states[1] == -50.0);
+
+    freeModel(recording);
+}
+
+void test_jacobianWithCurrentDerivatives_withTheModelsJacobian_evaluatesNothing(void)
+{
+    modelInstance* recording = newModel(&RECORDING);
+    recording->getJacobian = recordingJacobian;
+    recording->states[0] = 3.0;
+    recording->states[1] = -2.0;
+
+    TEST_ASSERT_EQUAL_INT(SIM_OK, evaluateJacobianWithCurrentDerivatives(recording));
+
+    TEST_ASSERT_EQUAL_size_t(0, numberOfCalls);
+    TEST_ASSERT_EQUAL_DOUBLE(6.0, recording->jacobian[0]);
+    TEST_ASSERT_EQUAL_DOUBLE(-4.0, recording->jacobian[3]);
+
+    freeModel(recording);
+}
+
+void test_timeDerivativeWithCurrentDerivatives_needsOneEvaluation(void)
+{
+    /* The finite difference in time of evaluateTimeDerivative() bit for bit,
+     * from the f the caller holds: f at t + delta only */
+    modelInstance* m = newModel(&FORCED);
+    m->getTimeDerivative = NULL;
+    m->time = 0.3;
+    m->states[0] = 0.5;
+    TEST_ASSERT_EQUAL_INT(SIM_OK, evaluateTimeDerivative(m));
+    double expected = m->timeDerivative[0];
+    double derivative = m->stateDerivatives[0];
+
+    m->timeDerivative[0] = NAN;
+    TEST_ASSERT_EQUAL_INT(SIM_OK, evaluateTimeDerivativeWithCurrentDerivatives(m));
+
+    TEST_ASSERT_TRUE(m->timeDerivative[0] == expected);
+    TEST_ASSERT_TRUE(m->stateDerivatives[0] == derivative);
+    TEST_ASSERT_TRUE(m->time == 0.3);
+    freeModel(m);
+
+    modelInstance* recording = newModel(&RECORDING);
+    recording->states[0] = 1.0;
+    recording->states[1] = 2.0;
+    evaluateDerivatives(recording);
+    numberOfCalls = 0;
+    TEST_ASSERT_EQUAL_INT(SIM_OK, evaluateTimeDerivativeWithCurrentDerivatives(recording));
+    TEST_ASSERT_EQUAL_size_t(1, numberOfCalls);
+    freeModel(recording);
+}
+
+void test_zeroTimeDerivative_isTheFiniteDifferenceOfAModelWithoutTime_withoutEvaluation(void)
+{
+    /* recordingSystem does not depend on the time: the finite difference is
+     * exactly 0, and the zero hook gives the same without evaluating f */
+    modelInstance* recording = newModel(&RECORDING);
+    recording->time = 12.5;
+    recording->states[0] = 1.0;
+    recording->states[1] = 2.0;
+    TEST_ASSERT_EQUAL_INT(SIM_OK, evaluateTimeDerivative(recording));
+    TEST_ASSERT_TRUE(recording->timeDerivative[0] == 0.0 && recording->timeDerivative[1] == 0.0);
+
+    recording->getTimeDerivative = zeroTimeDerivative;
+    recording->timeDerivative[0] = NAN;
+    recording->timeDerivative[1] = NAN;
+    numberOfCalls = 0;
+    TEST_ASSERT_EQUAL_INT(SIM_OK, evaluateTimeDerivativeWithCurrentDerivatives(recording));
+
+    TEST_ASSERT_EQUAL_size_t(0, numberOfCalls);
+    TEST_ASSERT_TRUE(recording->timeDerivative[0] == 0.0 && recording->timeDerivative[1] == 0.0);
+    freeModel(recording);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -547,6 +664,10 @@ int main(void)
     RUN_TEST(test_timeFiniteDifferences_leaveTimeStatesAndDerivativesAsTheyWere);
     RUN_TEST(test_timeFiniteDifferences_ofAModelWithoutTime_areExactlyZero);
     RUN_TEST(test_evaluateTimeDerivative_handlesAModelWithoutStates);
+    RUN_TEST(test_jacobianWithCurrentDerivatives_needsNoEvaluationAtTheUnperturbedStates);
+    RUN_TEST(test_jacobianWithCurrentDerivatives_withTheModelsJacobian_evaluatesNothing);
+    RUN_TEST(test_timeDerivativeWithCurrentDerivatives_needsOneEvaluation);
+    RUN_TEST(test_zeroTimeDerivative_isTheFiniteDifferenceOfAModelWithoutTime_withoutEvaluation);
 
     return UNITY_END();
 }

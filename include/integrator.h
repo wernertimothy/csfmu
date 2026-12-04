@@ -341,9 +341,10 @@ typedef struct rosenbrockMethod {
  *
  * Advances the states from model->time by a step of at most hMax that meets
  * the tolerance, under the contract of step() above, and writes its length
- * to *hTaken. The Jacobian (evaluateJacobian()) and df/dt
- * (evaluateTimeDerivative(), the model's .getTimeDerivative or a finite
- * difference in time) are evaluated once, at the start, and every attempt
+ * to *hTaken. The Jacobian (evaluateJacobianWithCurrentDerivatives()) and
+ * df/dt (evaluateTimeDerivativeWithCurrentDerivatives(): the model's
+ * .getTimeDerivative or a finite difference in time) are evaluated once, at
+ * the start, from the f there, which they do not evaluate again; every attempt
  * solves its stages with one LU decomposition of I/(h*gamma) - J, in
  * model->iterationMatrix: no Newton iteration. The step-size control, the
  * error norm and the tolerances are those of embeddedRungeKuttaStep(): an
@@ -490,10 +491,10 @@ extern const rosenbrockMethod ROS34PW2_METHOD;
  * estimated error of every step meets the relative tolerance model->relTol
  * (see rosenbrockStep()). Stable for any step on a stiff model, and the
  * fast components die out in one step (L-stable); steps are never longer
- * than maxStepSize. A step costs one Jacobian (.getJacobian of the model,
- * or finite differences), one df/dt (.getTimeDerivative, or one more
- * evaluation of f), one LU decomposition and three further evaluations of
- * f. It keeps its order with an inexact Jacobian (a W-method). Needs 6
+ * than maxStepSize. A step costs, besides f at its start, one Jacobian
+ * (.getJacobian of the model, or one evaluation of f per state), one df/dt
+ * (.getTimeDerivative, e.g. zeroTimeDerivative, or one more evaluation of
+ * f), one LU decomposition and three further evaluations of f. It keeps its order with an inexact Jacobian (a W-method). Needs 6
  * vectors of work memory and the work memory of the Jacobian. Coefficients:
  * ROS34PW2_METHOD.
  */

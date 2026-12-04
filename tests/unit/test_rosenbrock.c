@@ -460,10 +460,11 @@ void test_stepSizeGuess_isZeroAfterReset_andSetAfterAStep(void)
 
 void test_step_evaluatesTheStagesAtTheirTimes(void)
 {
-    /* f at the start (simulateTo()), f again in evaluateJacobian() and in
-     * evaluateTimeDerivative(), f at t + delta (df/dt by finite
-     * differences), then stages 2 to 4 at t + alpha_i*h: 7 evaluations of f
-     * for a step that is taken at once */
+    /* f at the start (simulateTo(), here the test), f at t + delta (df/dt by
+     * finite differences), then stages 2 to 4 at t + alpha_i*h: 5 evaluations
+     * of f for a step that is taken at once. The Jacobian and df/dt take the
+     * f at the start as it is (evaluate...WithCurrentDerivatives()) instead
+     * of evaluating it twice more */
     instantiate(forcedDecay, forcedDecayJacobian, NULL, &ROS34PW2, 0.1);
     model->relTol = 1e6;
     *stepSizeGuess() = 0.1;
@@ -476,13 +477,33 @@ void test_step_evaluatesTheStagesAtTheirTimes(void)
 
     TEST_ASSERT_TRUE(hTaken == 0.1);
     TEST_ASSERT_TRUE(model->time == 0.3 + 0.1);
-    TEST_ASSERT_EQUAL_INT(7, evaluations);
+    TEST_ASSERT_EQUAL_INT(5, evaluations);
     TEST_ASSERT_TRUE(evaluationTimes[0] == 0.3);
-    TEST_ASSERT_TRUE(evaluationTimes[1] == 0.3);
-    TEST_ASSERT_TRUE(evaluationTimes[2] == 0.3);
-    TEST_ASSERT_TRUE(evaluationTimes[3] == 0.3 + timeDifferenceIncrement(0.3));
+    TEST_ASSERT_TRUE(evaluationTimes[1] == 0.3 + timeDifferenceIncrement(0.3));
     for (size_t i = 1; i < S; i++) {
-        TEST_ASSERT_TRUE(evaluationTimes[3 + i] == 0.3 + alphaSum(i) * 0.1);
+        TEST_ASSERT_TRUE(evaluationTimes[1 + i] == 0.3 + alphaSum(i) * 0.1);
+    }
+}
+
+void test_step_withATimeDerivative_evaluatesOnlyTheStages(void)
+{
+    /* With the model's df/dt there is no finite difference in time: f at the
+     * start and stages 2 to 4, the 4 evaluations of a 4-stage method */
+    instantiate(forcedDecay, forcedDecayJacobian, forcedDecayTimeDerivative, &ROS34PW2, 0.1);
+    model->relTol = 1e6;
+    *stepSizeGuess() = 0.1;
+    model->time = 0.3;
+    model->states[0] = 0.2;
+    evaluateDerivatives(model);
+
+    double hTaken = 0.0;
+    TEST_ASSERT_EQUAL_INT(SIM_OK, ROS34PW2.step(model, 0.1, &hTaken));
+
+    TEST_ASSERT_TRUE(hTaken == 0.1);
+    TEST_ASSERT_EQUAL_INT(4, evaluations);
+    TEST_ASSERT_TRUE(evaluationTimes[0] == 0.3);
+    for (size_t i = 1; i < S; i++) {
+        TEST_ASSERT_TRUE(evaluationTimes[i] == 0.3 + alphaSum(i) * 0.1);
     }
 }
 
@@ -679,6 +700,7 @@ int main(void)
 
     RUN_TEST(test_stepSizeGuess_isZeroAfterReset_andSetAfterAStep);
     RUN_TEST(test_step_evaluatesTheStagesAtTheirTimes);
+    RUN_TEST(test_step_withATimeDerivative_evaluatesOnlyTheStages);
     RUN_TEST(test_ros34pw2_isTheEngineWithItsMethod);
     RUN_TEST(test_restoredModelData_repeatTheSameSteps);
     RUN_TEST(test_singularMatrix_isRepeatedWithASmallerStep);

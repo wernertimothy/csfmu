@@ -916,9 +916,10 @@ static size_t firstNonFinite(const double* values, size_t n)
  * - All checks come first, so a refused step changes nothing
  * - f at the start comes from simulateTo(); if it is not finite, no step
  *   size can help, so the step is discarded at once. The same holds for the
- *   Jacobian and df/dt, which are evaluated once per step at the start
- *   (evaluateJacobian() and evaluateTimeDerivative() leave the states, the
- *   time and f as they were) and serve every attempt
+ *   Jacobian and df/dt, which are evaluated once per step at the start and
+ *   serve every attempt. They take that f as f at the unperturbed point
+ *   (evaluate...WithCurrentDerivatives()) instead of evaluating it twice
+ *   more, and leave the states, the time and f as they were
  * - The step-size control is the one of embeddedRungeKuttaStep() (shared
  *   helpers): Hairer's starting step size, the guess in
  *   model->integratorState, the factors and the smallest step
@@ -953,7 +954,8 @@ simStatus rosenbrockStep(modelInstance* model, const rosenbrockMethod* method, d
     memcpy(start, model->states, nx * sizeof(double));
     memcpy(firstStage, model->stateDerivatives, nx * sizeof(double));
 
-    if ((status = evaluateJacobian(model)) != SIM_OK || (status = evaluateTimeDerivative(model)) != SIM_OK) {
+    if ((status = evaluateJacobianWithCurrentDerivatives(model)) != SIM_OK ||
+        (status = evaluateTimeDerivativeWithCurrentDerivatives(model)) != SIM_OK) {
         return status;
     }
     if (firstNonFinite(model->jacobian, nx * nx) < nx * nx) {

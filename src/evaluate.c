@@ -51,23 +51,16 @@ static simStatus checkJacobianMemory(modelInstance* model, const char* function)
     return SIM_OK;
 }
 
-simStatus evaluateJacobian(modelInstance* model)
+/**
+ * The Jacobian from f(t, x, u) in model->stateDerivatives, shared by
+ * evaluateJacobian() and evaluateJacobianWithCurrentDerivatives(), so both
+ * compute it the same way: the model's own, or the columns by finite
+ * differences against the derivatives the caller holds. The work memory is
+ * checked by the caller
+ */
+static simStatus jacobianFromCurrentDerivatives(modelInstance* model)
 {
-    const modelDefinition* def = model->def;
-    size_t nx = def->numberOfStates;
-    if (nx == 0) {
-        return SIM_OK;
-    }
-
-    simStatus status = checkJacobianMemory(model, "evaluateJacobian");
-    if (status != SIM_OK) {
-        return status;
-    }
-
-    status = evaluateDerivatives(model);
-    if (status != SIM_OK) {
-        return status;
-    }
+    size_t nx = model->def->numberOfStates;
 
     if (model->getJacobian) {
         model->getJacobian(model);
@@ -82,7 +75,7 @@ simStatus evaluateJacobian(modelInstance* model)
         double increment = finiteDifferenceIncrement(state, model->stateNominals[j]);
 
         model->states[j] = state + increment;
-        status = evaluateDerivatives(model);
+        simStatus status = evaluateDerivatives(model);
         model->states[j] = state;
         if (status != SIM_OK) {
             return status;
@@ -95,6 +88,39 @@ simStatus evaluateJacobian(modelInstance* model)
 
     memcpy(model->stateDerivatives, unperturbed, nx * sizeof(double));
     return SIM_OK;
+}
+
+simStatus evaluateJacobian(modelInstance* model)
+{
+    if (model->def->numberOfStates == 0) {
+        return SIM_OK;
+    }
+
+    simStatus status = checkJacobianMemory(model, "evaluateJacobian");
+    if (status != SIM_OK || (status = evaluateDerivatives(model)) != SIM_OK) {
+        return status;
+    }
+    return jacobianFromCurrentDerivatives(model);
+}
+
+/**
+ * Implementation notes for evaluateJacobianWithCurrentDerivatives():
+ * - The precondition (model->stateDerivatives = f(t, x, u)) cannot be
+ *   checked: the model cannot see writes through its block pointers
+ * - Bit for bit the Jacobian of evaluateJacobian() at the same point, since
+ *   f is a function of t, x and u only
+ */
+simStatus evaluateJacobianWithCurrentDerivatives(modelInstance* model)
+{
+    if (model->def->numberOfStates == 0) {
+        return SIM_OK;
+    }
+
+    simStatus status = checkJacobianMemory(model, "evaluateJacobianWithCurrentDerivatives");
+    if (status != SIM_OK) {
+        return status;
+    }
+    return jacobianFromCurrentDerivatives(model);
 }
 
 /**
@@ -110,21 +136,9 @@ simStatus evaluateJacobian(modelInstance* model)
  *   increment, so it is unchanged bit for bit; also after an evaluation that
  *   failed
  */
-simStatus evaluateTimeDerivative(modelInstance* model)
+static simStatus timeDerivativeFromCurrentDerivatives(modelInstance* model)
 {
     size_t nx = model->def->numberOfStates;
-    if (nx == 0) {
-        return SIM_OK;
-    }
-
-    simStatus status = checkJacobianMemory(model, "evaluateTimeDerivative");
-    if (status != SIM_OK) {
-        return status;
-    }
-
-    if ((status = evaluateDerivatives(model)) != SIM_OK) {
-        return status;
-    }
 
     if (model->getTimeDerivative) {
         model->getTimeDerivative(model);
@@ -137,7 +151,7 @@ simStatus evaluateTimeDerivative(modelInstance* model)
     double time = model->time;
     double increment = timeDifferenceIncrement(time);
     model->time = time + increment;
-    status = evaluateDerivatives(model);
+    simStatus status = evaluateDerivatives(model);
     model->time = time;
     if (status != SIM_OK) {
         return status;
@@ -149,4 +163,37 @@ simStatus evaluateTimeDerivative(modelInstance* model)
 
     memcpy(model->stateDerivatives, unperturbed, nx * sizeof(double));
     return SIM_OK;
+}
+
+simStatus evaluateTimeDerivative(modelInstance* model)
+{
+    if (model->def->numberOfStates == 0) {
+        return SIM_OK;
+    }
+
+    simStatus status = checkJacobianMemory(model, "evaluateTimeDerivative");
+    if (status != SIM_OK || (status = evaluateDerivatives(model)) != SIM_OK) {
+        return status;
+    }
+    return timeDerivativeFromCurrentDerivatives(model);
+}
+
+simStatus evaluateTimeDerivativeWithCurrentDerivatives(modelInstance* model)
+{
+    if (model->def->numberOfStates == 0) {
+        return SIM_OK;
+    }
+
+    simStatus status = checkJacobianMemory(model, "evaluateTimeDerivativeWithCurrentDerivatives");
+    if (status != SIM_OK) {
+        return status;
+    }
+    return timeDerivativeFromCurrentDerivatives(model);
+}
+
+void zeroTimeDerivative(modelInstance* model)
+{
+    for (size_t i = 0; i < model->def->numberOfStates; i++) {
+        model->timeDerivative[i] = 0.0;
+    }
 }
