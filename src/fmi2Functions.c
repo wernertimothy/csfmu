@@ -458,11 +458,18 @@ const char* fmi2GetVersion(void)
  * Report why fmi2Instantiate failed
  *
  * There is no instance yet, so the logger of the integration tool is called
- * directly and independent of loggingOn.
+ * directly and independent of loggingOn. The message is formatted like
+ * printf and passed as argument of "%s", as in logMessage()
  */
 static fmi2Component instantiationFailed(const fmi2CallbackFunctions* functions, fmi2String instanceName,
-                                         const char* message)
+                                         const char* format, ...)
 {
+    char message[LOG_BUFFER_SIZE];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(message, sizeof(message), format, args);
+    va_end(args);
+
     functions->logger(functions->componentEnvironment, instanceName ? instanceName : "",
                       fmi2Error, logCategoryName(logStatusError), "%s", message);
     return NULL;
@@ -657,8 +664,13 @@ fmi2Component fmi2Instantiate(
     }
 
     /* Validate GUID */
-    if (!fmuGUID || strcmp(fmuGUID, MODEL_DEFINITION.guid) != 0) {
-        return instantiationFailed(functions, instanceName, "GUID mismatch.");
+    if (!fmuGUID) {
+        return instantiationFailed(functions, instanceName, "GUID mismatch: the FMU has the GUID '%s', but "
+                                   "fmi2Instantiate was called without one (NULL).", MODEL_DEFINITION.guid);
+    }
+    if (strcmp(fmuGUID, MODEL_DEFINITION.guid) != 0) {
+        return instantiationFailed(functions, instanceName, "GUID mismatch: the FMU has the GUID '%s', but "
+                                   "fmi2Instantiate was called with '%s'.", MODEL_DEFINITION.guid, fmuGUID);
     }
 
     /* Allocate FMU instance (zero-initialized, so all pointers are NULL) */
@@ -802,10 +814,10 @@ fmi2Status fmi2SetupExperiment(
 
     const char* toleranceSource = toleranceDefined ? "set by the integration tool" : "default";
     if (stopTimeDefined) {
-        logEventMessage(myfmu2, "FMU Experiment set up. Start = %.4f. End = %.4f. Tolerance = %g (%s).",
+        logEventMessage(myfmu2, "FMU Experiment set up. Start = %.16g. End = %.16g. Tolerance = %g (%s).",
                         startTime, stopTime, myfmu2->model->relTol, toleranceSource);
     } else {
-        logEventMessage(myfmu2, "FMU Experiment set up. Start = %.4f. No end defined. Tolerance = %g (%s).",
+        logEventMessage(myfmu2, "FMU Experiment set up. Start = %.16g. No end defined. Tolerance = %g (%s).",
                         startTime, myfmu2->model->relTol, toleranceSource);
     }
     return status;

@@ -12,6 +12,7 @@ import pytest
 from fmpy.fmi1 import FMICallException
 from fmpy.fmi2 import (
     fmi2DoStepStatus,
+    fmi2Error,
     fmi2LastSuccessfulTime,
     fmi2OK,
     fmi2PendingStatus,
@@ -19,6 +20,7 @@ from fmpy.fmi2 import (
     fmi2Warning,
 )
 
+from tests.conftest import logging_callbacks
 from tests.fmu_helpers import do_step_status, initialize, read, set_debug_logging
 
 
@@ -173,11 +175,14 @@ def assert_instantiation_fails(
     model_description,
     guid: str | None = None,
     instance_name: str = "rejected",
+    log: list | None = None,
 ) -> None:
     """fmi2Instantiate fails (the GUID defaults to the right one).
 
-    A failed fmi2Instantiate leaves no instance to free, so the library is
-    unloaded here.
+    If a list is given as log, the messages of the failed call are appended
+    to it (a failed fmi2Instantiate logs even with logging off). A failed
+    fmi2Instantiate leaves no instance to free, so the library is unloaded
+    here.
     """
     fmu = fmu_class(
         guid=model_description.guid if guid is None else guid,
@@ -187,7 +192,10 @@ def assert_instantiation_fails(
     )
     try:
         with pytest.raises(Exception, match="Failed to instantiate model"):
-            fmu.instantiate()
+            if log is None:
+                fmu.instantiate()
+            else:
+                fmu.instantiate(callbacks=logging_callbacks(log))
     finally:
         fmu.freeLibrary()
 
@@ -198,13 +206,21 @@ def test_model_exchange_is_rejected(unzipdir, model_description) -> None:
 
 
 def test_wrong_guid_is_rejected(unzipdir, model_description) -> None:
-    """The GUID protects against a modelDescription.xml of another build."""
+    """The GUID protects against a modelDescription.xml of another build.
+
+    The error names both GUIDs, so a stale modelDescription.xml is easy to spot.
+    """
+    log = []
+    wrong = "{00000000-0000-0000-0000-000000000000}"
     assert_instantiation_fails(
-        fmpy.fmi2.FMU2Slave,
-        unzipdir,
-        model_description,
-        guid="{00000000-0000-0000-0000-000000000000}",
+        fmpy.fmi2.FMU2Slave, unzipdir, model_description, guid=wrong, log=log
     )
+
+    errors = [entry for entry in log if entry[0] == fmi2Error]
+    assert len(errors) == 1, log
+    assert errors[0][1] == "logStatusError"
+    assert f"'{model_description.guid}'" in errors[0][2], errors[0][2]
+    assert f"'{wrong}'" in errors[0][2], errors[0][2]
 
 
 def test_empty_instance_name_is_rejected(unzipdir, model_description) -> None:

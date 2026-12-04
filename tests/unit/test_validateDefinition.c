@@ -15,6 +15,7 @@
 #include "../../src/fmi2ModelDescription.c"
 #undef main
 
+#include <limits.h>
 #include <math.h>
 #include "unity.h"
 #include "integrator.h"
@@ -271,6 +272,100 @@ void test_acceptsStartValueOnTheBounds(void)
 }
 
 /***************************************************
+ * Numbers: finite Reals, Integers that an int holds
+ ***************************************************/
+
+void test_rejectsStartOfARealVariableThatIsNotFinite(void)
+{
+    /* the modelDescription.xml cannot hold inf or nan (xs:double spells them INF, NaN) */
+    variables[U].start = NAN;
+    TEST_ASSERT_EQUAL_INT(1, problems());
+    setUp();
+    variables[U].start = INFINITY;
+    TEST_ASSERT_EQUAL_INT(1, problems());
+    setUp();
+    variables[X1].start = -INFINITY;
+    TEST_ASSERT_EQUAL_INT(1, problems());
+}
+
+void test_rejectsBoundsOfARealVariableThatAreNotFinite(void)
+{
+    variables[U].min = (optReal)SOME(-INFINITY);
+    TEST_ASSERT_EQUAL_INT(1, problems());
+    setUp();
+    variables[GAIN].max = (optReal)SOME(NAN);
+    TEST_ASSERT_EQUAL_INT(1, problems());
+    setUp();
+    variables[Y].max = (optReal)SOME(INFINITY);  /* bounds are published in every role */
+    TEST_ASSERT_EQUAL_INT(1, problems());
+}
+
+void test_rejectsNominalOfARealVariableThatIsNotFinite(void)
+{
+    variables[U].nominal = INFINITY;
+    TEST_ASSERT_EQUAL_INT(1, problems());
+    setUp();
+    variables[RATIO].nominal = NAN;
+    TEST_ASSERT_EQUAL_INT(1, problems());
+}
+
+void test_acceptsAnyStartOfARealVariableWithoutStartValue(void)
+{
+    /* an output publishes no start value, and a Real needs no conversion */
+    variables[Y].start = NAN;
+    TEST_ASSERT_EQUAL_INT(0, problems());
+}
+
+void test_rejectsIntegerValueThatIsNoWholeNumber(void)
+{
+    variables[MODE].start = 1.5;
+    TEST_ASSERT_EQUAL_INT(1, problems());
+    setUp();
+    variables[MODE].min = (optReal)SOME(0.5);
+    TEST_ASSERT_EQUAL_INT(1, problems());
+    setUp();
+    variables[MODE].max = (optReal)SOME(2.5);
+    TEST_ASSERT_EQUAL_INT(1, problems());
+}
+
+void test_rejectsIntegerValueOutsideTheRangeOfInt(void)
+{
+    variables[MODE].start = 3e9;
+    TEST_ASSERT_EQUAL_INT(1, problems());
+    setUp();
+    variables[MODE].min = (optReal)SOME(-3e9);
+    TEST_ASSERT_EQUAL_INT(1, problems());
+    setUp();
+    variables[MODE].start = NAN;
+    TEST_ASSERT_EQUAL_INT(1, problems());
+}
+
+void test_rejectsIntegerStartOutsideTheRangeOfInt_inEveryRole(void)
+{
+    /* resetModel() converts the start value of every variable with (int),
+     * also of a local, which publishes none */
+    variables[LEVEL].start = 1e10;
+    TEST_ASSERT_EQUAL_INT(1, problems());
+}
+
+void test_acceptsTheLimitsOfInt(void)
+{
+    variables[MODE].start = (double)INT_MAX;
+    variables[MODE].min = (optReal)SOME((double)INT_MIN);
+    TEST_ASSERT_EQUAL_INT(0, problems());
+}
+
+void test_rejectsEnumerationStartThatIsNoWholeNumber_once(void)
+{
+    /* reported as no whole number, not as no item: (int) is not applied */
+    variables[CHOICE_VAR].start = 3.5;
+    TEST_ASSERT_EQUAL_INT(1, problems());
+    setUp();
+    variables[CHOICE_VAR].start = 1e10;
+    TEST_ASSERT_EQUAL_INT(1, problems());
+}
+
+/***************************************************
  * States
  ***************************************************/
 
@@ -409,6 +504,33 @@ void test_acceptsComputedEnumerationWithoutStartValue(void)
 {
     /* a local publishes no start value, so its start (0, no item) is not checked */
     variables[LEVEL].declaredType = &choice;
+    TEST_ASSERT_EQUAL_INT(0, problems());
+}
+
+/***************************************************
+ * Descriptions
+ ***************************************************/
+
+void test_rejectsControlCharacterInADescription(void)
+{
+    /* an XML parser turns a line break in an attribute into a space */
+    def.description = "first line\nsecond line";
+    TEST_ASSERT_EQUAL_INT(1, problems());
+    setUp();
+    variables[U].description = "a\tb";
+    TEST_ASSERT_EQUAL_INT(1, problems());
+    setUp();
+    choice.description = "\x01";
+    TEST_ASSERT_EQUAL_INT(1, problems());
+    setUp();
+    choiceItems[1].description = "x\ry\n";  /* one problem, also for several */
+    TEST_ASSERT_EQUAL_INT(1, problems());
+}
+
+void test_acceptsNonAsciiDescription(void)
+{
+    def.description = "Temperatur in \xc2\xb0" "C, W\xc3\xa4rmestrom in W";
+    variables[U].description = "\xce\xbc = 0.5";
     TEST_ASSERT_EQUAL_INT(0, problems());
 }
 
@@ -605,6 +727,16 @@ int main(void)
     RUN_TEST(test_rejectsStartValueOutsideTheBounds);
     RUN_TEST(test_acceptsStartValueOnTheBounds);
 
+    RUN_TEST(test_rejectsStartOfARealVariableThatIsNotFinite);
+    RUN_TEST(test_rejectsBoundsOfARealVariableThatAreNotFinite);
+    RUN_TEST(test_rejectsNominalOfARealVariableThatIsNotFinite);
+    RUN_TEST(test_acceptsAnyStartOfARealVariableWithoutStartValue);
+    RUN_TEST(test_rejectsIntegerValueThatIsNoWholeNumber);
+    RUN_TEST(test_rejectsIntegerValueOutsideTheRangeOfInt);
+    RUN_TEST(test_rejectsIntegerStartOutsideTheRangeOfInt_inEveryRole);
+    RUN_TEST(test_acceptsTheLimitsOfInt);
+    RUN_TEST(test_rejectsEnumerationStartThatIsNoWholeNumber_once);
+
     RUN_TEST(test_rejectsApproxOnAVariableThatIsNoState);
     RUN_TEST(test_rejectsApproxStateWithoutInitialize);
     RUN_TEST(test_acceptsExactStatesWithoutInitialize);
@@ -626,6 +758,9 @@ int main(void)
     RUN_TEST(test_rejectsStartValueThatIsNoItem);
     RUN_TEST(test_rejectsBoundsOnAnEnumerationVariable);
     RUN_TEST(test_acceptsComputedEnumerationWithoutStartValue);
+
+    RUN_TEST(test_rejectsControlCharacterInADescription);
+    RUN_TEST(test_acceptsNonAsciiDescription);
 
     RUN_TEST(test_acceptsStringWithoutStartText);
     RUN_TEST(test_rejectsStringThatIsNoParameter);

@@ -176,7 +176,7 @@ Allocates and initializes a new FMU instance. This is the first function that mu
 | Return Value | Condition |
 |--------------|-----------|
 | Valid `fmi2Component` pointer | Successfully instantiated |
-| `NULL` | Instantiation failed (missing logger, missing instance name, `fmuType` is not Co-Simulation, GUID mismatch, allocation failure) |
+| `NULL` | Instantiation failed (missing logger, missing instance name, `fmuType` is not Co-Simulation, GUID mismatch, allocation failure). The reason is logged as an error, also with logging off; for a GUID mismatch the message names the GUID of the FMU and the one of the call |
 
 #### FMI State Requirements
 **Can be called in**: No instance exists yet (before any state)
@@ -353,7 +353,7 @@ if (status != fmi2OK) {
 - Must be called before `fmi2EnterInitializationMode`
 - **Tolerance**: a defined `tolerance` becomes `model->relTol`. One that is not finite and greater than zero is ignored: the function returns `fmi2Warning` (logged in `logStatusWarning`), and the default applies as if `toleranceDefined` were false. FMI 2.0 defines no range for the tolerance and allows a Co-Simulation FMU to ignore it, so this is no reason to fail. If `toleranceDefined` is false, `tolerance` is not read and the model's default applies: `defaultExperiment.tolerance` of the model definition, or `1e-6` (`MODEL_DEFAULT_TOLERANCE`) if the model suggests none. The last call before `fmi2EnterInitializationMode` counts, and `fmi2Reset` restores the default
 - **How the tolerance is used**: `DORMAND_PRINCE_5` and `ROS34PW2` take, in every step, the longest step whose estimated error meets the relative tolerance and an absolute tolerance of `0.01 * tolerance * nominal` per state ("absoluteTolerance = nominal*tolerance*0.01", FMI 2.0.5, `nominal`). `BACKWARD_EULER` ends Newton's method in every step when the last correction is below `1e-3` of these tolerances. A tolerance below `100 * DBL_EPSILON` (about `2.2e-14`) is used as that value, the accuracy a step can reach
-- The start time, stop time and tolerance are written to the log (category `logEvents`)
+- The start time, stop time (with all their digits) and tolerance are written to the log (category `logEvents`)
 - Internally stores `startTime`, `stopTime`, and initializes the internal clock to `startTime`. The clock is the model's time `model->time`, so the equations `f(t,x,u)` and `h(t,x,u)` see `t = startTime` during initialization. Outputs are recomputed with the new time when they are read next
 - If `stopTimeDefined` is true, `stopTime` must be `>= startTime`, and [`fmi2DoStep`](#fmi2dostep) later refuses to step beyond it. If it is false, `stopTime` is ignored
 - `startTime` must be finite

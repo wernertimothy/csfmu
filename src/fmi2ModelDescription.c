@@ -25,6 +25,7 @@
  * Usage: generate_model_description <output file> <model identifier>
  */
 
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -279,6 +280,104 @@ static int validateDependencies(const modelDefinition* def, const modelVariable*
 }
 
 /**
+ * The first control character (a byte below 0x20) of a text, or NULL if it
+ * has none
+ *
+ * A text with a control character cannot be published in an attribute of
+ * the modelDescription.xml: an XML parser replaces tab, line feed and
+ * carriage return in an attribute value by spaces (attribute-value
+ * normalization), and the other control characters are not allowed in
+ * XML 1.0 at all. Bytes of UTF-8 characters are 0x80 or above.
+ */
+static const char* firstControlCharacter(const char* text)
+{
+    for (const char* c = text; *c != '\0'; c++) {
+        if ((unsigned char)*c < 0x20) {
+            return c;
+        }
+    }
+    return NULL;
+}
+
+/**
+ * Check a description (NULL means none): one problem if it has a control
+ * character. what names its owner in the message
+ */
+static int validateDescription(const char* what, const char* description)
+{
+    const char* control = description ? firstControlCharacter(description) : NULL;
+    if (control) {
+        fprintf(stderr, "error: the description of %s contains the control character %d at byte %td, which the "
+                        "modelDescription.xml cannot hold (a description is one line of text)\n",
+                what, (unsigned char)*control, control - description);
+        return 1;
+    }
+    return 0;
+}
+
+/**
+ * Whether a value of the definition (a double) is a whole number that an int
+ * holds: the generator and resetModel() convert it with (int), which is
+ * undefined for any other value (NaN included)
+ */
+static bool isIntValue(double value)
+{
+    return value >= (double)INT_MIN && value <= (double)INT_MAX && value == floor(value);
+}
+
+/**
+ * Check one number of a variable: what names it in the message
+ */
+static int validateNumber(const modelVariable* variable, const char* what, double value)
+{
+    if (variable->type == VAR_REAL && !isfinite(value)) {
+        fprintf(stderr, "error: %s of '%s' is %g, but the modelDescription.xml can only hold a finite number\n",
+                what, variable->name, value);
+        return 1;
+    }
+    if (variable->type == VAR_INTEGER && !isIntValue(value)) {
+        fprintf(stderr, "error: %s of '%s' is %.17g, but an int variable needs a whole number from %d to %d\n",
+                what, variable->name, value, INT_MIN, INT_MAX);
+        return 1;
+    }
+    return 0;
+}
+
+/**
+ * Check the numbers of a Real or Integer variable: Reals must be finite,
+ * Integers whole numbers in the range of int
+ *
+ * Checked are the numbers the modelDescription.xml publishes: the start
+ * value (if the role has one), the bounds that are set and the nominal (if
+ * set; that of a state is checked with the states). The start value of an
+ * Integer is checked in every role, because resetModel() converts it with
+ * (int) for every variable.
+ *
+ * Prints one message per problem and returns the number of problems.
+ */
+static int validateNumbers(const modelVariable* variable)
+{
+    if (variable->type != VAR_REAL && variable->type != VAR_INTEGER) {
+        return 0;
+    }
+
+    int problems = 0;
+    if (hasStartValue(variable->role) || variable->type == VAR_INTEGER) {
+        problems += validateNumber(variable, "the start value", variable->start);
+    }
+    if (variable->min.set) {
+        problems += validateNumber(variable, "min", variable->min.value);
+    }
+    if (variable->max.set) {
+        problems += validateNumber(variable, "max", variable->max.value);
+    }
+    if (variable->type == VAR_REAL && variable->role != VAR_STATE && variable->nominal != 0.0) {
+        problems += validateNumber(variable, "the nominal", variable->nominal);
+    }
+    return problems;
+}
+
+/**
  * Check an enumeration type, the first time a variable uses it
  *
  * Prints one message per problem and returns the number of problems.
@@ -303,6 +402,10 @@ static int validateEnumeration(const modelDefinition* def, size_t k)
         }
     }
 
+    char owner[160];
+    snprintf(owner, sizeof(owner), "enumeration '%s'", type->name);
+    problems += validateDescription(owner, type->description);
+
     if (type->numberOfItems == 0 || !type->items) {
         fprintf(stderr, "error: enumeration '%s' has no items\n", type->name);
         return problems + 1;
@@ -316,6 +419,8 @@ static int validateEnumeration(const modelDefinition* def, size_t k)
             problems++;
             continue;
         }
+        snprintf(owner, sizeof(owner), "item '%s' of enumeration '%s'", item->name, type->name);
+        problems += validateDescription(owner, item->description);
         for (size_t j = 0; j < i; j++) {
             const modelEnumerationItem* earlier = &type->items[j];
             if (earlier->name && strcmp(earlier->name, item->name) == 0) {
@@ -339,10 +444,8 @@ static int validateEnumeration(const modelDefinition* def, size_t k)
  *
  * Prints one message per problem and returns the number of problems.
  *
- * The start text is checked byte by byte: control characters cannot be
- * published, because an XML parser replaces tab, line feed and carriage
- * return in an attribute value by spaces (attribute-value normalization),
- * and the other control characters are not allowed in XML 1.0 at all.
+ * The start text must not contain a control character, which the
+ * modelDescription.xml cannot hold (see firstControlCharacter()).
  */
 static int validateString(const modelVariable* variable)
 {
@@ -374,14 +477,12 @@ static int validateString(const modelVariable* variable)
                             "(MODEL_STRING_SIZE - 1)\n", variable->name, length, MODEL_STRING_SIZE - 1);
             problems++;
         }
-        for (size_t k = 0; k < length; k++) {
-            if ((unsigned char)variable->startString[k] < 0x20) {
-                fprintf(stderr, "error: the start text of '%s' contains the control character %d at "
-                                "byte %zu, which the modelDescription.xml cannot hold\n",
-                                variable->name, (unsigned char)variable->startString[k], k);
-                problems++;
-                break;
-            }
+        const char* control = firstControlCharacter(variable->startString);
+        if (control) {
+            fprintf(stderr, "error: the start text of '%s' contains the control character %d at "
+                            "byte %td, which the modelDescription.xml cannot hold\n",
+                            variable->name, (unsigned char)*control, control - variable->startString);
+            problems++;
         }
     }
 
@@ -401,6 +502,10 @@ static int validateString(const modelVariable* variable)
  * - The states cover the state vector exactly (every double of the struct
  *   States is published once)
  * - Start values lie within [min, max] (for variables that have one)
+ * - The published numbers of Real variables (start, min, max, nominal) are
+ *   finite, those of Integer variables whole numbers in the range of int
+ * - Descriptions (of the model, its variables, enumeration types and items)
+ *   have no control characters
  * - dependsOn is only used by outputs and names inputs of this model
  * - initial = VAR_APPROX is only used by states, and only if the model has
  *   an initialize function that can replace the start value
@@ -431,6 +536,7 @@ static int validateDefinition(const modelDefinition* def, const char* modelIdent
                         def->name, modelIdentifier);
         problems++;
     }
+    problems += validateDescription("the model", def->description);
     if (!def->getStateDerivatives || !def->getOutputs) {
         fprintf(stderr, "error: model definition needs getStateDerivatives and getOutputs\n");
         problems++;
@@ -524,6 +630,13 @@ static int validateDefinition(const modelDefinition* def, const char* modelIdent
             problems++;
         }
 
+        /* Numbers the modelDescription.xml and the conversion to int can hold */
+        problems += validateNumbers(variable);
+
+        char owner[160];
+        snprintf(owner, sizeof(owner), "'%s'", variable->name);
+        problems += validateDescription(owner, variable->description);
+
         /* Only the initialization of a state can replace its start value */
         if (variable->initial == VAR_APPROX) {
             if (variable->role != VAR_STATE) {
@@ -556,7 +669,9 @@ static int validateDefinition(const modelDefinition* def, const char* modelIdent
                 problems++;
             }
             /* (a type without items is already reported by validateEnumeration) */
+            /* (a start value that is no int is already reported by validateNumbers) */
             if (hasStartValue(variable->role) && variable->declaredType->numberOfItems > 0 &&
+                isIntValue(variable->start) &&
                 !modelEnumerationHasValue(variable->declaredType, (int)variable->start)) {
                 fprintf(stderr, "error: start value %d of '%s' is not an item of its enumeration\n",
                         (int)variable->start, variable->name);

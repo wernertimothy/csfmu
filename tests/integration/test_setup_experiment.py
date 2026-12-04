@@ -46,6 +46,16 @@ def test_defined_tolerance_is_used(new_fmu) -> None:
     advance(fmu, 0.03)
 
 
+def test_time_window_is_logged_in_full_precision(new_fmu) -> None:
+    """Start and stop time appear with all their digits (1e-05, not 0.0000)."""
+    log = []
+    fmu = new_fmu(log=log)
+
+    fmu.setupExperiment(startTime=1e-5, stopTime=1234.5678901234)
+
+    assert "Start = 1e-05. End = 1234.5678901234." in setup_messages(log)[-1]
+
+
 def test_default_tolerance_without_definition(new_fmu, model_description) -> None:
     """Without a tolerance the model's default applies."""
     log = []

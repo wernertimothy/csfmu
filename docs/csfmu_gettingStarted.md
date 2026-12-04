@@ -532,12 +532,12 @@ After the macro you can add optional properties:
 
 | Property | Meaning | Example |
 |----------|---------|---------|
-| `.start` | Start value (default 0). For `bool` use 0 or 1 | `.start = 10.0` |
+| `.start` | Start value (default 0): a finite number, for `int` a whole number in the range of `int`. For `bool` use 0 or 1 | `.start = 10.0` |
 | `.startString` | String parameters only: the start text (default `""`) | `.startString = "table.csv"` |
 | `.unit` | Unit name (real variables) | `.unit = "s"` |
-| `.description` | Human readable description | `.description = "Prandtl number"` |
-| `.min`, `.max` | Bounds | `.min = SOME(0.0)` |
-| `.nominal` | Nominal value: the typical magnitude (real variables). For a state it scales the finite differences of the [Jacobian](#jacobian-optional) and the absolute tolerance of the integrators (see [Choosing the integrator](#choosing-the-integrator)) and must be greater than 0; 0 (default) means 1 | `.nominal = 1.0` |
+| `.description` | Human readable description: one line of text, in UTF-8 | `.description = "Prandtl number"` |
+| `.min`, `.max` | Bounds: finite numbers, for `int` whole numbers in the range of `int` | `.min = SOME(0.0)` |
+| `.nominal` | Nominal value: the typical magnitude (real variables), a finite number. For a state it scales the finite differences of the [Jacobian](#jacobian-optional) and the absolute tolerance of the integrators (see [Choosing the integrator](#choosing-the-integrator)) and must be greater than 0; 0 (default) means 1 | `.nominal = 1.0` |
 | `.variability` | Parameters and calculated parameters only: `VAR_TUNABLE` (default) or `VAR_FIXED` | `.variability = VAR_FIXED` |
 | `.initial` | States only: `VAR_EXACT` (default) or `VAR_APPROX` if the initialize function may replace the start value (see [Initialization](#initialization)) | `.initial = VAR_APPROX` |
 | `.dependsOn` | Outputs only: the inputs the output depends on directly (see [below](#direct-feedthrough)) | `.dependsOn = ""` |
@@ -569,7 +569,7 @@ Things to know:
 4. **List every parameter, input, output and local variable too.** Only listed variables appear in the `modelDescription.xml`. The build does not stop you from leaving out a field of `Params`, `Inputs`, `Outputs` or `Locals`, but such a field cannot be reached from outside: an input that is never set, an output nobody can read, a parameter without a start value. Memory that your model needs but does not publish belongs into [`Internals`](#internals).
 5. **Outputs declare the inputs they use.** `.dependsOn = ""` says that an output uses no input directly (the Lorenz attractor has none); see [Direct feedthrough](#direct-feedthrough).
 
-If you break rule 2 or 3, the build stops with a message that tells you what to fix.
+If you break rule 2 or 3, the build stops with a message that tells you what to fix. So it does for a property outside what the table above allows, e.g. an infinite bound, `.start = 2.5` for an `int` or a line break in a description.
 
 #### The model definition
 
