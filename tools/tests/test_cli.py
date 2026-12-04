@@ -788,9 +788,9 @@ def test_master_calls_the_fmu_in_a_fixed_order() -> None:
 
     assert fmu.calls == [
         ("setupExperiment", 1e-8, 0.0, 0.30000000000000004),
-        ("setReal", [0], [2.0]),  # start value
-        ("setReal", [1], [1.0]),  # input of t = 0
+        ("setReal", [0], [2.0]),  # start value of the parameter
         ("enterInitializationMode",),
+        ("setReal", [1], [1.0]),  # input of t = 0, in initialization mode
         ("exitInitializationMode",),
         ("getReal", [2]),
         ("doStep", 0.0, 0.1),
@@ -801,6 +801,27 @@ def test_master_calls_the_fmu_in_a_fixed_order() -> None:
         ("setReal", [1], [2.0]),  # the row of 0.25 holds from t = 0.3 on
         ("getReal", [2]),
         ("terminate",),
+    ]
+
+
+def test_master_sets_inputs_in_initialization_mode() -> None:
+    """Before it, FMI 2.0.5 (section 4.2.4) lets a master set start and guess values only.
+
+    These are the parameters and states; an input is not among them, also not
+    as a start value. An input row of the start time wins over a start value
+    of the same input.
+    """
+    fmu = FakeFMU()
+    inputs = InputTable([U], [0.0], [[1.0]])
+
+    run(fmu, [Y], 0.0, 0.1, 1, inputs=inputs, start_values=[(U, 3.0), (K, 2.0)])
+
+    assert fmu.calls[:5] == [
+        ("setupExperiment", None, 0.0, 0.1),
+        ("setReal", [0], [2.0]),  # the parameter, before the initialization
+        ("enterInitializationMode",),
+        ("setReal", [1], [3.0]),  # the start value of the input ...
+        ("setReal", [1], [1.0]),  # ... and the input row of t = 0, which wins
     ]
 
 

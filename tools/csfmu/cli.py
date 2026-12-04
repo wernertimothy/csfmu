@@ -469,7 +469,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         action="append",
         default=[],
         metavar="NAME=VALUE",
-        help="set a parameter, input or state before the initialization (repeatable)",
+        help="set the start value of a parameter, input or state (repeatable)",
     )
 
     commands.add_parser("list", help="list the available models")

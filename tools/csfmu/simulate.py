@@ -259,10 +259,17 @@ def run(
     fmu is an instantiated FMPy FMU2Slave (or anything with its methods). The
     order of the calls is part of the result, so it is fixed:
 
-    1. setupExperiment, then the start values, then the inputs of the start time
-    2. enter and exit the initialization mode
+    1. setupExperiment, then the start values of the parameters and states
+    2. enter the initialization mode, set the start values of the inputs and
+       the inputs of the start time, exit the initialization mode
     3. at every communication point t_k: record, step to t_k+1, set the inputs of t_k+1
     4. after the last communication point: terminate
+
+    The inputs are set in initialization mode because before it a master may
+    only set start and guess values, which inputs are not (FMI 2.0.5, section
+    4.2.4: "this does not include inputs as they do not have an initial
+    attribute"). An input row of the start time wins over a start value of the
+    same input.
 
     Inputs are only set when another row of the input table starts to hold.
     A failing FMI call ends the simulation: the result holds the rows recorded
@@ -301,9 +308,10 @@ def run(
     phase = "initialization"
     try:
         fmu.setupExperiment(tolerance=tolerance, startTime=times[0], stopTime=times[-1])
-        set_values(fmu, start_values)
-        apply_inputs(times[0])
+        set_values(fmu, [pair for pair in start_values if pair[0].causality != "input"])
         fmu.enterInitializationMode()
+        set_values(fmu, [pair for pair in start_values if pair[0].causality == "input"])
+        apply_inputs(times[0])
         fmu.exitInitializationMode()
         for k, time in enumerate(times):
             record(time)

@@ -153,10 +153,13 @@ def local_variables(model_description) -> list:
 
 
 def settable_before_initialization(model_description) -> list:
-    """The variables the integration tool may set before fmi2EnterInitializationMode.
+    """The variables csfmu accepts before fmi2EnterInitializationMode.
 
     These are the parameters, the inputs and all states, but not the local
-    variables and the calculated parameters (FMI 2.0, section 4.2.4).
+    variables and the calculated parameters. FMI 2.0.5 (section 4.2.4) lets
+    the master set the start and guess values there, which are the parameters
+    and the states; csfmu accepts the inputs as well, which the standard
+    leaves to Initialization Mode ("this does not include inputs").
     """
     settable = {id(v) for v in states(model_description)}
     return [
