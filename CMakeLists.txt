@@ -46,22 +46,6 @@ enable_testing()
 # 2. Build Configuration
 #==============================================================================
 
-# Platform detection for FMU binaries
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
-    set(FMI_ARCH "aarch64")
-else()
-    set(FMI_ARCH "x86_64")
-endif()
-
-if(WIN32)
-    set(FMI_PLATFORM "${FMI_ARCH}-windows")
-elseif(APPLE)
-    set(FMI_PLATFORM "${FMI_ARCH}-darwin")
-else()
-    set(FMI_PLATFORM "${FMI_ARCH}-linux")
-endif()
-message(STATUS "Build platform: ${FMI_PLATFORM}")
-
 # Model selection (User can override with -DMODEL=<model_name>)
 if(NOT DEFINED MODEL)
     set(MODEL "first_order")
@@ -274,12 +258,6 @@ add_dependencies(${LIB_NAME} model_description)
 #==============================================================================
 # 9. FMU packaging
 #==============================================================================
-
-# Install shared library to FMU binaries direction
-install(TARGETS ${LIB_NAME}
-    LIBRARY DESTINATION binaries/${FMI_PLATFORM}
-    RUNTIME DESTINATION binaries/${FMI_PLATFORM}
-)
 
 # Find python
 if(WIN32)

@@ -4,38 +4,61 @@ import shutil
 import sys
 import zipfile
 
+# Per operating system (platform.system()): the prefix of its standardized
+# folder names, its name in a platform tuple and the extension of a library
+SYSTEMS = {
+    "Windows": ("win", "windows", ".dll"),
+    "Darwin": ("darwin", "darwin", ".dylib"),
+    "Linux": ("linux", "linux", ".so"),
+}
+
+
+def binary_folders(machine: str, system: str) -> list[str]:
+    """The folders under binaries/ that get the library built on this machine.
+
+    FMI 2.0.5, section 2.3: "The following names are standardized: for
+    Windows: "win32", "win64", for Linux: "linux32", "linux64", for Macintosh:
+    "darwin32", "darwin64", where "32" stands for "32-bit x86" and "64" for
+    "64-bit x86" respectively. For any other platforms the "platform tuples"
+    defined in the FMI 3.0 Specification [...] should be used."
+
+    x86 gets its standardized name. 64-bit ARM gets its platform tuple
+    (aarch64-<system>) and a copy in the 64-bit folder, because FMPy loads an
+    FMI 2.0 binary only from win64, linux64 or darwin64, also on ARM. The
+    machine is the one the FMU is built on: csfmu does not cross-compile.
+
+    Raises ValueError for a machine or system without an FMI 2.0 folder name.
+    """
+    if system not in SYSTEMS:
+        raise ValueError(
+            f"no FMI 2.0 binaries folder for the operating system {system!r}"
+        )
+    prefix, tuple_system, _ = SYSTEMS[system]
+    arch = machine.lower()
+    if arch in ("x86_64", "amd64"):
+        return [f"{prefix}64"]
+    if arch in ("x86", "i386", "i686"):
+        return [f"{prefix}32"]
+    if arch in ("arm64", "aarch64"):
+        return [f"aarch64-{tuple_system}", f"{prefix}64"]
+    raise ValueError(
+        f"no FMI 2.0 binaries folder for the machine {machine!r} on {system}"
+    )
+
 
 def package_fmu(lib_path, model_desc_path, output_dir, fmu_name, resources_dir=None):
     """Package FMU according to FMI 2.0 standard.
 
-    If resources_dir is an existing folder, its content becomes the folder
-    resources/ of the FMU. A model without such a folder gets none.
+    The library goes into the folders binary_folders() names for this
+    machine. If resources_dir is an existing folder, its content becomes the
+    folder resources/ of the FMU. A model without such a folder gets none.
     """
-
-    # Determine architecture and platform names
-    # We place the binary under both the modern (<arch>-<os>) and legacy
-    # (<os>64) directory names so the FMU works with tools that use either
-    # convention (e.g. fmpy uses the legacy name in its low-level API).
-    machine = platform.machine().lower()
-    arch = "aarch64" if machine in ("arm64", "aarch64") else "x86_64"
-
-    system = platform.system()
-    if system == "Windows":
-        modern_name = f"{arch}-windows"
-        legacy_name = "win64"
-        lib_ext = ".dll"
-    elif system == "Darwin":
-        modern_name = f"{arch}-darwin"
-        legacy_name = "darwin64"
-        lib_ext = ".dylib"
-    else:  # Linux
-        modern_name = f"{arch}-linux"
-        legacy_name = "linux64"
-        lib_ext = ".so"
-
-    platform_names = [modern_name]
-    if legacy_name != modern_name:
-        platform_names.append(legacy_name)
+    try:
+        platform_names = binary_folders(platform.machine(), platform.system())
+    except ValueError as error:
+        print(f"Error packaging FMU: {error}", file=sys.stderr)
+        return 1
+    lib_ext = SYSTEMS[platform.system()][2]
 
     # Create temporary work directory
     work_dir = os.path.join(output_dir, "fmu_temp")

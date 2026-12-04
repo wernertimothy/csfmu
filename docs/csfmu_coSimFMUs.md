@@ -104,3 +104,5 @@ MyModel.fmu
     ├── lookup_table.csv
     └── icon.png
 ```
+
+An FMU built with csfmu holds the binary of the machine it was built on. On x86 it goes into the folder the standard names for it (`win64`, `linux64`, `darwin64`; `win32`, `linux32`, `darwin32` for 32-bit). For 64-bit ARM, FMI 2.0 has no such name: the FMI 2.0.5 specification (section 2.3) names its folder with the platform tuple of FMI 3.0, e.g. `aarch64-darwin`, and csfmu puts the binary there. It puts a copy into the 64-bit folder (`darwin64`, `linux64`, `win64`) as well, because some importers, FMPy among them, load an FMI 2.0 binary only from there, also on ARM.

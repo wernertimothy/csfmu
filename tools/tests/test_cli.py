@@ -12,6 +12,7 @@ tests/integration/test_simulate.py.
 """
 
 import csv
+import importlib.util
 import math
 import re
 from pathlib import Path
@@ -490,6 +491,50 @@ def test_test_stops_at_the_first_step_that_fails(
 
     assert cli.test(project, "my_model", []) == 1
     assert [step for step, _ in calls] == steps
+
+
+# packaging: the binaries folders of scripts/package_fmu.py
+
+
+@pytest.fixture(scope="module")
+def packager():
+    """The FMU packager of this repository, loaded from scripts/ (it is no package)."""
+    spec = importlib.util.spec_from_file_location(
+        "package_fmu", REPO / "scripts" / "package_fmu.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize(
+    ("machine", "system", "folders"),
+    [
+        # x86: the standardized names (FMI 2.0.5, section 2.3)
+        ("x86_64", "Linux", ["linux64"]),
+        ("AMD64", "Windows", ["win64"]),
+        ("x86_64", "Darwin", ["darwin64"]),
+        ("i686", "Linux", ["linux32"]),
+        ("x86", "Windows", ["win32"]),
+        # 64-bit ARM: the platform tuple, and a copy where FMPy looks for FMI 2.0 binaries
+        ("arm64", "Darwin", ["aarch64-darwin", "darwin64"]),
+        ("aarch64", "Linux", ["aarch64-linux", "linux64"]),
+        ("ARM64", "Windows", ["aarch64-windows", "win64"]),
+    ],
+)
+def test_binaries_folders_follow_the_platform_names(
+    packager, machine, system, folders
+) -> None:
+    assert packager.binary_folders(machine, system) == folders
+
+
+@pytest.mark.parametrize(
+    ("machine", "system"), [("riscv64", "Linux"), ("x86_64", "FreeBSD")]
+)
+def test_binaries_folders_refuse_an_unknown_platform(packager, machine, system) -> None:
+    """A platform without an FMI 2.0 folder name is an error, never a wrong name."""
+    with pytest.raises(ValueError):
+        packager.binary_folders(machine, system)
 
 
 # simulate: a fake model and FMU for the master
