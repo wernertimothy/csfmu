@@ -40,7 +40,7 @@ static const modelUnit UNITS[] = {
 const modelDefinition MODEL_DEFINITION = {
     /* model identifier */
     .name        = "typed_demo",
-    .guid        = "{d4e5f6a7-b8c9-0123-def0-456789012345}",
+    .guid        = "{41b7d944-f4be-4590-af87-9d6ba714f73a}",
     .description = "Ramp with real, integer and boolean variables: dx/dt = enable * rate * direction * boost",
     .version     = "1.0.0",
 

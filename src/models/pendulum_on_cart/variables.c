@@ -49,7 +49,7 @@ static const modelUnit UNITS[] = {
 const modelDefinition MODEL_DEFINITION = {
     /* model identifier */
     .name        = "pendulum_on_cart",
-    .guid        = "{c3d4e5f6-a7b8-9012-cdef-345678901234}",
+    .guid        = "{ed47bcf3-978a-4c2a-9d04-93735abe93f7}",
     .description = "Inverted pendulum on a cart: nonlinear 4th-order system",
     .version     = "1.0.0",
 

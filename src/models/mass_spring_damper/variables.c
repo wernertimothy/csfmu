@@ -39,7 +39,7 @@ static const modelUnit UNITS[] = {
 const modelDefinition MODEL_DEFINITION = {
     /* model identifier */
     .name        = "mass_spring_damper",
-    .guid        = "{b2c3d4e5-f6a7-8901-bcde-f23456789012}",
+    .guid        = "{df2eb103-5d4f-40b3-a5dd-4fde2d107591}",
     .description = "Mass-spring-damper system: m*x'' + d*x' + k*x = u",
     .version     = "1.0.0",
 

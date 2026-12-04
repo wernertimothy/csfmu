@@ -24,7 +24,7 @@ static const modelUnit UNITS[] = {
 const modelDefinition MODEL_DEFINITION = {
     /* model identifier */
     .name        = "first_order",
-    .guid        = "{a1b2c3d4-e5f6-7890-abcd-ef1234567890}",
+    .guid        = "{f97246f8-20f3-4685-b738-4bee20ba1a5c}",
     .description = "First-order lag system (PT1): dx/dt = (-x + k*u) / tau",
     .version     = "1.0.0",
 

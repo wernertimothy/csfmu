@@ -202,7 +202,7 @@ fmi2CallbackFunctions callbacks = {
 fmi2Component fmu = fmi2Instantiate(
     "myFMU",                                    // instance name
     fmi2CoSimulation,                           // type
-    "{a1b2c3d4-e5f6-7890-abcd-ef1234567890}",  // GUID from modelDescription.xml
+    "{...}",                                    // the guid attribute of the modelDescription.xml
     "file:///path/to/resources",                // resource location
     &callbacks,                                 // callbacks
     fmi2False,                                  // not visible

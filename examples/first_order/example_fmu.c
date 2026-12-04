@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <stdarg.h>
 #include "fmi2Functions.h"
+#include "model.h"
 
 /**
  * This is an example of how to use the fmu to run a basic simulation
@@ -60,7 +61,10 @@ int main(void) {
     /* begin fmu config */
     fmi2String instanceName        = "csfmu";
     fmi2Type   fmuType             = fmi2CoSimulation;
-    fmi2String fmuGUID             = "{a1b2c3d4-e5f6-7890-abcd-ef1234567890}";
+    /* A master reads the GUID from the guid attribute of the modelDescription.xml.
+       This example is linked with the model, so it takes it from the model
+       definition, which the modelDescription.xml is generated from */
+    fmi2String fmuGUID             = MODEL_DEFINITION.guid;
     fmi2String fmuResourceLocation = "";
     
     const fmi2CallbackFunctions callbacks = {
