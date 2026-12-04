@@ -206,7 +206,7 @@ Tests a model.
 uv run csfmu test first_order
 ```
 
-1. If `build/<model>.fmu` does not exist yet, the model is built first (like `build`).
+1. The model is built (like `build`). The build is incremental: an up-to-date model costs a few seconds, and after a change of the model or the template the tests never run against an old FMU.
 2. The C unit tests are run with `ctest` in `build/<model>/`. This includes the model's own C tests: if `tests/models/<model>/CMakeLists.txt` exists, they are built together with that model.
 3. The pytest suite in `tests/` is run against `build/<model>.fmu`. csfmu passes the model to the tests through the environment variables `FMU_MODEL` and `FMU_OUTPUT_DIR`.
 
@@ -217,8 +217,6 @@ Everything after `--` is passed on to pytest, for example to run only some of th
 ```bash
 uv run csfmu test my_model -- -k fmu_state -v
 ```
-
-Note that `test` does not rebuild an existing FMU. After changing a model, run `build` first, or `clean` the build folder.
 
 ### `simulate [<model>] [options]`
 

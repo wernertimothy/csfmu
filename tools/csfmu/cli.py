@@ -138,24 +138,23 @@ def build(root: Path, model: str, output_dir: Path | None = None) -> int:
 
 
 def test(root: Path, model: str, pytest_args: list[str]) -> int:
-    """Run the C unit tests and the pytest suite against build/<model>.fmu, building it if missing."""
+    """Build the model, then run its C unit tests and the pytest suite against build/<model>.fmu.
+
+    The model is always built first, as for simulate. The build is
+    incremental, so this costs little, and the tests never run against an
+    FMU or a unit test that is older than the sources.
+    """
+    returncode = build(root, model)
+    if returncode != 0:
+        return returncode
+
     build_dir = root / "build"
-    model_build_dir = build_dir / model
-
-    if not (build_dir / f"{model}.fmu").is_file():
-        returncode = build(root, model)
-        if returncode != 0:
-            return returncode
-
-    if model_build_dir.is_dir():
-        require("ctest")
-        returncode = run(
-            ["ctest", "--test-dir", str(model_build_dir), "--output-on-failure"]
-        )
-        if returncode != 0:
-            return returncode
-    else:
-        print(f"Note: {model_build_dir} not found, skipping C unit tests")
+    require("ctest")
+    returncode = run(
+        ["ctest", "--test-dir", str(build_dir / model), "--output-on-failure"]
+    )
+    if returncode != 0:
+        return returncode
 
     env = {**os.environ, "FMU_MODEL": model, "FMU_OUTPUT_DIR": str(build_dir)}
     return run([sys.executable, "-m", "pytest", *pytest_args], cwd=root, env=env)
@@ -401,9 +400,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         help="also place the FMU in this folder (created if missing)",
     )
 
-    test_parser = commands.add_parser(
-        "test", help="run the tests of a model (builds it if needed)"
-    )
+    test_parser = commands.add_parser("test", help="build a model and run its tests")
     test_parser.add_argument(
         "model",
         nargs="?",

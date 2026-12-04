@@ -417,6 +417,60 @@ def test_references_are_found_as_whole_words(project) -> None:
     ]
 
 
+# test
+
+
+def fake_test_steps(monkeypatch, failing: str | None = None) -> list:
+    """Replace the build, ctest and pytest of csfmu test by fakes that record their calls.
+
+    Returns the list the calls are recorded in, as (step, command) in the
+    order they happen. The step named failing returns 1, the others 0.
+    """
+    calls = []
+
+    def build(root, model, output_dir=None):
+        calls.append(("build", [model]))
+        return 1 if failing == "build" else 0
+
+    def run(command, **kwargs):
+        step = "pytest" if command[1:3] == ["-m", "pytest"] else command[0]
+        calls.append((step, command))
+        return 1 if failing == step else 0
+
+    monkeypatch.setattr(cli, "build", build)
+    monkeypatch.setattr(cli, "run", run)
+    monkeypatch.setattr(cli, "require", lambda program: None)
+    return calls
+
+
+def test_test_builds_the_model_before_it_tests(project, monkeypatch) -> None:
+    """Also a model whose FMU exists is built (incrementally): the tests never run against an old FMU."""
+    add_model(project, "my_model")
+    (project / "build").mkdir()
+    (project / "build" / "my_model.fmu").write_text("")
+    calls = fake_test_steps(monkeypatch)
+
+    assert cli.test(project, "my_model", ["-k", "state"]) == 0
+    assert [step for step, _ in calls] == ["build", "ctest", "pytest"]
+    assert calls[0][1] == ["my_model"]
+    assert calls[1][1][1:3] == ["--test-dir", str(project / "build" / "my_model")]
+    assert calls[2][1][-2:] == ["-k", "state"]  # the pytest arguments are passed on
+
+
+@pytest.mark.parametrize(
+    ("failing", "steps"),
+    [("build", ["build"]), ("ctest", ["build", "ctest"])],
+)
+def test_test_stops_at_the_first_step_that_fails(
+    project, monkeypatch, failing, steps
+) -> None:
+    add_model(project, "my_model")
+    calls = fake_test_steps(monkeypatch, failing=failing)
+
+    assert cli.test(project, "my_model", []) == 1
+    assert [step for step, _ in calls] == steps
+
+
 # simulate: a fake model and FMU for the master
 
 
