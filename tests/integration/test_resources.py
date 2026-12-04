@@ -1,7 +1,7 @@
 """Model-independent tests of the resources of the FMU.
 
 The data files of a model (src/models/<model>/resources/) become the folder
-resources/ of the FMU (FMI 2.0, section 2.1.5). The tests extract the FMU to
+resources/ of the FMU (FMI 2.0.5, section 2.1.5). The tests extract the FMU to
 a folder whose path contains a space and a non-ASCII character (see the
 fixture unzipdir), so that the resource location is percent-encoded.
 """

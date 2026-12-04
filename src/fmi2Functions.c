@@ -174,7 +174,7 @@ typedef struct {
 /* Fixed parameters and states may only be set before the simulation starts */
 #define STATE_setBeforeSimulation (stateInstantiated | stateInitializationMode)
 /* A state with initial="approx" may only be set before the initialization
- * (FMI 2.0, section 4.2.4, state machine table: in Initialization Mode only
+ * (FMI 2.0.5, section 4.2.4, state machine table: in Initialization Mode only
  * variables with initial="exact" and inputs can be set) */
 #define STATE_setBeforeInitialization (stateInstantiated)
 #define STATE_fmi2DoStep (stateStepComplete)
@@ -363,7 +363,7 @@ static fmi2Real timeTolerance(fmi2Real time)
  * If the model cannot start, the FMU enters the error state with the model's
  * reason and returns fmi2Error. A numerical failure (SIM_DISCARD) is an
  * error too: neither fmi2ExitInitializationMode nor a getter may return
- * fmi2Discard in Co-Simulation (FMI 2.0, section 2.1.3). The model keeps the
+ * fmi2Discard in Co-Simulation (FMI 2.0.5, section 2.1.3). The model keeps the
  * values the initialization left; the outputs are marked stale, so that
  * values read in the error state match the other variables.
  */
@@ -396,7 +396,7 @@ static fmi2Status initializeForCurrentValues(myFMU2* fmu)
  *
  * In Initialization Mode the model is initialized for the current values
  * first, so that what the master reads there is what the simulation starts
- * from (FMI 2.0, section 4.2.4, Initialization Mode: "In this state,
+ * from (FMI 2.0.5, section 4.2.4, Initialization Mode: "In this state,
  * equations are active to determine all outputs"). Every initialization
  * starts from the same guesses, so it only depends on the current values,
  * however often the master sets and reads.
@@ -495,7 +495,7 @@ static fmi2Boolean startsWithIgnoringCase(const char* text, const char* prefix)
 /**
  * Convert the fmuResourceLocation of fmi2Instantiate to a local path
  *
- * FMI 2.0, section 2.1.5: "Argument fmuResourceLocation is a URI according
+ * FMI 2.0.5, section 2.1.5: "Argument fmuResourceLocation is a URI according
  * to the IETF RFC3986 syntax to indicate the location to the resources
  * directory of the unzipped FMU archive. The following schemes must be
  * understood by the FMU: Mandatory: file with absolute path (either
@@ -1192,7 +1192,7 @@ fmi2Status fmi2SetBoolean(fmi2Component c, const fmi2ValueReference vr[], size_t
  * - Strings are parameters (see resolveVariable() for when fixed and
  *   tunable ones can be set)
  * - The text is copied into the variable's char[MODEL_STRING_SIZE] field, as
- *   FMI 2.0 requires (section 2.1.2: "If an fmi2String variable is passed as
+ *   FMI 2.0.5 requires (section 2.1.2: "If an fmi2String variable is passed as
  *   input argument to an FMI function and the FMU needs to use the string
  *   later, the FMI function must copy the string before it returns"). The
  *   integration tool may free its strings after the call
@@ -1327,7 +1327,7 @@ fmi2Status fmi2GetBoolean(fmi2Component c, const fmi2ValueReference vr[], size_t
  *
  * Implementation notes:
  * - Returns pointers to the texts inside the model instance, nothing is
- *   copied or allocated. FMI 2.0 allows this (section 2.1.7: "The strings
+ *   copied or allocated. FMI 2.0.5 allows this (section 2.1.7: "The strings
  *   returned by fmi2GetString must be copied in the target environment
  *   because the allocated memory for these strings might be deallocated by
  *   the next call to any of the fmi2 interface functions or it might be an
@@ -1381,7 +1381,7 @@ fmi2Status fmi2GetString(fmi2Component c, const fmi2ValueReference vr[], size_t 
  *   up to timeTolerance() is accepted with fmi2Warning; beyond that the call
  *   fails with fmi2Error
  * - The FMU continues from currentCommunicationPoint: "The calling
- *   environment defines the communication points" (FMI 2.0, section 4.2.2).
+ *   environment defines the communication points" (FMI 2.0.5, section 4.2.2).
  *   The clock is set to it before simulateTo() saves the start of the step,
  *   so a discarded step rolls back to currentCommunicationPoint, which
  *   fmi2LastSuccessfulTime then reports: the end of the last successful step
@@ -1396,7 +1396,7 @@ fmi2Status fmi2GetString(fmi2Component c, const fmi2ValueReference vr[], size_t 
  *
  * Results of simulateTo():
  * - SIM_OK: fmi2OK, or fmi2Warning after a clock difference
- * - SIM_DISCARD, a numerical failure (FMI 2.0, section 4.2.2: "fmi2Discard
+ * - SIM_DISCARD, a numerical failure (FMI 2.0.5, section 4.2.2: "fmi2Discard
  *   ... the slave computed successfully only a subinterval of the
  *   communication step"): a state, a Real output or a Real local variable
  *   became NaN or infinite. The model is back at currentCommunicationPoint
@@ -1531,7 +1531,7 @@ fmi2Status fmi2Terminate(fmi2Component c)
 /**
  * Reset the FMU to the state right after fmi2Instantiate
  *
- * Per FMI 2.0 spec (section 4.2.4), this brings the FMU back to
+ * Per FMI 2.0.5 spec (section 4.2.4), this brings the FMU back to
  * stateInstantiated so the caller can repeat the full initialization
  * cycle (SetupExperiment → EnterInit → ExitInit → DoStep).
  *
@@ -1673,7 +1673,7 @@ fmi2Status fmi2GetIntegerStatus(fmi2Component c, const fmi2StatusKind s, fmi2Int
  * - fmi2Terminated: the FMU never asks to stop the simulation. After
  *   fmi2DoStep returned fmi2Discard, fmi2False tells the master that the
  *   step may be repeated (e.g. with a smaller step size) instead of
- *   ending the simulation (FMI 2.0, section 4.2.3)
+ *   ending the simulation (FMI 2.0.5, section 4.2.3)
  */
 fmi2Status fmi2GetBooleanStatus(fmi2Component c, const fmi2StatusKind s, fmi2Boolean* value)
 {

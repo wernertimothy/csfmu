@@ -26,7 +26,7 @@ typedef struct {
 typedef struct {
     double x;          /* cart position */
     double x_dot;      /* cart velocity */
-    double theta;      /* pendulum angle from vertical */
+    double theta;      /* pendulum angle from the downward vertical (0 = hanging down) */
     double theta_dot;  /* angular velocity */
 } States;
 

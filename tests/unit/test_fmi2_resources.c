@@ -1,6 +1,6 @@
 /**
  * Test of the resource folder through the FMI wrapper: fmi2Instantiate turns
- * fmuResourceLocation (a file URI, FMI 2.0 section 2.1.5) into the plain path
+ * fmuResourceLocation (a file URI, FMI 2.0.5, section 2.1.5) into the plain path
  * model->resourcePath, ending with '/'. A location that is no file URI
  * leaves the model without resource folder, but never makes the
  * instantiation fail.
@@ -190,7 +190,7 @@ void test_schemeAndLocalhost_ignoreCase(void)
 
 void test_windowsDrive_losesTheLeadingSlash(void)
 {
-    /* both examples of the standard (FMI 2.0, section 2.1.5) */
+    /* both examples of the standard (FMI 2.0.5, section 2.1.5) */
     TEST_ASSERT_EQUAL_STRING("C:/temp/MyFMU/resources/", pathFor("file:///C:/temp/MyFMU/resources"));
     fmi2FreeInstance(fmu);
     TEST_ASSERT_EQUAL_STRING("C:/temp/MyFMU/resources/", pathFor("file:/C:/temp/MyFMU/resources"));

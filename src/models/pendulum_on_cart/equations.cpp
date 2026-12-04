@@ -2,7 +2,11 @@
 #include <cmath>
 
 /**
- * Pendulum on a cart (inverted pendulum) — C++ class-based implementation.
+ * Pendulum on a cart — C++ class-based implementation.
+ *
+ * The angle theta is measured from the downward vertical: theta = 0 is the
+ * stable equilibrium (hanging down), theta = pi the unstable one (upright, the
+ * inverted pendulum).
  *
  * Nonlinear equations of motion derived from Lagrangian mechanics:
  *
@@ -11,7 +15,7 @@
  *                 - (M+m)*g*sin(th)) / (l*(M + m*sin^2(th)))
  *
  * States:     x (cart position), x_dot (cart velocity),
- *             theta (pendulum angle from vertical), theta_dot (angular velocity)
+ *             theta (pendulum angle from the downward vertical), theta_dot (angular velocity)
  * Parameters: M (cart mass), m (pendulum mass), l (pendulum length), g (gravity)
  * Input:      F (horizontal force on cart)
  */
@@ -46,7 +50,7 @@ extern "C" {
 /**
  * Pendulum on cart state equation: dx/dt = f(t, x, u)
  *
- * Computes the four state derivatives for the inverted pendulum system.
+ * Computes the four state derivatives of the pendulum on a cart.
  */
 void pendulumOnCartSystem(modelInstance* model) {
     /* View the storage blocks through the structs from variables.h.

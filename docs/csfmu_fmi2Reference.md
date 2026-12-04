@@ -190,10 +190,17 @@ void myLogger(fmi2ComponentEnvironment env, fmi2String instanceName,
     printf("[%s] %s\n", category, message);
 }
 
+// The memory callbacks. This FMU does not use them (canNotUseMemoryManagementFunctions),
+// but a master passes them all the same. They are functions of your own: on Windows
+// calloc and free are in a DLL, whose addresses MSVC does not take as constants in an
+// initializer (warning C4232)
+void* allocateMemory(size_t numberOfObjects, size_t size) { return calloc(numberOfObjects, size); }
+void freeMemory(void* object) { free(object); }
+
 fmi2CallbackFunctions callbacks = {
     .logger = myLogger,
-    .allocateMemory = calloc,
-    .freeMemory = free,
+    .allocateMemory = allocateMemory,
+    .freeMemory = freeMemory,
     .stepFinished = NULL,  // Not needed for basic co-sim
     .componentEnvironment = NULL
 };
@@ -224,7 +231,7 @@ if (fmu == NULL) {
 - **Only the logger is required**: `functions` and `functions->logger` must not be NULL. `componentEnvironment` is passed back to the logger unchanged and may be NULL
 - **Memory callbacks are not used**: The FMU allocates with `calloc()` and frees with `free()`. This is announced by `canNotUseMemoryManagementFunctions="true"` in the `modelDescription.xml`, so `allocateMemory` and `freeMemory` may be NULL
 - **The instance name is copied**: The caller may free its string after the call. The name must not be NULL or empty
-- **Resource location**: The model gets the `resources` directory as a plain path (`model->resourcePath`, ending with `/`). FMI 2.0 requires a `file` URI with an absolute path, "either including or omitting the authority component" (section 2.1.5), so all of these are understood: `file:///C:/temp/MyFMU/resources`, `file:/C:/temp/MyFMU/resources`, `file:///home/me/MyFMU/resources` and `file://localhost/home/me/MyFMU/resources`. Percent-encoded characters (`%20` for a space, `%C3%A4` for `ä`) are decoded, and all other characters are taken as they are, also a space, `#` or `?` that the integration tool did not encode (`file:///home/me/C# projects/resources` works as well); the scheme is case-insensitive
+- **Resource location**: The model gets the `resources` directory as a plain path (`model->resourcePath`, ending with `/`). FMI 2.0.5 requires a `file` URI with an absolute path, "either including or omitting the authority component" (section 2.1.5), so all of these are understood: `file:///C:/temp/MyFMU/resources`, `file:/C:/temp/MyFMU/resources`, `file:///home/me/MyFMU/resources` and `file://localhost/home/me/MyFMU/resources`. Percent-encoded characters (`%20` for a space, `%C3%A4` for `ä`) are decoded, and all other characters are taken as they are, also a space, `#` or `?` that the integration tool did not encode (`file:///home/me/C# projects/resources` works as well); the scheme is case-insensitive
 - **No resource location is no error**: NULL or an empty string leave the model without resource folder. So does any other location (another scheme, another host, a relative path, a malformed `%` escape), which is also reported as a warning. Only a model that reads data files needs the folder; it then fails in [`fmi2ExitInitializationMode`](#fmi2exitinitializationmode) with a message in the log
 - **The resource folder is logged**: With logging on, the instantiation reports the decoded folder (`logEvents`)
 - Internally allocates both `myFMU2` wrapper and `modelInstance` using `newModel(&MODEL_DEFINITION)`
@@ -345,7 +352,7 @@ if (status != fmi2OK) {
 #### Notes
 - Must be called before `fmi2EnterInitializationMode`
 - **Tolerance**: a defined `tolerance` becomes `model->relTol`. One that is not finite and greater than zero is ignored: the function returns `fmi2Warning` (logged in `logStatusWarning`), and the default applies as if `toleranceDefined` were false. FMI 2.0 defines no range for the tolerance and allows a Co-Simulation FMU to ignore it, so this is no reason to fail. If `toleranceDefined` is false, `tolerance` is not read and the model's default applies: `defaultExperiment.tolerance` of the model definition, or `1e-6` (`MODEL_DEFAULT_TOLERANCE`) if the model suggests none. The last call before `fmi2EnterInitializationMode` counts, and `fmi2Reset` restores the default
-- **How the tolerance is used**: `DORMAND_PRINCE_5` and `ROS34PW2` take, in every step, the longest step whose estimated error meets the relative tolerance and an absolute tolerance of `0.01 * tolerance * nominal` per state ("absoluteTolerance = nominal*tolerance*0.01", FMI 2.0.4, `nominal`). `BACKWARD_EULER` ends Newton's method in every step when the last correction is below `1e-3` of these tolerances. A tolerance below `100 * DBL_EPSILON` (about `2.2e-14`) is used as that value, the accuracy a step can reach
+- **How the tolerance is used**: `DORMAND_PRINCE_5` and `ROS34PW2` take, in every step, the longest step whose estimated error meets the relative tolerance and an absolute tolerance of `0.01 * tolerance * nominal` per state ("absoluteTolerance = nominal*tolerance*0.01", FMI 2.0.5, `nominal`). `BACKWARD_EULER` ends Newton's method in every step when the last correction is below `1e-3` of these tolerances. A tolerance below `100 * DBL_EPSILON` (about `2.2e-14`) is used as that value, the accuracy a step can reach
 - The start time, stop time and tolerance are written to the log (category `logEvents`)
 - Internally stores `startTime`, `stopTime`, and initializes the internal clock to `startTime`. The clock is the model's time `model->time`, so the equations `f(t,x,u)` and `h(t,x,u)` see `t = startTime` during initialization. Outputs are recomputed with the new time when they are read next
 - If `stopTimeDefined` is true, `stopTime` must be `>= startTime`, and [`fmi2DoStep`](#fmi2dostep) later refuses to step beyond it. If it is false, `stopTime` is ignored
@@ -470,7 +477,7 @@ fmi2Status fmi2EnterInitializationMode(fmi2Component c);
 ```
 
 #### Description
-Moves the FMU from the instantiated state into initialization mode. The function does not change any variable: all variables received their start values in `fmi2Instantiate` (or `fmi2Reset`), and values the integration tool has set since then are kept. The integration tool can continue to set parameters, inputs and states (except states published with `initial="approx"`) by calling `fmi2SetReal`, `fmi2SetInteger`, etc. before calling `fmi2ExitInitializationMode` to finalize initialization. In initialization mode, reading a variable after a set initializes the model for the values set so far, so the outputs and calculated parameters read there are those the simulation starts from (FMI 2.0, section 4.2.4: in Initialization Mode "equations are active to determine all outputs").
+Moves the FMU from the instantiated state into initialization mode. The function does not change any variable: all variables received their start values in `fmi2Instantiate` (or `fmi2Reset`), and values the integration tool has set since then are kept. The integration tool can continue to set parameters, inputs and states (except states published with `initial="approx"`) by calling `fmi2SetReal`, `fmi2SetInteger`, etc. before calling `fmi2ExitInitializationMode` to finalize initialization. In initialization mode, reading a variable after a set initializes the model for the values set so far, so the outputs and calculated parameters read there are those the simulation starts from (FMI 2.0.5, section 4.2.4: in Initialization Mode "equations are active to determine all outputs").
 
 #### Parameters
 | Name | Type | Description |
@@ -1002,7 +1009,7 @@ snprintf(copy, sizeof(copy), "%s", current);
 
 #### Notes
 - **Never cut**: A text that does not fit is refused with `fmi2Error` and a log message that names the variable; the variable keeps its value. The limit counts bytes, so a text with non-ASCII characters (two or more bytes each in UTF-8) fits fewer characters
-- **Pointer lifetime**: The pointers returned by `fmi2GetString` point into the FMU instance and stay valid until `fmi2FreeInstance`, but the text they point to changes when the variable is set, reset (`fmi2Reset`) or restored (`fmi2SetFMUstate`). FMI 2.0 requires the integration tool to copy the text before the next call to the FMU anyway (section 2.1.7: "The strings returned by fmi2GetString must be copied in the target environment because the allocated memory for these strings might be deallocated by the next call to any of the fmi2 interface functions or it might be an internal string buffer that is reused")
+- **Pointer lifetime**: The pointers returned by `fmi2GetString` point into the FMU instance and stay valid until `fmi2FreeInstance`, but the text they point to changes when the variable is set, reset (`fmi2Reset`) or restored (`fmi2SetFMUstate`). FMI 2.0.5 requires the integration tool to copy the text before the next call to the FMU anyway (section 2.1.7: "The strings returned by fmi2GetString must be copied in the target environment because the allocated memory for these strings might be deallocated by the next call to any of the fmi2 interface functions or it might be an internal string buffer that is reused")
 - **Own pointers**: A pointer returned by `fmi2GetString` can be passed back to `fmi2SetString`
 - **Part of the FMU state**: The texts are saved, restored and serialized with the FMU state like every other parameter
 
@@ -1068,7 +1075,7 @@ The step is computed by `simulateTo()` (`include/simulation.h`), the FMI-indepen
 3. **Execute sub-steps**:
    - Take `numberOfSteps` steps of size `actualStepSize`
    - Each step: set `model->time = currentCommunicationPoint + k * actualStepSize` → compute derivatives → integrate states (the integrator sets the stage times itself)
-   - After each sub-step: the integrator must have left `model->time` at the end of the sub-step (its contract in `include/model.h`), up to `1e-6` of the sub-step or rounding. Otherwise the integrator is broken, and the function fails with `fmi2Error`. The model keeps the values the integrator left, and the outputs are recomputed from them when they are read
+   - After each sub-step: the integrator must have left `model->time` at the end of the sub-step (its contract in `include/integrator.h`), up to `1e-6` of the sub-step or rounding. Otherwise the integrator is broken, and the function fails with `fmi2Error`. The model keeps the values the integrator left, and the outputs are recomputed from them when they are read
    - After each sub-step: if a state is NaN or infinite, the integration has failed. The model data are restored from the buffer, so the FMU is back at `currentCommunicationPoint` (not at the last good sub-step). The function returns `fmi2Discard` and the FMU enters **Step Failed**
 
    **With an implicit integrator** (`BACKWARD_EULER`, `ROS34PW2`) every sub-step also evaluates the Jacobian of the state equation (the model's or by finite differences) and solves linear systems with it. `BACKWARD_EULER` solves each sub-step with Newton's method; if it does not converge within 10 iterations, the integration has failed: the model data are restored and the function returns `fmi2Discard`.
@@ -1091,7 +1098,7 @@ The step is computed by `simulateTo()` (`include/simulation.h`), the FMI-indepen
 
 #### Discarded Steps
 
-FMI 2.0 (section 4.2.2) lets a slave report with `fmi2Discard` that it could not compute the whole communication step. This FMU does so on numerical failure only, never to stop at an event. Numerical failure means that a state becomes NaN or infinite during a sub-step, that a Real output or a Real local variable is NaN or infinite at the end of the step, with step-size control, that the step size would have to fall below what the time can resolve, or, with `BACKWARD_EULER`, that Newton's method does not converge. Outputs that are computed between steps (when they are read after a set, or in `fmi2ExitInitializationMode`) are not checked; the next step then discards. The FMU always rolls back to `currentCommunicationPoint`, so the master sees:
+FMI 2.0.5 (section 4.2.2) lets a slave report with `fmi2Discard` that it could not compute the whole communication step. This FMU does so on numerical failure only, never to stop at an event. Numerical failure means that a state becomes NaN or infinite during a sub-step, that a Real output or a Real local variable is NaN or infinite at the end of the step, with step-size control, that the step size would have to fall below what the time can resolve, or, with `BACKWARD_EULER`, that Newton's method does not converge. Outputs that are computed between steps (when they are read after a set, or in `fmi2ExitInitializationMode`) are not checked; the next step then discards. The FMU always rolls back to `currentCommunicationPoint`, so the master sees:
 
 | Query | Answer after a discarded step |
 |-------|-------------------------------|
@@ -1128,7 +1135,7 @@ Before stepping, the function validates:
   | Difference | Result |
   |------------|--------|
   | `d <= max(1e-6 * h, 8 * DBL_EPSILON * max(1, abs(time)))` (rounding, or a negligible fraction of the step) | Accepted silently |
-  | `d <= 1e-9 * max(1, abs(time))` | Accepted with `fmi2Warning` and a log message (category `logStatusWarning`). The step starts at `currentCommunicationPoint`, so the FMU continues from the integration tool's clock, and a discarded step rolls back to it ("The calling environment defines the communication points", FMI 2.0, section 4.2.2) |
+  | `d <= 1e-9 * max(1, abs(time))` | Accepted with `fmi2Warning` and a log message (category `logStatusWarning`). The step starts at `currentCommunicationPoint`, so the FMU continues from the integration tool's clock, and a discarded step rolls back to it ("The calling environment defines the communication points", FMI 2.0.5, section 4.2.2) |
   | larger | `fmi2Error` |
 
   The tolerance is relative, so the check also works at large simulation times.
@@ -1146,6 +1153,7 @@ double currentTime = 0.0;
 double stopTime = 10.0;
 double stepSize = 0.01;  // 10 ms communication steps
 
+// Value references from the modelDescription.xml of the FMU (here first_order)
 fmi2ValueReference inputRef = 2;   // Input u
 fmi2ValueReference outputRef = 3;  // Output y
 fmi2Real inputValue = 1.0;
@@ -1156,18 +1164,17 @@ while (currentTime < stopTime) {
     fmi2SetReal(fmu, &inputRef, 1, &inputValue);
 
     // Advance simulation
+    // (fmi2Warning: the step was taken, the log says what to look at)
     fmi2Status status = fmi2DoStep(fmu, currentTime, stepSize, fmi2True);
-    if (status != fmi2OK) {
+    if (status != fmi2OK && status != fmi2Warning) {
         fprintf(stderr, "DoStep failed at t=%.3f\n", currentTime);
         break;
     }
-
-    // Read output
-    fmi2GetReal(fmu, &outputRef, 1, &outputValue);
-    printf("t=%.3f, u=%.2f, y=%.4f\n", currentTime, inputValue, outputValue);
-
-    // Advance time
     currentTime += stepSize;
+
+    // Read the output at the new time
+    fmi2GetReal(fmu, &outputRef, 1, &outputValue);
+    printf("t=%.3f, y=%.4f\n", currentTime, outputValue);
 }
 
 fmi2Terminate(fmu);
@@ -1194,7 +1201,7 @@ fmi2FreeInstance(fmu);
 - [`fmi2Terminate`](#fmi2terminate) - End simulation after DoStep loop
 
 #### Notes
-- **Performance critical**: Called millions of times in typical simulations - optimized for speed
+- **No allocation**: Everything a step needs is allocated with the instance (`fmi2Instantiate`), so `fmi2DoStep` allocates no memory. The FMU is built optimized (build type `Release`)
 - **Sub-stepping is transparent**: Integration tool only sees communication steps, internal sub-stepping is hidden
 - **Zero-order hold assumption**: Inputs are assumed constant during each communication step (FMI standard)
 - **Outputs computed once**: After all sub-steps complete, not after each internal step
@@ -1202,7 +1209,7 @@ fmi2FreeInstance(fmu);
 - **Divergence discards the step**: A step that produces NaN or infinite states, Real outputs or Real local variables returns `fmi2Discard` and rolls the FMU back to the communication point (see [Discarded Steps](#discarded-steps)). Continue with `fmi2SetFMUstate`, `fmi2Reset` or `fmi2Terminate`
 - **Never pending**: The function returns `fmi2OK`, `fmi2Warning`, `fmi2Discard` or `fmi2Error`, never `fmi2Pending`
 - **Synchronous only**: Blocks until computation completes (`noSetFMUStatePriorToCurrentPoint` ignored)
-- **Step size within DoStep**: Equal sub-steps of at most `maxStepSize` with `FORWARD_EULER` and `RUNGE_KUTTA_4`; sub-steps chosen from the tolerance, of at most `maxStepSize`, with `DORMAND_PRINCE_5`
+- **Step size within DoStep**: Equal sub-steps of at most `maxStepSize` with the fixed-step methods (`FORWARD_EULER`, `RUNGE_KUTTA_4`, `BACKWARD_EULER`); sub-steps chosen from the tolerance, of at most `maxStepSize`, with the adaptive ones (`DORMAND_PRINCE_5`, `ROS34PW2`)
 
 #### Configuration
 
@@ -1211,10 +1218,9 @@ Adjust in the model definition (`src/models/<model_name>/variables.c`):
     .maxStepSize = 1e-3,  // Maximum stable integration step
 ```
 
-Smaller values → more stable but slower
-Larger values → faster but may diverge for stiff systems
+With a fixed-step method (`FORWARD_EULER`, `RUNGE_KUTTA_4`, `BACKWARD_EULER`) `maxStepSize` is the step: a smaller value is more accurate, and for the explicit methods more stable, but slower. An explicit method becomes unstable when `maxStepSize` is too large for the fastest dynamics of the model; for a stiff model choose an implicit integrator (`ROS34PW2`, `BACKWARD_EULER`).
 
-With `DORMAND_PRINCE_5`, `maxStepSize` only caps the steps the integrator chooses; the accuracy is set by the tolerance.
+With an adaptive method (`DORMAND_PRINCE_5`, `ROS34PW2`) `maxStepSize` only caps the steps the integrator chooses; the accuracy is set by the tolerance.
 
 ---
 

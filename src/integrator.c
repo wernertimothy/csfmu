@@ -13,7 +13,7 @@
 #define STEP_STRETCH       1.01   /* a guess within 1 % of hMax takes hMax (as in Hairer's DOPRI5) */
 #define STEP_MIN_FRACTION  1e-14  /* smallest step: 1e-14 * max(1, |t|), the resolution of the time */
 
-/* Absolute tolerance atol_i = 0.01 * rtol * nominal_i: FMI 2.0.4, nominal,
+/* Absolute tolerance atol_i = 0.01 * rtol * nominal_i: FMI 2.0.5, nominal,
    "absoluteTolerance = nominal*tolerance*0.01" */
 #define ABSOLUTE_TOLERANCE_FRACTION 0.01
 

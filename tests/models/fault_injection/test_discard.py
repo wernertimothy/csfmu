@@ -180,7 +180,7 @@ def test_snapshot_taken_after_a_discard_keeps_the_failed_state(new_fmu, vr) -> N
 def test_discard_after_a_clock_difference_rolls_back_to_the_masters_clock(
     new_fmu, vr
 ) -> None:
-    """The master defines the communication points (FMI 2.0, section 4.2.2).
+    """The master defines the communication points (FMI 2.0.5, section 4.2.2).
 
     The master's clock is 1e-7 ahead of the FMU's: within the time tolerance
     (1e-6 at t = 1000), but beyond the warning threshold (1e-9 for a step of

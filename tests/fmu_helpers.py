@@ -170,7 +170,7 @@ def settable_in_initialization_mode(model_description) -> list:
     """The variables the integration tool may set in initialization mode.
 
     These are the parameters, the inputs and the states with initial="exact"
-    (FMI 2.0, section 4.2.4): a state with initial="approx" can only be set before.
+    (FMI 2.0.5, section 4.2.4): a state with initial="approx" can only be set before.
     """
     approx = {id(v) for v in approx_states(model_description)}
     return [

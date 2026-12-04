@@ -709,7 +709,7 @@ static void writeTypeDefinitions(FILE* file, const modelDefinition* def)
 /**
  * Write the DefaultExperiment element with the settings the model suggests
  *
- * Every attribute of DefaultExperiment is optional (FMI 2.0, section 2.2.5,
+ * Every attribute of DefaultExperiment is optional (FMI 2.0.5, section 2.2.5,
  * Definition of a Default Experiment), so each setting is written on its
  * own: the time window if the stop time lies behind the start time, the
  * tolerance and the step size if they are greater than 0. A model that
@@ -998,7 +998,7 @@ static void writeModelDescription(FILE* file, const modelDefinition* def)
 
     /* Model structure (the initial unknowns also depend on parameters and
        states, which dependsOn does not describe: "depends on all knowns").
-       FMI 2.0, section 2.2.8 (ModelStructure) lists outputs in <Outputs>, and
+       FMI 2.0.5, section 2.2.8 (ModelStructure) lists outputs in <Outputs>, and
        outputs, calculated parameters and (for Model Exchange) states and
        derivatives in <InitialUnknowns>. Local variables are not listed */
     fputs("    <ModelStructure>\n", file);

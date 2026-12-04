@@ -178,7 +178,7 @@ def test_calculated_parameters_cannot_be_set(new_fmu, model_description) -> None
 
 
 def test_calculated_parameters_are_initial_unknowns(model_description) -> None:
-    """Calculated parameters are published as initial unknowns (FMI 2.0, section 2.2.8)."""
+    """Calculated parameters are published as initial unknowns (FMI 2.0.5, section 2.2.8)."""
     calculated = calculated_parameters(model_description)
     if not calculated:
         pytest.skip("the model has no calculated parameters")
@@ -294,7 +294,7 @@ def test_variables_can_be_read_in_initialization_mode(
     """
     Every variable can be read during initialization mode, and what is read
     there is what the simulation starts from: a read initializes the model
-    for the values set so far (FMI 2.0, section 4.2.4: in Initialization Mode
+    for the values set so far (FMI 2.0.5, section 4.2.4: in Initialization Mode
     "equations are active to determine all outputs").
 
     So the outputs, calculated parameters, local variables and states read in

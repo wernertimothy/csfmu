@@ -24,13 +24,13 @@ static const modelVariable VARIABLES[] = {
     { OUTPUT(x),                   .unit = "m",   .dependsOn = "",
       .description = "Cart position" },
     { OUTPUT(theta),               .unit = "rad", .dependsOn = "",
-      .description = "Pendulum angle from vertical (positive = counterclockwise)" },
+      .description = "Pendulum angle from the downward vertical (0 = hanging down, positive = counterclockwise)" },
     { STATE_AS(x, "state_x"),                 .start = 0.0, .unit = "m",
       .description = "State: cart position" },
     { STATE_AS(x_dot, "state_x_dot"),         .start = 0.0, .unit = "m/s",
       .description = "State: cart velocity" },
     { STATE_AS(theta, "state_theta"),         .start = 0.1, .unit = "rad",
-      .description = "State: pendulum angle from vertical" },
+      .description = "State: pendulum angle from the downward vertical" },
     { STATE_AS(theta_dot, "state_theta_dot"), .start = 0.0, .unit = "rad/s",
       .description = "State: pendulum angular velocity" },
 };
@@ -50,7 +50,7 @@ const modelDefinition MODEL_DEFINITION = {
     /* model identifier */
     .name        = "pendulum_on_cart",
     .guid        = "{ed47bcf3-978a-4c2a-9d04-93735abe93f7}",
-    .description = "Inverted pendulum on a cart: nonlinear 4th-order system",
+    .description = "Pendulum hanging from a cart: nonlinear 4th-order system (theta = 0 hanging down, pi upright)",
     .version     = "1.0.0",
 
     /* variables and units */
