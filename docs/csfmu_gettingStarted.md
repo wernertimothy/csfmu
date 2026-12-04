@@ -247,7 +247,7 @@ void vanDerPolJacobian(modelInstance* model) {
 
 Bind it with `.getJacobian` in the [model definition](#the-model-definition). It must be the derivative of your state equation, so change the two together.
 
-**Without a Jacobian of your own**, it is computed by finite differences of the state equation: once more per state, with that state moved by the increment `sqrt(eps) * max(|x_i|, nominal_i)`, where `eps` is the machine precision (about 2.2e-16). The result is accurate to about `1e-8` relative to its largest entry. The **nominal** of a state is its typical magnitude, `.nominal` in the [variable table](#the-variable-table), and 1 if you set none. Set it for a state whose size is far from 1, e.g. `.nominal = 300.0` for a temperature in kelvin. A nominal must be greater than 0; the build refuses a negative one.
+**Without a Jacobian of your own**, as in the **autocatalytic_reaction** model, it is computed by finite differences of the state equation: once more per state, with that state moved by the increment `sqrt(eps) * max(|x_i|, nominal_i)`, where `eps` is the machine precision (about 2.2e-16). The result is accurate to about `1e-8` relative to its largest entry. The **nominal** of a state is its typical magnitude, `.nominal` in the [variable table](#the-variable-table), and 1 if you set none. Set it for a state whose size is far from 1, e.g. `.nominal = 300.0` for a temperature in kelvin. A nominal must be greater than 0; the build refuses a negative one.
 
 #### Time derivative (optional)
 
