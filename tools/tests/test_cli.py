@@ -454,7 +454,28 @@ def test_test_builds_the_model_before_it_tests(project, monkeypatch) -> None:
     assert [step for step, _ in calls] == ["build", "ctest", "pytest"]
     assert calls[0][1] == ["my_model"]
     assert calls[1][1][1:3] == ["--test-dir", str(project / "build" / "my_model")]
+    # the configuration a multi-config generator built (single-config ones ignore it)
+    assert calls[1][1][3:5] == ["-C", "Release"]
     assert calls[2][1][-2:] == ["-k", "state"]  # the pytest arguments are passed on
+
+
+def test_build_builds_the_release_configuration(project, monkeypatch) -> None:
+    """A multi-config generator (Visual Studio) would build Debug without --config."""
+    add_model(project, "my_model")
+    commands = []
+    monkeypatch.setattr(
+        cli, "run", lambda command, **kwargs: commands.append(command) or 0
+    )
+    monkeypatch.setattr(cli, "require", lambda program: None)
+
+    assert cli.build(project, "my_model") == 0
+    assert commands[1] == [
+        "cmake",
+        "--build",
+        str(project / "build" / "my_model"),
+        "--config",
+        "Release",
+    ]
 
 
 @pytest.mark.parametrize(

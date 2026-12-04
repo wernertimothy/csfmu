@@ -35,7 +35,7 @@ uv run csfmu build first_order
 uv run csfmu test first_order
 ```
 
-On Windows, run the commands in a Developer PowerShell for Visual Studio, which provides the MSVC compiler, and select Ninja as CMake generator first, as CI does (Ninja comes with Visual Studio's C++ CMake tools, or install it with `uv tool install ninja`):
+On Windows, the commands work with CMake's default generator for Visual Studio; csfmu builds its `Release` configuration. Alternatively, run them in a Developer PowerShell for Visual Studio, which provides the MSVC compiler, and select Ninja as CMake generator first, as the main CI job does (Ninja comes with Visual Studio's C++ CMake tools, or install it with `uv tool install ninja`):
 
 ```powershell
 $env:CMAKE_GENERATOR = "Ninja"
@@ -56,7 +56,7 @@ cmake -S . -B build -DMODEL=first_order
 cmake --build build
 ```
 
-On Windows, in a Developer PowerShell for Visual Studio, add `-G Ninja` to the first `cmake` call.
+On Windows, with CMake's default generator for Visual Studio, add `--config Release` to the `cmake --build` call; without it, Visual Studio builds its Debug configuration. Or, in a Developer PowerShell for Visual Studio, add `-G Ninja` to the first `cmake` call.
 
 This creates `first_order.fmu` in the `build/` directory. The FMU is named after the selected model. You can change the output directory with `-DFMU_OUTPUT_DIR=<path>`.
 

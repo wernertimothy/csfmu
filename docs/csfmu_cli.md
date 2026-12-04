@@ -194,7 +194,7 @@ cmake --build build/first_order
 
 where `-DFMU_OUTPUT_DIR` sets the folder the FMU is placed in.
 
-The build is optimized (build type `Release`). For a debug build of a model, configure its folder once with `-DCMAKE_BUILD_TYPE=Debug` added to the `cmake -S` call above; `csfmu build` keeps the build type of an existing folder. The environment variable `CMAKE_BUILD_TYPE=Debug` does the same for a folder that is configured for the first time.
+The build is optimized (build type `Release`). For a debug build of a model with Make or Ninja, configure its folder once with `-DCMAKE_BUILD_TYPE=Debug` added to the `cmake -S` call above; `csfmu build` keeps the build type of an existing folder. The environment variable `CMAKE_BUILD_TYPE=Debug` does the same for a folder that is configured for the first time. With a multi-config generator, such as Visual Studio's (CMake's default on Windows), `csfmu` builds and tests the `Release` configuration (`cmake --build ... --config Release`, `ctest -C Release`).
 
 The compiler warns about questionable code in the project's sources, the models included (`-Wall -Wextra -Wpedantic`, MSVC `/W4`). To make warnings errors, as CI does, set the environment variable `CSFMU_WARNINGS_AS_ERRORS=ON` before a folder is configured for the first time, or add `-DCSFMU_WARNINGS_AS_ERRORS=ON` to the `cmake -S` call above.
 

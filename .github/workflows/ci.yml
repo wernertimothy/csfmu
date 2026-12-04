@@ -51,6 +51,33 @@ jobs:
       - name: Build and test all models
         run: bash .github/scripts/test_all_models.sh
 
+  # csfmu with CMake's default generator on Windows, Visual Studio's (the test
+  # job uses Ninja): a multi-config generator, which csfmu builds and tests in
+  # the Release configuration. lookup_table_1d adds resources to package and a
+  # C test of its own that ctest must find in that configuration
+  windows-visual-studio:
+    name: Visual Studio generator (Windows)
+    runs-on: windows-latest
+    env:
+      CSFMU_WARNINGS_AS_ERRORS: "ON"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.3.3
+
+      - name: Install Python dependencies
+        run: uv sync
+
+      - name: Build and test two models
+        run: |
+          uv run csfmu test first_order
+          uv run csfmu test lookup_table_1d
+
+      - name: The FMU is the Release build
+        run: |
+          test -f build/first_order/Release/first_order.dll
+          test ! -e build/first_order/Debug/first_order.dll
+
   # Run the C unit tests with AddressSanitizer (incl. leak detection) and
   # UndefinedBehaviorSanitizer; variable-length arrays are rejected because
   # MSVC does not support them. fault_injection adds a C test of the discard

@@ -23,6 +23,15 @@ from .scaffold import create_model, validate_name
 from .simulate import SimulationError, write_csv
 from .simulate import simulate as simulate_fmu
 
+# The configuration csfmu builds and tests with a multi-config generator
+# (Visual Studio, CMake's default on Windows; Xcode; Ninja Multi-Config). Such
+# a generator chooses the configuration at build time and would build Debug,
+# with the debug C runtime on Windows. Release matches the default of the
+# CMakeLists.txt for the single-config generators (Make, Ninja); these ignore
+# --config and run their tests for any -C, so a folder configured for Debug
+# stays Debug.
+CONFIGURATION = "Release"
+
 
 def find_root() -> Path:
     """Return the project root: the first parent of the cwd with a CMakeLists.txt and src/models/."""
@@ -123,7 +132,9 @@ def build(root: Path, model: str, output_dir: Path | None = None) -> int:
     )
     if returncode != 0:
         return returncode
-    returncode = run(["cmake", "--build", str(model_build_dir)])
+    returncode = run(
+        ["cmake", "--build", str(model_build_dir), "--config", CONFIGURATION]
+    )
     if (
         returncode != 0
         or output_dir is None
@@ -151,7 +162,14 @@ def test(root: Path, model: str, pytest_args: list[str]) -> int:
     build_dir = root / "build"
     require("ctest")
     returncode = run(
-        ["ctest", "--test-dir", str(build_dir / model), "--output-on-failure"]
+        [
+            "ctest",
+            "--test-dir",
+            str(build_dir / model),
+            "-C",
+            CONFIGURATION,
+            "--output-on-failure",
+        ]
     )
     if returncode != 0:
         return returncode
