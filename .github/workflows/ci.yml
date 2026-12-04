@@ -16,6 +16,13 @@ defaults:
   run:
     shell: bash
 
+# The Python of every job that uses uv: the newest csfmu supports.
+# pyproject.toml only sets the minimum (requires-python), and without a
+# version uv would take a system Python of the runner that meets it. The job
+# python-minimum overrides it with the minimum
+env:
+  UV_PYTHON: "3.14"
+
 jobs:
   # Build every model and run its unit tests and pytest suite, the same way
   # as locally with "csfmu test <model>". A compiler warning (GCC, Apple
@@ -169,6 +176,41 @@ jobs:
         run: |
           uv run csfmu new scaffold_probe_cpp --cpp
           uv run csfmu test scaffold_probe_cpp
+
+  # The lowest Python csfmu supports (requires-python in pyproject.toml): the
+  # tests of the CLI, the pytest suite of every model and a new model from the
+  # scaffold, as in the jobs test and cli, under that Python. The other jobs
+  # run the newest (UV_PYTHON above)
+  python-minimum:
+    name: Python 3.11 (minimum)
+    runs-on: ubuntu-latest
+    env:
+      UV_PYTHON: "3.11"
+      CSFMU_WARNINGS_AS_ERRORS: "ON"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.3.3
+
+      - name: Install Python dependencies
+        run: uv sync
+
+      - name: The environment runs the minimum Python
+        run: uv run python -c "import sys; assert sys.version_info[:2] == (3, 11), sys.version"
+
+      - name: Unit tests of the CLI
+        run: uv run pytest tools/tests
+
+      - name: Build and test all models
+        run: bash .github/scripts/test_all_models.sh
+
+      - name: Create, build, test and simulate a new model
+        run: |
+          uv run csfmu new scaffold_probe
+          uv run csfmu test scaffold_probe
+          printf 'time,u\n0.5,1\n' > probe_input.csv
+          uv run csfmu simulate scaffold_probe -i probe_input.csv -o probe.csv
+          head -3 probe.csv
 
   # Line coverage of src/ over the C and Python tests of every model. Report
   # only, there is no threshold. CMake takes CFLAGS, CXXFLAGS and LDFLAGS from

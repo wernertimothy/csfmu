@@ -129,7 +129,7 @@ def parse_value(variable, text: str):
             return int(text)
         if variable.type == "Boolean":
             return BOOLEAN_TEXTS[text.lower()]
-    except KeyError, ValueError:
+    except (KeyError, ValueError):
         expected = (
             "true, false, 1 or 0"
             if variable.type == "Boolean"

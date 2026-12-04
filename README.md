@@ -23,7 +23,7 @@ Let's build your first FMU.
 ### Prerequisites
 - CMake (3.21+)
 - C compiler (GCC, Clang, or MSVC)
-- uv for testing
+- uv for testing, and Python >=3.11
 
 The quickest way to build and test a model is via the `csfmu` cli:
 

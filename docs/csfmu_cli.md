@@ -3,7 +3,7 @@
 `csfmu` is a small command line tool that takes care of the everyday tasks of this project: creating, building and testing models.
 It is a thin wrapper around CMake, CTest and pytest, so everything it does can also be done by hand (see the commands below).
 
-It is installed into the project's virtual environment by `uv sync` and is called through `uv`:
+It runs on Python 3.11 or newer, is installed into the project's virtual environment by `uv sync` and is called through `uv`:
 
 ```bash
 uv run csfmu <command> [<model>]

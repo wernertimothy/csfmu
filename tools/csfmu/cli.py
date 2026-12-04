@@ -83,7 +83,7 @@ def resolve_model(root: Path, name: str | None) -> str | None:
     while True:
         try:
             answer = input(f"Select a model [1-{len(models)}] or q to quit: ").strip()
-        except EOFError, KeyboardInterrupt:
+        except (EOFError, KeyboardInterrupt):
             print()
             return None
         if answer.lower() == "q":
@@ -300,7 +300,7 @@ def references_to(root: Path, name: str, excluded: list[Path]) -> list[Path]:
                 continue
             try:
                 text = path.read_text(encoding="utf-8")
-            except UnicodeDecodeError, OSError:
+            except (UnicodeDecodeError, OSError):
                 continue
             if pattern.search(text):
                 references.append(path)
@@ -312,7 +312,7 @@ def confirm(question: str) -> bool:
     while True:
         try:
             answer = input(f"{question} [Y/n] ").strip().lower()
-        except EOFError, KeyboardInterrupt:
+        except (EOFError, KeyboardInterrupt):
             print()
             return False
         if answer in ("", "y", "yes"):
