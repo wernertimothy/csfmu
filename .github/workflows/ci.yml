@@ -46,13 +46,10 @@ jobs:
       - name: Install Python dependencies
         run: uv sync
 
+      # A failing model does not stop the loop, and its compile errors are
+      # all listed, not only the first (see the script)
       - name: Build and test all models
-        run: |
-          for model in $(uv run csfmu list | tr -d '\r'); do
-            echo "::group::$model"
-            uv run csfmu test "$model"
-            echo "::endgroup::"
-          done
+        run: bash .github/scripts/test_all_models.sh
 
   # Run the C unit tests with AddressSanitizer (incl. leak detection) and
   # UndefinedBehaviorSanitizer; variable-length arrays are rejected because
@@ -170,12 +167,9 @@ jobs:
       # The coverage runtime adds gcov symbols to the exports of the FMU, so
       # the exported-symbols check runs in the test job only
       - name: Build and test all models with coverage
-        run: |
-          for model in $(uv run csfmu list); do
-            echo "::group::$model"
-            uv run csfmu test "$model" -- --deselect tests/integration/test_exported_symbols.py::test_only_fmi2_functions_are_exported
-            echo "::endgroup::"
-          done
+        run: >
+          bash .github/scripts/test_all_models.sh
+          --deselect tests/integration/test_exported_symbols.py::test_only_fmi2_functions_are_exported
 
       - name: Coverage report
         run: |
