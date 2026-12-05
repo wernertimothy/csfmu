@@ -577,7 +577,8 @@ Completes the initialization phase and transitions the FMU from initialization m
 #### Usage Example
 ```c
 fmi2Component fmu = fmi2Instantiate(/* ... */);
-fmi2SetupExperiment(fmu, fmi2False, 0.0, 0.0, fmi2True, 10.0);
+double startTime = 0.0, stopTime = 10.0, stepSize = 0.01;
+fmi2SetupExperiment(fmu, fmi2False, 0.0, startTime, fmi2True, stopTime);
 
 // Enter initialization and optionally set custom values
 fmi2EnterInitializationMode(fmu);
@@ -596,11 +597,13 @@ if (status != fmi2OK) {
 fmi2Real output;
 fmi2ValueReference outRef = 0;
 
-// Simulation loop
-for (double t = 0.0; t < 10.0; t += 0.01) {
-    fmi2DoStep(fmu, t, 0.01, fmi2True);
+// Simulation loop (the time of step n is computed from n, so rounding does not add up)
+int numberOfSteps = (int)lround((stopTime - startTime) / stepSize);
+for (int n = 0; n < numberOfSteps; n++) {
+    double time = startTime + n * stepSize;
+    fmi2DoStep(fmu, time, stepSize, fmi2True);
     fmi2GetReal(fmu, &outRef, 1, &output);
-    printf("t=%.2f, y=%.4f\n", t, output);
+    printf("t=%.2f, y=%.4f\n", startTime + (n + 1) * stepSize, output);
 }
 ```
 
@@ -789,18 +792,22 @@ fmi2Real paramValues[2];
 fmi2GetReal(fmu, paramRefs, 2, paramValues);
 printf("tau=%.3f, k=%.3f\n", paramValues[0], paramValues[1]);
 
-fmi2SetupExperiment(fmu, fmi2False, 0.0, 0.0, fmi2True, 10.0);
+double startTime = 0.0, stopTime = 10.0, stepSize = 0.01;
+fmi2SetupExperiment(fmu, fmi2False, 0.0, startTime, fmi2True, stopTime);
 fmi2EnterInitializationMode(fmu);
 fmi2ExitInitializationMode(fmu);
 
 // Simulation loop: set input, step, read output
+// (the time of step n is computed from n, so rounding does not add up)
 fmi2Real input = 1.0, output;
 
-for (double t = 0.0; t < 10.0; t += 0.01) {
+int numberOfSteps = (int)lround((stopTime - startTime) / stepSize);
+for (int n = 0; n < numberOfSteps; n++) {
+    double time = startTime + n * stepSize;
     fmi2SetReal(fmu, &VR_u, 1, &input);
-    fmi2DoStep(fmu, t, 0.01, fmi2True);
+    fmi2DoStep(fmu, time, stepSize, fmi2True);
     fmi2GetReal(fmu, &VR_y, 1, &output);
-    printf("t=%.2f, u=%.2f, y=%.4f\n", t, input, output);
+    printf("t=%.2f, u=%.2f, y=%.4f\n", startTime + (n + 1) * stepSize, input, output);
 }
 ```
 
@@ -1144,14 +1151,12 @@ Before stepping, the function validates:
 #### Usage Example
 ```c
 fmi2Component fmu = fmi2Instantiate(/* ... */);
-fmi2SetupExperiment(fmu, fmi2False, 0.0, 0.0, fmi2True, 10.0);
-fmi2EnterInitializationMode(fmu);
-fmi2ExitInitializationMode(fmu);
-
-// Simulation loop
-double currentTime = 0.0;
+double startTime = 0.0;
 double stopTime = 10.0;
 double stepSize = 0.01;  // 10 ms communication steps
+fmi2SetupExperiment(fmu, fmi2False, 0.0, startTime, fmi2True, stopTime);
+fmi2EnterInitializationMode(fmu);
+fmi2ExitInitializationMode(fmu);
 
 // Value references from the modelDescription.xml of the FMU (here first_order)
 fmi2ValueReference inputRef = 2;   // Input u
@@ -1159,22 +1164,27 @@ fmi2ValueReference outputRef = 3;  // Output y
 fmi2Real inputValue = 1.0;
 fmi2Real outputValue;
 
-while (currentTime < stopTime) {
+// Simulation loop. The time of step n is computed from n: adding up
+// t += stepSize drifts by rounding, and t < stopTime may then allow one
+// step too many, which the stop-time check refuses with fmi2Error
+int numberOfSteps = (int)lround((stopTime - startTime) / stepSize);
+for (int n = 0; n < numberOfSteps; n++) {
+    double time = startTime + n * stepSize;
+
     // Set input for this step
     fmi2SetReal(fmu, &inputRef, 1, &inputValue);
 
     // Advance simulation
     // (fmi2Warning: the step was taken, the log says what to look at)
-    fmi2Status status = fmi2DoStep(fmu, currentTime, stepSize, fmi2True);
+    fmi2Status status = fmi2DoStep(fmu, time, stepSize, fmi2True);
     if (status != fmi2OK && status != fmi2Warning) {
-        fprintf(stderr, "DoStep failed at t=%.3f\n", currentTime);
+        fprintf(stderr, "DoStep failed at t=%.3f\n", time);
         break;
     }
-    currentTime += stepSize;
 
     // Read the output at the new time
     fmi2GetReal(fmu, &outputRef, 1, &outputValue);
-    printf("t=%.3f, y=%.4f\n", currentTime, outputValue);
+    printf("t=%.3f, y=%.4f\n", startTime + (n + 1) * stepSize, outputValue);
 }
 
 fmi2Terminate(fmu);
@@ -1548,21 +1558,22 @@ fmi2FreeInstance      → (destroyed)
 #### Usage Example
 ```c
 fmi2Component fmu = fmi2Instantiate(/* ... */);
-fmi2SetupExperiment(fmu, fmi2False, 0.0, 0.0, fmi2True, 10.0);
+double startTime = 0.0, stopTime = 10.0, stepSize = 0.01;
+fmi2SetupExperiment(fmu, fmi2False, 0.0, startTime, fmi2True, stopTime);
 fmi2EnterInitializationMode(fmu);
 fmi2ExitInitializationMode(fmu);
 
-// Simulation loop
+// Simulation loop (the time of step n is computed from n, so rounding does not add up)
 fmi2ValueReference inputRef = 2, outputRef = 3;
 fmi2Real input = 1.0, output;
-double t = 0.0, dt = 0.01, stopTime = 10.0;
 
-while (t < stopTime) {
+int numberOfSteps = (int)lround((stopTime - startTime) / stepSize);
+for (int n = 0; n < numberOfSteps; n++) {
+    double time = startTime + n * stepSize;
     fmi2SetReal(fmu, &inputRef, 1, &input);
-    fmi2DoStep(fmu, t, dt, fmi2True);
+    fmi2DoStep(fmu, time, stepSize, fmi2True);
     fmi2GetReal(fmu, &outputRef, 1, &output);
-    printf("t=%.2f, y=%.4f\n", t, output);
-    t += dt;
+    printf("t=%.2f, y=%.4f\n", startTime + (n + 1) * stepSize, output);
 }
 
 // Graceful shutdown
@@ -1684,13 +1695,16 @@ This function is the preferred alternative to destroying and recreating the FMU 
 #### Usage Example
 ```c
 fmi2Component fmu = fmi2Instantiate(/* ... */);
+double startTime = 0.0, stepSize = 0.01;
 
-// First simulation run
-fmi2SetupExperiment(fmu, fmi2False, 0.0, 0.0, fmi2True, 1.0);
+// First simulation run (the time of step n is computed from n, so rounding does not add up)
+double stopTime = 1.0;
+fmi2SetupExperiment(fmu, fmi2False, 0.0, startTime, fmi2True, stopTime);
 fmi2EnterInitializationMode(fmu);
 fmi2ExitInitializationMode(fmu);
-for (double t = 0.0; t < 1.0; t += 0.01) {
-    fmi2DoStep(fmu, t, 0.01, fmi2True);
+int numberOfSteps = (int)lround((stopTime - startTime) / stepSize);
+for (int n = 0; n < numberOfSteps; n++) {
+    fmi2DoStep(fmu, startTime + n * stepSize, stepSize, fmi2True);
 }
 fmi2Terminate(fmu);
 
@@ -1698,15 +1712,17 @@ fmi2Terminate(fmu);
 fmi2Reset(fmu);
 
 // Second simulation run with different parameters
-fmi2SetupExperiment(fmu, fmi2False, 0.0, 0.0, fmi2True, 2.0);
+stopTime = 2.0;
+fmi2SetupExperiment(fmu, fmi2False, 0.0, startTime, fmi2True, stopTime);
 fmi2EnterInitializationMode(fmu);
 // Override a parameter before exiting init mode
 fmi2ValueReference paramRef = 0;  // tau (first_order)
 fmi2Real newTau = 0.5;
 fmi2SetReal(fmu, &paramRef, 1, &newTau);
 fmi2ExitInitializationMode(fmu);
-for (double t = 0.0; t < 2.0; t += 0.01) {
-    fmi2DoStep(fmu, t, 0.01, fmi2True);
+numberOfSteps = (int)lround((stopTime - startTime) / stepSize);
+for (int n = 0; n < numberOfSteps; n++) {
+    fmi2DoStep(fmu, startTime + n * stepSize, stepSize, fmi2True);
 }
 fmi2Terminate(fmu);
 
@@ -1721,15 +1737,18 @@ fmi2Component fmu = fmi2Instantiate(/* ... */);
 fmi2ValueReference gainRef = 1;  // k parameter
 fmi2ValueReference outputRef = 3;
 double gains[] = {0.5, 1.0, 2.0, 5.0};
+double startTime = 0.0, stopTime = 1.0, stepSize = 0.01;
+// the time of step n is computed from n, so rounding does not add up
+int numberOfSteps = (int)lround((stopTime - startTime) / stepSize);
 
 for (int i = 0; i < 4; i++) {
-    fmi2SetupExperiment(fmu, fmi2False, 0.0, 0.0, fmi2True, 1.0);
+    fmi2SetupExperiment(fmu, fmi2False, 0.0, startTime, fmi2True, stopTime);
     fmi2EnterInitializationMode(fmu);
     fmi2SetReal(fmu, &gainRef, 1, &gains[i]);
     fmi2ExitInitializationMode(fmu);
 
-    for (double t = 0.0; t < 1.0; t += 0.01) {
-        fmi2DoStep(fmu, t, 0.01, fmi2True);
+    for (int n = 0; n < numberOfSteps; n++) {
+        fmi2DoStep(fmu, startTime + n * stepSize, stepSize, fmi2True);
     }
 
     fmi2Real finalOutput;
