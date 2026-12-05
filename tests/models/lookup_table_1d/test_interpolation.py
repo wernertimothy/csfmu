@@ -34,7 +34,13 @@ def test_model_has_no_states(model_description) -> None:
 
 @pytest.mark.parametrize(("u", "y"), EXPECTED)
 def test_output_follows_the_input_without_a_step(initialized_fmu, vr, u, y) -> None:
-    """Direct feedthrough: y is the table value right after u is set."""
+    """Direct feedthrough: y is the table value right after u is set.
+
+    Tests what csfmu accepts beyond FMI 2.0.5, section 4.2.4 (a read after a
+    set in Step Complete, without fmi2DoStep in between); a standard master
+    sees this only in Initialization Mode (see
+    test_output_is_nan_until_initialization_mode).
+    """
     initialized_fmu.setReal([vr("u")], [u])
     assert initialized_fmu.getReal([vr("y")])[0] == y
 
@@ -65,6 +71,7 @@ def test_output_is_nan_until_initialization_mode(new_fmu, vr) -> None:
 def test_output_is_nan_again_after_reset(initialized_fmu, vr) -> None:
     """fmi2Reset forgets the table until the next initialization."""
     initialized_fmu.setReal([vr("u")], [0.5])
+    advance(initialized_fmu, 0.1, step_size=0.1)
     assert initialized_fmu.getReal([vr("y")])[0] == 0.5
 
     initialized_fmu.reset()
@@ -87,6 +94,12 @@ def test_output_after_steps(initialized_fmu, vr) -> None:
 
 
 def test_output_follows_a_new_input_between_steps(new_fmu, vr) -> None:
+    """y follows a new input between steps at once, and keeps it over the next steps.
+
+    Tests what csfmu accepts beyond FMI 2.0.5, section 4.2.4 (a read after a
+    set in Step Complete, without fmi2DoStep in between); a standard master
+    sees this only in Initialization Mode.
+    """
     fmu = initialize(new_fmu())
     fmu.setReal([vr("u")], [-0.5])
     advance(fmu, 0.5, step_size=0.1)

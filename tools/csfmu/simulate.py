@@ -7,8 +7,11 @@ model can be compared bit for bit:
   accumulated.
 - Inputs come from a CSV file and are held constant (zero-order hold): at
   t_k an input takes the value of the last row whose time is not after t_k.
-- At every communication point the inputs of t_k are set, then the
-  variables are recorded, then the FMU steps to t_k+1.
+- At every communication point the variables are read, the inputs of t_k
+  are recorded with them and set, then the FMU steps to t_k+1. The variables
+  are read before the inputs are set, as FMI 2.0.5 (section 4.2.4) requires
+  of a master, so an output with direct feedthrough shows a new input one
+  row later.
 - Real values are written with the shortest text that reads back to the same
   double (repr), so two bit-identical trajectories give byte-identical files.
 """
@@ -262,7 +265,9 @@ def run(
     1. setupExperiment, then the start values of the parameters and states
     2. enter the initialization mode, set the start values of the inputs and
        the inputs of the start time, exit the initialization mode
-    3. at every communication point t_k: record, step to t_k+1, set the inputs of t_k+1
+    3. at every communication point t_k: read the recorded variables, take the
+       inputs of t_k from the input table, record both, set the inputs of t_k,
+       step to t_k+1
     4. after the last communication point: terminate
 
     The inputs are set in initialization mode because before it a master may
@@ -270,6 +275,15 @@ def run(
     4.2.4: "this does not include inputs as they do not have an initial
     attribute"). An input row of the start time wins over a start value of the
     same input.
+
+    At a communication point the variables are read before the inputs are
+    set: a master must not read after a set without a step in between
+    (FMI 2.0.5, section 4.2.4: "it is not allowed to call fmi2GetXXX functions
+    after fmi2SetXXX functions without an fmi2DoStep call in between"). A row
+    therefore holds the values the FMU has at t_k, read before the inputs of
+    t_k are set, together with the inputs of t_k, which hold during the step
+    from t_k. An output with direct feedthrough shows a new input one row
+    later.
 
     Inputs are only set when another row of the input table starts to hold.
     A failing FMI call ends the simulation: the result holds the rows recorded
@@ -284,26 +298,43 @@ def run(
         references, indices = groups.setdefault(GETTERS[variable.type], ([], []))
         references.append(variable.valueReference)
         indices.append(index)
+    # Position in the row of every recorded variable, to put the inputs of a
+    # communication point in place of the values the FMU still holds
+    positions = {id(variable): index for index, variable in enumerate(recorded)}
     active = None
 
-    def apply_inputs(time: float) -> None:
-        nonlocal active
+    def input_row(time: float) -> int | None:
+        """The row of the input table that holds at time (None: no table, or before its first row)."""
         if inputs is None:
-            return
-        row = inputs.active_row(time, GRID_TOLERANCE * step)
+            return None
+        return inputs.active_row(time, GRID_TOLERANCE * step)
+
+    def apply_inputs(row: int | None) -> None:
+        nonlocal active
         if row is not None and row != active:
             set_values(fmu, inputs.values(row))
             active = row
 
-    def record(time: float) -> None:
+    def read_values() -> list:
         values = [None] * len(recorded)
         for getter, (references, indices) in groups.items():
             for index, value in zip(indices, getattr(fmu, getter)(references)):
                 values[index] = (
                     bool(value) if recorded[index].type == "Boolean" else value
                 )
-        result.times.append(time)
-        result.rows.append(values)
+        return values
+
+    def with_inputs(values: list, row: int | None) -> list:
+        """The values with the inputs of the row in place of those the FMU still holds.
+
+        The values are those the master sets, which the FMU returns
+        unchanged once they are set.
+        """
+        if row is not None:
+            for variable, value in inputs.values(row):
+                if id(variable) in positions:
+                    values[positions[id(variable)]] = value
+        return values
 
     phase = "initialization"
     try:
@@ -311,16 +342,20 @@ def run(
         set_values(fmu, [pair for pair in start_values if pair[0].causality != "input"])
         fmu.enterInitializationMode()
         set_values(fmu, [pair for pair in start_values if pair[0].causality == "input"])
-        apply_inputs(times[0])
+        apply_inputs(input_row(times[0]))
         fmu.exitInitializationMode()
         for k, time in enumerate(times):
-            record(time)
+            phase = f"values at t = {time!r}"
+            values = read_values()
+            row = input_row(time)
+            result.times.append(time)
+            result.rows.append(with_inputs(values, row))
             if k == steps:
                 break
+            phase = f"inputs at t = {time!r}"
+            apply_inputs(row)
             phase = f"step from t = {time!r}"
             fmu.doStep(currentCommunicationPoint=time, communicationStepSize=step)
-            phase = f"inputs at t = {times[k + 1]!r}"
-            apply_inputs(times[k + 1])
         phase = "termination"
         fmu.terminate()
     except FMICallException as error:

@@ -50,7 +50,8 @@ How to write the two equations is explained in [getting started](csfmu_gettingSt
 ## Interaction with the integration tool
 
 - Inputs are held constant over a communication step (zero-order hold).
-- Outputs always reflect the inputs set last, also before a step and during initialization.
+- Outputs always reflect the inputs set last. In initialization mode an integration tool can therefore set inputs and read outputs in turn, e.g. to find a consistent start of FMUs connected in a loop. During the simulation it reads the outputs after `fmi2DoStep`, where outputs with direct feedthrough reflect the inputs held over the step.
+- Between steps csfmu also answers a read right after a set with the new inputs, which a standard integration tool does not rely on (FMI 2.0.5, section 4.2.4: no `fmi2GetXXX` after `fmi2SetXXX` without an `fmi2DoStep` in between). This helps when you drive the FMU from your own code.
 - The communication step size can change from step to step.
 - The FMU state can be saved, restored and serialized, e.g. to repeat a step.
 - The FMU finds its data files wherever the integration tool unzips it, also below a path with spaces or non-ASCII characters.
@@ -67,7 +68,7 @@ The repository ships demo models, each of which showcases a certain feature. Use
 | [`pendulum_on_cart`](../src/models/pendulum_on_cart/) | A nonlinear fourth-order system whose equations are written in C++ (`equations.cpp`). [Example](../examples/pendulum_on_cart/) |
 | [`typed_demo`](../src/models/typed_demo/) | `int` and `bool` parameters, inputs and outputs next to `double` ones, and a fixed parameter |
 | [`forced_pt1`](../src/models/forced_pt1/) | Explicit time dependence in both equations (`model->time`). The integrator evaluates every stage at its own time |
-| [`pi_controller`](../src/models/pi_controller/) | Direct feedthrough: its outputs react to an input as soon as it is set, without a simulation step (`.dependsOn`) |
+| [`pi_controller`](../src/models/pi_controller/) | Direct feedthrough (`.dependsOn`): its outputs use the inputs directly. In initialization mode they follow an input as soon as it is set; during the simulation they show the inputs held over the last step |
 | [`fault_injection`](../src/models/fault_injection/) | A model without inputs, and a numerical failure on request: the FMU discards the step and rolls back (`fmi2Discard`) |
 | [`thermal_mass`](../src/models/thermal_mass/) | A local variable (`Q_loss`, the heat loss to the ambient) that can be read but not set; a calculated parameter (`tau = R*C`); an initialization that can start in steady state (`init_mode`, an enumeration), with a state published as `initial="approx"` |
 | [`lookup_table_1d`](../src/models/lookup_table_1d/) | A model without states: a static map that interpolates its input in a table (clamped at both ends), with direct feedthrough. The table is a data file of the FMU (`resources/table.csv`), read by the initialization; its name is a String parameter (`table_file`). Before the initialization the output is NaN |

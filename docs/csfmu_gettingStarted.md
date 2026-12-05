@@ -776,7 +776,7 @@ Since the states are published, initial conditions can be set from outside like 
 
 #### Direct feedthrough
 
-An output has *direct feedthrough* if your output equation uses an input, e.g. `y = x + u`: the output then changes in the very moment the input is set. Integration tools need to know this to find algebraic loops when FMUs are connected in a feedback loop.
+An output has *direct feedthrough* if your output equation uses an input, e.g. `y = x + u`: the output then changes in the very moment the input is set. Integration tools need to know this to find algebraic loops when FMUs are connected in a feedback loop. In initialization mode they can solve such a loop by setting inputs and reading outputs in turn; during the simulation they read the outputs after `fmi2DoStep`, so the loop is broken at the communication points (FMI 2.0.5, section 4.2.4). Between steps csfmu also answers a read right after a set with the new inputs, which a standard integration tool does not rely on, but your own code may.
 
 Only you know what your output equation does, so you declare it with `.dependsOn`, which takes the names of the inputs separated by spaces:
 
@@ -791,8 +791,8 @@ If you declare nothing, the `modelDescription.xml` says that the output depends 
 
 The build checks that the names are inputs of your model, and the test suite (`tests/integration/test_feedthrough.py`) checks your declaration against the FMU in both directions:
 
-- An output must **not** change when an input it does not depend on is set.
-- An output **must** change right after an input it declares is set, without a simulation step in between.
+- An output must **not** change when an input it does not depend on is set. This is checked between steps, where `.dependsOn` applies: in initialization mode an output may also follow an input through your initialize function (e.g. a steady state that depends on the input).
+- An output **must** change right after an input it declares is set: in initialization mode, where an integration tool may set inputs and read outputs in turn, and between steps, where csfmu answers such a read too.
 
 FMI itself only says that a declared output *may* depend on the input. The second check is stricter, so declare only real dependencies, and choose start values at which the dependency is active (e.g. a gain that is not 0, an input that is not in saturation). An undeclared output (all inputs) is not checked in this direction.
 

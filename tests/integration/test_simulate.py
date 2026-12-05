@@ -8,6 +8,7 @@ import pytest
 from csfmu.simulate import format_value, simulate, write_csv
 
 from tests.fmu_helpers import (
+    advance,
     changed_value,
     initialize,
     is_nan,
@@ -98,3 +99,43 @@ def test_input_file_is_held_from_its_row_on(
     index = [v.name for v in result.variables].index(variable.name)
     column = [row[index] for row in result.rows]
     assert column == [start_value(variable)] * 3 + [value] * (STEPS - 2)
+
+
+def test_outputs_are_read_before_the_inputs_of_their_time_are_set(
+    path_to_fmu, model_description, new_fmu, tmp_path
+) -> None:
+    """At an input change, a row holds the outputs the FMU has before the new input is set.
+
+    FMI 2.0.5, section 4.2.4 does not let a master read after a set without
+    fmi2DoStep in between, so an output with direct feedthrough shows a new
+    input one row later. The row is compared with an FMU stepped by hand to
+    the time of the change, with the input still at its start value.
+    """
+    inputs = variables_with(model_description, "input")
+    if not inputs:
+        pytest.skip("the model has no inputs")
+    variable = inputs[0]
+    experiment = model_description.defaultExperiment
+    start, step = float(experiment.startTime), float(experiment.stepSize)
+    input_file = tmp_path / "input.csv"
+    input_file.write_text(
+        f"time,{variable.name}\n"
+        f"{start + 2.5 * step!r},{format_value(variable, changed_value(variable))}\n",
+        encoding="utf-8",
+    )
+
+    result = short_run(path_to_fmu, model_description, input_file=input_file)
+
+    assert result.error is None
+    fmu = initialize(new_fmu(), startTime=start)
+    advance(fmu, 3 * step, step_size=step, start=start)
+    names = [v.name for v in result.variables]
+    for output in variables_with(model_description, "output"):
+        recorded = result.rows[3][names.index(output.name)]
+        expected = read(fmu, output)
+        if output.type == "Boolean":
+            expected = bool(expected)
+        assert same(recorded, expected), (
+            f"'{output.name}' was recorded as {recorded!r} at the change of "
+            f"'{variable.name}', but the FMU has {expected!r} before the set"
+        )

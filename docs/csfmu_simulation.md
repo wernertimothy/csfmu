@@ -32,7 +32,7 @@ The master runs the FMU through its FMI 2.0 interface, the same way any other im
 1. `fmi2SetupExperiment` with the start time, the stop time and, if given, the tolerance
 2. the values of `--set` for parameters and states
 3. `fmi2EnterInitializationMode`, the values of `--set` for inputs, the inputs of the start time, then `fmi2ExitInitializationMode`
-4. at every communication point **t<sub>k</sub>**: record a row, `fmi2DoStep` to **t<sub>k+1</sub>**, set the inputs of **t<sub>k+1</sub>**
+4. at every communication point **t<sub>k</sub>**: read the outputs, states and local variables, take the inputs of **t<sub>k</sub>** from the input file, record the row, set the inputs of **t<sub>k</sub>**, then `fmi2DoStep` to **t<sub>k+1</sub>**
 5. `fmi2Terminate` after the last row
 
 The inputs are set in initialization mode: before it, a master may set start and guess values only, which are the values of parameters and states (FMI 2.0.5, section 4.2.4). An input row of the start time wins over a `--set` value of the same input.
@@ -40,7 +40,8 @@ The inputs are set in initialization mode: before it, a master may set start and
 The communication points are **t<sub>k</sub> = start + k·step**, computed from the integer k each time, never by adding up the step size.
 So the time column shows exactly the times the FMU was given, including rounding: with a step of `0.1`, the fourth row is at `0.30000000000000004`.
 
-A row holds the values after the inputs of its time were set. An output with direct feedthrough therefore already shows the new input in the same row (see `pi_controller`).
+A row holds the values the FMU has at its time, read before the inputs of that time are set, together with these inputs, which hold during the step that starts there.
+A master must not read after a set without an `fmi2DoStep` in between (FMI 2.0.5, section 4.2.4: "it is not allowed to call fmi2GetXXX functions after fmi2SetXXX functions without an fmi2DoStep call in between"), so an output with direct feedthrough shows a new input one row later (see `pi_controller`).
 
 The FMU's warnings and errors are printed with its own message. If a step fails, the simulation stops, and the file holds all rows up to the last communication point the FMU reached.
 `fault_injection` shows this. With its fault switched on, the step from 0.5 to 0.6 is discarded:

@@ -4,7 +4,9 @@
 
 With constant inputs x_I grows linearly, x_I(t) = x_I(t0) + e*(t - t0), which
 RK4 integrates exactly. The outputs u and e depend on the inputs directly, so
-they must react to fmi2SetReal without a step.
+they follow fmi2SetReal at once: in Initialization Mode, where a master may
+set inputs and read outputs in turn (FMI 2.0.5, section 4.2.4), and between
+steps, where csfmu answers such a read too.
 """
 
 KP = 2.0
@@ -19,6 +21,13 @@ def outputs(fmu, vr) -> tuple[float, float]:
 
 
 def test_output_reacts_to_the_reference_without_a_step(initialized_fmu, vr) -> None:
+    """u and e follow r right after it is set, without a step.
+
+    Tests what csfmu accepts beyond FMI 2.0.5, section 4.2.4 (a read after a
+    set in Step Complete, without fmi2DoStep in between); a standard master
+    sees this only in Initialization Mode (see
+    test_feedthrough_in_initialization_mode).
+    """
     assert outputs(initialized_fmu, vr) == (0.0, 0.0)
 
     initialized_fmu.setReal([vr("r")], [1.0])
@@ -27,6 +36,13 @@ def test_output_reacts_to_the_reference_without_a_step(initialized_fmu, vr) -> N
 
 
 def test_output_reacts_to_the_measurement_without_a_step(initialized_fmu, vr) -> None:
+    """u and e follow y_m right after it is set, without a step.
+
+    Tests what csfmu accepts beyond FMI 2.0.5, section 4.2.4 (a read after a
+    set in Step Complete, without fmi2DoStep in between); a standard master
+    sees this only in Initialization Mode (see
+    test_feedthrough_in_initialization_mode).
+    """
     initialized_fmu.setReal([vr("r")], [1.0])
     initialized_fmu.setReal([vr("y_m")], [0.25])
 
@@ -53,7 +69,7 @@ def test_feedthrough_in_initialization_mode(new_fmu, vr) -> None:
 
 
 def test_integral_action_matches_the_analytic_solution(initialized_fmu, vr) -> None:
-    """x_I = e*t for constant e; a new input acts on u at once and on x_I from then on."""
+    """x_I = e*t for constant e; after a new input, u and x_I follow the new e."""
     fmu = initialized_fmu
     step_size = 0.1
 
@@ -69,11 +85,10 @@ def test_integral_action_matches_the_analytic_solution(initialized_fmu, vr) -> N
         assert abs(x_i - t) < TOLERANCE, f"x_I at t = {t}"
         assert abs(u - (KP + KI * t)) < TOLERANCE, f"u at t = {t}"
 
-    # at t = 1, e drops to 0.5: u jumps at once, x_I is continuous
+    # at t = 1, e drops to 0.5; x_I is continuous (that u jumps at once is
+    # checked by the tests above: reading it here, right after the set, is
+    # not a standard call sequence, FMI 2.0.5, section 4.2.4)
     fmu.setReal([vr("y_m")], [0.5])
-    u, e = outputs(fmu, vr)
-    assert e == 0.5
-    assert abs(u - (KP * 0.5 + KI * 1.0)) < TOLERANCE
 
     # e = 0.5 on [1, 1.5]: x_I = 1 + 0.5*(t - 1)
     for k in range(10, 15):

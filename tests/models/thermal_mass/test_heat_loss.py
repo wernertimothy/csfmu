@@ -42,7 +42,12 @@ def test_heat_loss_follows_the_step_response(initialized_fmu, vr) -> None:
 
 
 def test_heat_loss_follows_a_parameter_set_without_a_step(initialized_fmu, vr) -> None:
-    """Q_loss is recomputed as soon as T_amb is set, like an output."""
+    """Q_loss is recomputed as soon as T_amb is set, like an output.
+
+    Tests what csfmu accepts beyond FMI 2.0.5, section 4.2.4 (a read after a
+    set in Step Complete, without fmi2DoStep in between); a standard master
+    sees this only in Initialization Mode.
+    """
     fmu = initialized_fmu
     R = real(fmu, vr, "R")
     fmu.setReal([vr("P")], [POWER])

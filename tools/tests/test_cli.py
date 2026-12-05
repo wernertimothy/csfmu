@@ -782,7 +782,7 @@ def test_a_row_on_a_communication_point_holds_there_despite_rounding() -> None:
 
 def test_master_calls_the_fmu_in_a_fixed_order() -> None:
     fmu = FakeFMU()
-    inputs = InputTable([U], [0.0, 0.25], [[1.0], [2.0]])
+    inputs = InputTable([U], [0.0, 0.15], [[1.0], [2.0]])
 
     run(fmu, [Y], 0.0, 0.1, 3, inputs=inputs, start_values=[(K, 2.0)], tolerance=1e-8)
 
@@ -796,12 +796,38 @@ def test_master_calls_the_fmu_in_a_fixed_order() -> None:
         ("doStep", 0.0, 0.1),
         ("getReal", [2]),
         ("doStep", 0.1, 0.1),
-        ("getReal", [2]),
+        ("getReal", [2]),  # t = 0.2: read before the inputs of 0.2 are set
+        ("setReal", [1], [2.0]),  # the row of 0.15 holds from t = 0.2 on
         ("doStep", 0.2, 0.1),
-        ("setReal", [1], [2.0]),  # the row of 0.25 holds from t = 0.3 on
         ("getReal", [2]),
         ("terminate",),
     ]
+
+
+def test_master_never_reads_after_a_set_without_a_step() -> None:
+    """After the initialization, every set is followed by fmi2DoStep, never by a get.
+
+    FMI 2.0.5, section 4.2.4: "it is not allowed to call fmi2GetXXX functions
+    after fmi2SetXXX functions without an fmi2DoStep call in between".
+    """
+    fmu = FakeFMU()
+    inputs = InputTable(
+        [U, ON],
+        [0.0, 0.15, 0.2, 0.35],
+        [[1.0, True], [2.0, False], [3.0, True], [4.0, False]],
+    )
+
+    run(fmu, [U, Y, X, N, ON], 0.0, 0.1, 5, inputs=inputs)
+
+    calls = names(fmu.calls)
+    stepping = calls[calls.index("exitInitializationMode") + 1 :]
+    sets = [i for i, name in enumerate(stepping) if name.startswith("set")]
+    assert sets, "the inputs must change while stepping"
+    for i in sets:
+        following = next(
+            name for name in stepping[i + 1 :] if not name.startswith("set")
+        )
+        assert following == "doStep", f"{stepping[i]} is followed by {following}"
 
 
 def test_master_sets_inputs_in_initialization_mode() -> None:
@@ -841,7 +867,11 @@ def test_communication_points_are_not_accumulated() -> None:
     assert result.times[-1] != accumulated
 
 
-def test_rows_hold_the_values_after_the_inputs_of_their_time() -> None:
+def test_rows_hold_the_inputs_of_their_time_and_the_values_read_before_the_set() -> (
+    None
+):
+    """The row of t = 0.2 holds the input of 0.2, which drives the step from 0.2,
+    and the values the FMU has at 0.2, read before that input is set."""
     fmu = FakeFMU()
     inputs = InputTable([U], [0.2], [[1.0]])
 
@@ -854,6 +884,38 @@ def test_rows_hold_the_values_after_the_inputs_of_their_time() -> None:
         [1.0, 0.0, 2, False],
         [1.0, 0.1, 3, False],
         [1.0, 0.2, 4, False],
+    ]
+
+
+# An output with direct feedthrough of u, for FeedthroughFakeFMU
+Z = variable("z", causality="output", reference=7)
+
+
+class FeedthroughFakeFMU(FakeFMU):
+    """A FakeFMU with an output z = u that follows the input at once (direct feedthrough)."""
+
+    def __init__(self):
+        super().__init__()
+        self.values[Z.valueReference] = 0.0
+
+    def _get(self, name, references):
+        self.values[Z.valueReference] = self.values[U.valueReference]
+        return super()._get(name, references)
+
+
+def test_feedthrough_output_shows_a_new_input_one_row_later() -> None:
+    """The row of an input change holds the new input and z read before it was set."""
+    fmu = FeedthroughFakeFMU()
+    inputs = InputTable([U], [0.1], [[1.0]])
+
+    result = run(fmu, [U, Z], 0.0, 0.1, 3, inputs=inputs)
+
+    assert result.error is None
+    assert result.rows == [
+        [0.0, 0.0],
+        [1.0, 0.0],  # u of t = 0.1, z read before it was set
+        [1.0, 1.0],
+        [1.0, 1.0],
     ]
 
 

@@ -104,11 +104,21 @@ def test_values_can_be_set_in_initialization_mode(new_fmu, model_description) ->
 
 
 def test_inputs_can_be_set_between_steps(initialized_fmu, model_description) -> None:
-    """Inputs can be set after initialization."""
-    for variable in variables_with(model_description, "input"):
-        value = changed_value(variable)
-        write(initialized_fmu, variable, value)
-        assert read(initialized_fmu, variable) == value, variable.name
+    """Inputs can be set after initialization; they hold over the next step.
+
+    The inputs are read after the step: FMI 2.0.5, section 4.2.4 does not let
+    a master read after a set without fmi2DoStep in between.
+    """
+    inputs = variables_with(model_description, "input")
+    expected = {}
+    for variable in inputs:
+        expected[variable.name] = changed_value(variable)
+        write(initialized_fmu, variable, expected[variable.name])
+
+    initialized_fmu.doStep(currentCommunicationPoint=0.0, communicationStepSize=0.01)
+
+    for variable in inputs:
+        assert read(initialized_fmu, variable) == expected[variable.name], variable.name
 
 
 def test_states_cannot_be_set_after_initialization(
