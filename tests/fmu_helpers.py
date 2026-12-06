@@ -122,20 +122,40 @@ def variables_with(model_description, causality: str, type: str | None = None) -
 
 
 def states(model_description) -> list:
-    """The states: local variables with a start value (initial="exact" or "approx").
+    """The continuous states: continuous local variables with a start value.
 
-    States and local variables share causality="local"; initial tells them apart.
+    States, discrete states and local variables share causality="local".
+    initial tells the states ("exact" or "approx") from the local variables
+    ("calculated"), variability the states ("continuous") from the discrete
+    states ("discrete").
     """
     return [
         v
         for v in model_description.modelVariables
-        if v.causality == "local" and v.initial in ("exact", "approx")
+        if v.causality == "local"
+        and v.initial in ("exact", "approx")
+        and v.variability == "continuous"
+    ]
+
+
+def discrete_states(model_description) -> list:
+    """The discrete states: discrete local variables with a start value (see states)."""
+    return [
+        v
+        for v in model_description.modelVariables
+        if v.causality == "local"
+        and v.initial in ("exact", "approx")
+        and v.variability == "discrete"
     ]
 
 
 def approx_states(model_description) -> list:
-    """The states whose start value the initialization may replace (initial="approx")."""
-    return [v for v in states(model_description) if v.initial == "approx"]
+    """The states and discrete states whose start value the initialization may replace."""
+    return [
+        v
+        for v in states(model_description) + discrete_states(model_description)
+        if v.initial == "approx"
+    ]
 
 
 def calculated_parameters(model_description) -> list:
@@ -155,13 +175,16 @@ def local_variables(model_description) -> list:
 def settable_before_initialization(model_description) -> list:
     """The variables csfmu accepts before fmi2EnterInitializationMode.
 
-    These are the parameters, the inputs and all states, but not the local
-    variables and the calculated parameters. FMI 2.0.5 (section 4.2.4) lets
-    the master set the start and guess values there, which are the parameters
-    and the states; csfmu accepts the inputs as well, which the standard
-    leaves to Initialization Mode ("this does not include inputs").
+    These are the parameters, the inputs and all states and discrete states,
+    but not the local variables and the calculated parameters. FMI 2.0.5
+    (section 4.2.4) lets the master set the start and guess values there,
+    which are the parameters and the (discrete) states; csfmu accepts the
+    inputs as well, which the standard leaves to Initialization Mode ("this
+    does not include inputs").
     """
-    settable = {id(v) for v in states(model_description)}
+    settable = {
+        id(v) for v in states(model_description) + discrete_states(model_description)
+    }
     return [
         v
         for v in model_description.modelVariables
@@ -172,8 +195,9 @@ def settable_before_initialization(model_description) -> list:
 def settable_in_initialization_mode(model_description) -> list:
     """The variables the integration tool may set in initialization mode.
 
-    These are the parameters, the inputs and the states with initial="exact"
-    (FMI 2.0.5, section 4.2.4): a state with initial="approx" can only be set before.
+    These are the parameters, the inputs and the states and discrete states
+    with initial="exact" (FMI 2.0.5, section 4.2.4): one with initial="approx"
+    can only be set before.
     """
     approx = {id(v) for v in approx_states(model_description)}
     return [

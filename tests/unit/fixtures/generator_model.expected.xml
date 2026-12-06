@@ -130,6 +130,20 @@
         <ScalarVariable name="doubled_mode" valueReference="26" causality="calculatedParameter" variability="fixed" initial="calculated">
             <Integer/>
         </ScalarVariable>
+
+        <!-- Discrete states -->
+        <ScalarVariable name="held" valueReference="27" description="Value held between the sample hits" causality="local" variability="discrete" initial="exact">
+            <Real start="0.25" unit="N/m" min="-1" max="1" nominal="0.5"/>
+        </ScalarVariable>
+        <ScalarVariable name="sample_count" valueReference="28" causality="local" variability="discrete" initial="approx">
+            <Integer start="2"/>
+        </ScalarVariable>
+        <ScalarVariable name="armed" valueReference="29" causality="local" variability="discrete" initial="exact">
+            <Boolean start="true"/>
+        </ScalarVariable>
+        <ScalarVariable name="phase" valueReference="30" causality="local" variability="discrete" initial="exact">
+            <Enumeration declaredType="Direction" start="-1"/>
+        </ScalarVariable>
     </ModelVariables>
 
     <ModelStructure>

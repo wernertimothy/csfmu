@@ -42,7 +42,7 @@ All functions follow the same rules:
 - In the Error state every further call fails, except: `fmi2Reset` (start over), `fmi2FreeInstance`, `fmi2SetFMUstate` (go back to a snapshot), `fmi2GetXXX` and `fmi2SetDebugLogging` (diagnosis), and the functions that only handle snapshots (`fmi2FreeFMUstate`, serialization).
 - `fmi2Warning` means the call had its effect, but something is worth reporting. It does not change the state.
 - `fmi2Discard` is returned in two cases:
-  - by `fmi2DoStep` when the integration fails numerically: a state, a Real output or a Real local variable becomes NaN or infinite, Newton's method of `BACKWARD_EULER` does not converge, or the step size of `DORMAND_PRINCE_5` or `ROS34PW2` falls below what the time can resolve. The FMU is rolled back to the communication point and enters the **Step Failed** state (see [`fmi2DoStep`](#fmi2dostep)).
+  - by `fmi2DoStep` when the integration fails numerically: a state, a Real output, a Real local variable or a Real discrete state becomes NaN or infinite, the model's discrete update reports a numerical failure, Newton's method of `BACKWARD_EULER` does not converge, or the step size of `DORMAND_PRINCE_5` or `ROS34PW2` falls below what the time can resolve. The FMU is rolled back to the communication point and enters the **Step Failed** state (see [`fmi2DoStep`](#fmi2dostep)).
   - by the status queries, for a status that is not available. This does not change the state.
 - A NULL component returns `fmi2Error` (there is no instance whose state could change).
 
@@ -235,7 +235,7 @@ if (fmu == NULL) {
 - **No resource location is no error**: NULL or an empty string leave the model without resource folder. So does any other location (another scheme, another host, a relative path, a malformed `%` escape), which is also reported as a warning. Only a model that reads data files needs the folder; it then fails in [`fmi2ExitInitializationMode`](#fmi2exitinitializationmode) with a message in the log
 - **The resource folder is logged**: With logging on, the instantiation reports the decoded folder (`logEvents`)
 - Internally allocates both `myFMU2` wrapper and `modelInstance` using `newModel(&MODEL_DEFINITION)`
-- **All variables hold their start values** after instantiation (parameters, inputs and states as declared in the model's variable table). Values set afterwards with `fmi2SetReal` etc. are kept through initialization
+- **All variables hold their start values** after instantiation (parameters, inputs, states and discrete states as declared in the model's variable table). Values set afterwards with `fmi2SetReal` etc. are kept through initialization
 - Returns an opaque `fmi2Component` pointer - integration tool should never access internals directly
 - **Only the `fmi2*` functions are exported** from the binary. `MODEL_DEFINITION` and all other internals are hidden, so several FMUs built from this template can be loaded into one process
 - If instantiation fails, logs error via the logger callback before returning NULL (independent of `loggingOn`, category `logStatusError`)
@@ -477,7 +477,7 @@ fmi2Status fmi2EnterInitializationMode(fmi2Component c);
 ```
 
 #### Description
-Moves the FMU from the instantiated state into initialization mode. The function does not change any variable: all variables received their start values in `fmi2Instantiate` (or `fmi2Reset`), and values the integration tool has set since then are kept. The integration tool can continue to set parameters, inputs and states (except states published with `initial="approx"`) by calling `fmi2SetReal`, `fmi2SetInteger`, etc. before calling `fmi2ExitInitializationMode` to finalize initialization. In initialization mode, reading a variable after a set initializes the model for the values set so far, so the outputs and calculated parameters read there are those the simulation starts from (FMI 2.0.5, section 4.2.4: in Initialization Mode "equations are active to determine all outputs").
+Moves the FMU from the instantiated state into initialization mode. The function does not change any variable: all variables received their start values in `fmi2Instantiate` (or `fmi2Reset`), and values the integration tool has set since then are kept. The integration tool can continue to set parameters, inputs, states and discrete states (except those published with `initial="approx"`) by calling `fmi2SetReal`, `fmi2SetInteger`, etc. before calling `fmi2ExitInitializationMode` to finalize initialization. In initialization mode, reading a variable after a set initializes the model for the values set so far, so the outputs and calculated parameters read there are those the simulation starts from (FMI 2.0.5, section 4.2.4: in Initialization Mode "equations are active to determine all outputs").
 
 #### Parameters
 | Name | Type | Description |
@@ -499,9 +499,9 @@ Moves the FMU from the instantiated state into initialization mode. The function
 | Step | What happens to the variables |
 |------|-------------------------------|
 | `fmi2Instantiate` / `fmi2Reset` | Every variable is set to the start value declared in the model's variable table |
-| Instantiated state | Integration tool may set parameters, inputs and states |
-| `fmi2EnterInitializationMode` | Nothing (values are kept). A new initialization begins: the states with `initial="approx"` hold the guesses that every initialization starts from |
-| Initialization mode | Integration tool may set parameters, inputs and states with `initial="exact"`. A read after a set initializes the model for the current values (calculated parameters, its initialize function, outputs) |
+| Instantiated state | Integration tool may set parameters, inputs, states and discrete states |
+| `fmi2EnterInitializationMode` | Nothing (values are kept). A new initialization begins: the states and discrete states with `initial="approx"` hold the guesses that every initialization starts from |
+| Initialization mode | Integration tool may set parameters, inputs, and states and discrete states with `initial="exact"`. A read after a set initializes the model for the current values (calculated parameters, its initialize function, outputs) |
 | `fmi2ExitInitializationMode` | The model is initialized for the current values (unless a read already did so and nothing was set since), then the outputs are computed from the initial values |
 
 #### Usage Example
@@ -557,7 +557,7 @@ fmi2Status fmi2ExitInitializationMode(fmi2Component c);
 ```
 
 #### Description
-Completes the initialization phase and transitions the FMU from initialization mode to initialized/step mode. First the model is initialized for the current values: its calculated parameters are computed, then its initialize function runs (if it has one), which may replace the start values of states published with `initial="approx"` (e.g. by a steady state). If a read in initialization mode has already initialized the model and nothing was set since, that initialization stands. Then the outputs are computed from the initial states, inputs and parameters, so they are valid at the first communication point. After this function returns successfully, the FMU is ready to execute simulation steps via `fmi2DoStep`. This is the final step before beginning the simulation loop. No more initialization-time variable setting is allowed after this call.
+Completes the initialization phase and transitions the FMU from initialization mode to initialized/step mode. First the model is initialized for the current values: its calculated parameters are computed, then its initialize function runs (if it has one), which may replace the start values of states and discrete states published with `initial="approx"` (e.g. by a steady state). If a read in initialization mode has already initialized the model and nothing was set since, that initialization stands. Then the outputs are computed from the initial states, inputs and parameters, so they are valid at the first communication point. After this function returns successfully, the FMU is ready to execute simulation steps via `fmi2DoStep`. This is the final step before beginning the simulation loop. No more initialization-time variable setting is allowed after this call.
 
 #### Parameters
 | Name | Type | Description |
@@ -568,7 +568,7 @@ Completes the initialization phase and transitions the FMU from initialization m
 | Status | Condition |
 |--------|-----------|
 | `fmi2OK` | Successfully exited initialization mode and ready for stepping |
-| `fmi2Error` | NULL component, FMU not in initialization mode, or the model cannot start: its initialize function reported an error (the model's reason is logged, e.g. `Initialization failed: init_mode 3 is neither 1 (fixed_start) nor 2 (steady_state).`) or left a state that is not finite, or a Real output or local variable is not finite at the start (e.g. `Initialization failed: Output 'u' is not finite.`). The FMU enters the Error state |
+| `fmi2Error` | NULL component, FMU not in initialization mode, or the model cannot start: its initialize function reported an error (the model's reason is logged, e.g. `Initialization failed: init_mode 3 is neither 1 (fixed_start) nor 2 (steady_state).`) or left a state or a Real discrete state that is not finite, or a Real output or local variable is not finite at the start (e.g. `Initialization failed: Output 'u' is not finite.`). The FMU enters the Error state |
 
 #### FMI State Requirements
 **Can be called in**: **Initialization Mode** (after `fmi2EnterInitializationMode`)
@@ -615,10 +615,10 @@ for (int n = 0; n < numberOfSteps; n++) {
 
 #### Notes
 - **Initial outputs**: Calls the model's output equation once, so that `fmi2GetReal` returns y(t0) = h(x0, u0) right after initialization
-- **Initialization for the current values**: Calculated parameters, then the model's initialize function, then the outputs. A read in initialization mode does the same, so this call only initializes again if something was set since the last read. Every initialization starts from the same guesses (the states with `initial="approx"` as they were when initialization mode began), so the result does not depend on how often the integration tool read. A failure is `fmi2Error` (FMI 2.0 has no way to repeat this call, so there is no `fmi2Discard`)
+- **Initialization for the current values**: Calculated parameters, then the model's initialize function, then the outputs. A read in initialization mode does the same, so this call only initializes again if something was set since the last read. Every initialization starts from the same guesses (the states and discrete states with `initial="approx"` as they were when initialization mode began), so the result does not depend on how often the integration tool read. A failure is `fmi2Error` (FMI 2.0 has no way to repeat this call, so there is no `fmi2Discard`)
 - **Data files are read in the initialization**: A model reads its resources in its initialize function. A file that is missing or invalid fails this call (or an earlier read in initialization mode), and the log names the file by its full path
-- **States and fixed parameters are frozen**: After this call, states and parameters declared as `VAR_FIXED` can no longer be set
-- **Finite start**: The states, and the Real outputs and local variables, must be finite at the start; the master starts from them, and every step from a non-finite start would be discarded
+- **States and fixed parameters are frozen**: After this call, states, discrete states and parameters declared as `VAR_FIXED` can no longer be set
+- **Finite start**: The states, the Real discrete states, and the Real outputs and local variables, must be finite at the start; the master starts from them, and every step from a non-finite start would be discarded
 - **Parameter values are checked by the model**: A model refuses values its equations cannot run with in its initialize function, e.g. `thermal_mass` with R = 0 (the bounds `min`/`max` include their limits)
 - **Finalization point**: After this call, `fmi2EnterInitializationMode` cannot be called again without calling `fmi2Reset` first
 - **Ready for stepping**: Integration tool typically reads initial outputs immediately after this call, then begins the simulation loop
@@ -646,7 +646,7 @@ All access functions below work the same way:
 | Parameter (`VAR_TUNABLE`, default) | Instantiated, Initialization Mode, Step Complete |
 | Parameter (`VAR_FIXED`) | Instantiated, Initialization Mode |
 | State | Instantiated, Initialization Mode |
-| State with `initial="approx"` | Instantiated |
+| State or discrete state with `initial="approx"` | Instantiated |
 | Calculated parameter | Never |
 | Output | Never |
 | Local variable | Never |
@@ -669,7 +669,7 @@ Integration tools should always look up value references by variable name in the
 
 ### fmi2SetReal
 
-Sets real-valued variables (parameters, inputs, states).
+Sets real-valued variables (parameters, inputs, states, discrete states).
 
 #### Signature
 ```c
@@ -694,7 +694,7 @@ Sets one or more real-valued variables by their value references. This is the pr
 | Status | Condition |
 |--------|-----------|
 | `fmi2OK` | All variables set successfully |
-| `fmi2Error` | NULL component, call not allowed in the current state, invalid arrays, unknown value reference, variable is not of type Real, variable is an output or a local variable, or variable is a state or fixed parameter and the initialization has finished |
+| `fmi2Error` | NULL component, call not allowed in the current state, invalid arrays, unknown value reference, variable is not of type Real, variable is an output or a local variable, or variable is a state, a discrete state or a fixed parameter and the initialization has finished |
 
 #### FMI State Requirements
 **Can be called in**: **Instantiated**, **Initialization Mode**, **Step Complete**
@@ -740,7 +740,7 @@ status = fmi2SetReal(fmu, &VR_x, 1, &x0);  // Returns fmi2Error
 #### Notes
 - **Bulk operations**: Arrays allow setting multiple variables in one call for efficiency
 - **Model independent**: The function only uses the variable table of the model definition; see [Value References](#value-references)
-- **States are initial conditions**: A state can be set until `fmi2ExitInitializationMode`. Afterwards the states are owned by the integrator
+- **States are initial conditions**: A state can be set until `fmi2ExitInitializationMode`. Afterwards the states are owned by the integrator, and the discrete states, which are set the same way, by the model's discrete update
 - **nvr=0 is valid**: Calling with empty arrays is a no-op, not an error
 - **Error handling**: Returns error on the first invalid value reference (fail-fast pattern). Variables earlier in the array have already been set
 
@@ -748,7 +748,7 @@ status = fmi2SetReal(fmu, &VR_x, 1, &x0);  // Returns fmi2Error
 
 ### fmi2GetReal
 
-Reads real-valued variables (parameters, inputs, outputs, states).
+Reads real-valued variables (parameters, inputs, outputs, states, discrete states).
 
 #### Signature
 ```c
@@ -1054,7 +1054,7 @@ The heart of co-simulation - advances the FMU's internal state from time `t` to 
 |--------|-----------|
 | `fmi2OK` | Step completed successfully |
 | `fmi2Warning` | Step completed, but `currentCommunicationPoint` differed from the FMU's internal clock by more than rounding (still within the tolerance). The FMU continued from `currentCommunicationPoint` (see [Time Validation](#time-validation)) |
-| `fmi2Discard` | The integration failed numerically (a state, a Real output or a Real local variable became NaN or infinite; with `DORMAND_PRINCE_5` and `ROS34PW2` also when the step size would have to fall below what the time can resolve, or the derivatives (with `ROS34PW2` also the Jacobian or the time derivative) at the start of a step are not finite; with `BACKWARD_EULER` when Newton's method does not converge). The FMU was rolled back to `currentCommunicationPoint` |
+| `fmi2Discard` | The integration failed numerically (a state, a Real output, a Real local variable or a Real discrete state became NaN or infinite, or the model's discrete update reported a numerical failure; with `DORMAND_PRINCE_5` and `ROS34PW2` also when the step size would have to fall below what the time can resolve, or the derivatives (with `ROS34PW2` also the Jacobian or the time derivative) at the start of a step are not finite; with `BACKWARD_EULER` when Newton's method does not converge). The FMU was rolled back to `currentCommunicationPoint` |
 | `fmi2Error` | Invalid component, wrong state, step size not finite or not positive, time inconsistency, step ends behind the stop time, or the integrator took another step than allowed or left `model->time` at another time than the end of the sub-step (see [Algorithm](#algorithm-sub-stepping-for-numerical-stability)) |
 
 #### FMI State Requirements
@@ -1077,7 +1077,7 @@ The step is computed by `simulateTo()` (`include/simulation.h`), the FMI-indepen
 
 2. **Remember the communication point**:
    - The internal clock is set to `currentCommunicationPoint` (see [Time Validation](#time-validation))
-   - The model data (time, tolerance, variables, states, derivatives, internals, initial guesses, integrator state) are copied into a buffer that was allocated with the instance (`model->stepStart`), so nothing is allocated during the step
+   - The model data (time, tolerance, variables, states, derivatives, internals, initial guesses, integrator state, discrete states, index of the next sample hit) are copied into a buffer that was allocated with the instance (`model->stepStart`), so nothing is allocated during the step
 
 3. **Execute sub-steps**:
    - Take `numberOfSteps` steps of size `actualStepSize`
@@ -1094,6 +1094,11 @@ The step is computed by `simulateTo()` (`include/simulation.h`), the FMI-indepen
    - With `DORMAND_PRINCE_5` the derivatives at the end of a sub-step are those at the start of the next, so they are evaluated once per communication step, at its start
    - If the step would have to be shorter than `1e-14 * max(1, |t|)` (the resolution of the time), or the sub-steps do not reach `tEnd` within 10^9 steps, the integration has failed: the model data are restored and the function returns `fmi2Discard`. A short communication step is never such a failure: its sub-step is taken as it is
 
+   **With sample hits** (a model with a discrete update, at `t_k = sampleOffset + k * sampleTime`) the interval is cut at every hit before `tEnd`, and each part is divided into sub-steps as above, so no sub-step spans a hit. At a hit the outputs and local variables are computed first, then the model's discrete update runs, then the integration continues from the hit:
+   - A hit at `currentCommunicationPoint` is processed first, with the inputs the master set there. A hit at `tEnd` is left to the next step, so the outputs at `tEnd` show the discrete states before its update. A hit counts as being at one of these points within `1e-9 * sampleTime` (or rounding), which absorbs the rounding of a master that adds up its step sizes
+   - The index of the next hit is part of the model data, so every hit is processed exactly once, also after `fmi2SetFMUstate`; the first step after `fmi2Instantiate` or `fmi2Reset` processes a hit at the start time
+   - If the update reports an error, the function fails with `fmi2Error`; if it reports a numerical failure, or a Real discrete state is NaN or infinite after it, the model data are restored and the function returns `fmi2Discard`
+
 4. **Update time and outputs** (only if all sub-steps succeeded):
    - Set the internal clock (`model->time`) to `tEnd` exactly
    - Compute outputs from final state, so they are evaluated exactly at the communication point
@@ -1105,7 +1110,7 @@ The step is computed by `simulateTo()` (`include/simulation.h`), the FMI-indepen
 
 #### Discarded Steps
 
-FMI 2.0.5 (section 4.2.2) lets a slave report with `fmi2Discard` that it could not compute the whole communication step. This FMU does so on numerical failure only, never to stop at an event. Numerical failure means that a state becomes NaN or infinite during a sub-step, that a Real output or a Real local variable is NaN or infinite at the end of the step, with step-size control, that the step size would have to fall below what the time can resolve, or, with `BACKWARD_EULER`, that Newton's method does not converge. Outputs that are computed between steps (when they are read after a set, or in `fmi2ExitInitializationMode`) are not checked; the next step then discards. The FMU always rolls back to `currentCommunicationPoint`, so the master sees:
+FMI 2.0.5 (section 4.2.2) lets a slave report with `fmi2Discard` that it could not compute the whole communication step. This FMU does so on numerical failure only, never to stop at an event. Numerical failure means that a state becomes NaN or infinite during a sub-step, that the model's discrete update reports one or leaves a Real discrete state NaN or infinite, that a Real output or a Real local variable is NaN or infinite at the end of the step, with step-size control, that the step size would have to fall below what the time can resolve, or, with `BACKWARD_EULER`, that Newton's method does not converge. Outputs that are computed between steps (when they are read after a set, or in `fmi2ExitInitializationMode`) are not checked; the next step then discards. The FMU always rolls back to `currentCommunicationPoint`, so the master sees:
 
 | Query | Answer after a discarded step |
 |-------|-------------------------------|
@@ -1216,7 +1221,7 @@ fmi2FreeInstance(fmu);
 - **Zero-order hold assumption**: Inputs are assumed constant during each communication step (FMI standard)
 - **Outputs computed once**: After all sub-steps complete, not after each internal step
 - **maxStepSize configurable**: Field of the model definition in the model's `variables.c`
-- **Divergence discards the step**: A step that produces NaN or infinite states, Real outputs or Real local variables returns `fmi2Discard` and rolls the FMU back to the communication point (see [Discarded Steps](#discarded-steps)). Continue with `fmi2SetFMUstate`, `fmi2Reset` or `fmi2Terminate`
+- **Divergence discards the step**: A step that produces NaN or infinite states, Real discrete states, Real outputs or Real local variables returns `fmi2Discard` and rolls the FMU back to the communication point (see [Discarded Steps](#discarded-steps)). Continue with `fmi2SetFMUstate`, `fmi2Reset` or `fmi2Terminate`
 - **Never pending**: The function returns `fmi2OK`, `fmi2Warning`, `fmi2Discard` or `fmi2Error`, never `fmi2Pending`
 - **Synchronous only**: Blocks until computation completes (`noSetFMUStatePriorToCurrentPoint` ignored)
 - **Step size within DoStep**: Equal sub-steps of at most `maxStepSize` with the fixed-step methods (`FORWARD_EULER`, `RUNGE_KUTTA_4`, `BACKWARD_EULER`); sub-steps chosen from the tolerance, of at most `maxStepSize`, with the adaptive ones (`DORMAND_PRINCE_5`, `ROS34PW2`)
@@ -1299,7 +1304,7 @@ if (fmi2GetRealStatus(fmu, fmi2LastSuccessfulTime, &lastTime) == fmi2OK) {
 
 Functions for taking a snapshot of the FMU and returning to it later (capability flags `canGetAndSetFMUstate` and `canSerializeFMUstate`). Typical uses are step rejection in a master algorithm, repeating a simulation from an intermediate point and saving a simulation to disk.
 
-A snapshot contains everything that changes during a simulation: all variables (parameters, inputs, outputs, local variables, states), the model's unpublished internals, the initial guesses of the states that every initialization starts from, the internal clock, the experiment settings and the state of the FMU state machine. Instance name, callbacks and log level belong to the instance and are not part of it.
+A snapshot contains everything that changes during a simulation: all variables (parameters, inputs, outputs, local variables, states, discrete states), the model's unpublished internals, the initial guesses of the states and discrete states that every initialization starts from, the index of the next sample hit, the internal clock, the experiment settings and the state of the FMU state machine. Instance name, callbacks and log level belong to the instance and are not part of it.
 
 ### fmi2GetFMUstate
 
@@ -1354,7 +1359,7 @@ fmi2FreeFMUstate(fmu, &snapshot);
 - **The snapshot belongs to the caller**: It is not freed by `fmi2FreeInstance`. Free it with `fmi2FreeFMUstate`
 - **Initialize the pointer with NULL**: An uninitialized `fmi2FMUstate` would be taken for an existing snapshot
 - **One block of memory**: A snapshot is a single allocation without pointers. All snapshots of a model have the same size, which is why an existing one can be reused
-- **Contents**: the experiment (start and stop time), the state machine and all model data: the model's time, relative tolerance, parameters, inputs, outputs, states and state derivatives, and the state of the integrator (e.g. the step size `DORMAND_PRINCE_5` suggested last), so a restored FMU continues with the same steps
+- **Contents**: the experiment (start and stop time), the state machine and all model data: the model's time, relative tolerance, parameters, inputs, outputs, states and state derivatives, discrete states and the index of the next sample hit, and the state of the integrator (e.g. the step size `DORMAND_PRINCE_5` suggested last), so a restored FMU continues with the same steps
 
 ---
 
@@ -1679,7 +1684,7 @@ This function is the preferred alternative to destroying and recreating the FMU 
 | Category | Behavior |
 |----------|----------|
 | Experiment | `startTime`, `stopTime`, `time` → `0.0`, no stop time defined |
-| Parameters, inputs, states | Back to the start values of the model's variable table |
+| Parameters, inputs, states, discrete states | Back to the start values of the model's variable table; the first step after the new initialization processes a sample hit at the start time again |
 | Outputs | All zeroed and marked as stale (computed again when read and in `fmi2ExitInitializationMode`) |
 | State derivatives | All zeroed |
 | Function pointers | Re-bound from the model definition |

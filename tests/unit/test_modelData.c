@@ -1,3 +1,5 @@
+#include <math.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include "unity.h"
@@ -74,6 +76,45 @@ static const modelDefinition WITH_INTEGRATOR_STATE = {
     .getStateDerivatives = stateEquation,
     .getOutputs          = outputEquation,
     .integrator          = &WITH_STATE,
+};
+
+/* A model with discrete states of every type: without an update (not
+   sampled) and with one (sampled) */
+typedef struct { double held; int count; bool armed; } DiscreteStates;
+
+static simStatus discreteUpdate(modelInstance* m) { (void)m; return SIM_OK; }
+
+static const modelVariable DISCRETE_VARIABLES[] = {
+    { STATE(x1),             .start = 4.0 },
+    { STATE(x2),             .start = -1.0 },
+    { DISCRETE_STATE(held),  .start = 0.5 },
+    { DISCRETE_STATE(count), .start = 7 },
+    { DISCRETE_STATE(armed), .start = 1 },
+};
+
+static const modelDefinition WITH_DISCRETE_STATES = {
+    .name                 = "test_model_with_discrete_states",
+    .variables            = DISCRETE_VARIABLES,
+    .numberOfVariables    = ARRAY_LEN(DISCRETE_VARIABLES),
+    .sizeOfDiscreteStates = sizeof(DiscreteStates),
+    .numberOfStates       = NUMBER_OF_DOUBLES(States),
+    .getStateDerivatives  = stateEquation,
+    .getOutputs           = outputEquation,
+    .integrator           = &FORWARD_EULER,
+};
+
+static const modelDefinition SAMPLED = {
+    .name                 = "test_model_sampled",
+    .variables            = DISCRETE_VARIABLES,
+    .numberOfVariables    = ARRAY_LEN(DISCRETE_VARIABLES),
+    .sizeOfDiscreteStates = sizeof(DiscreteStates),
+    .numberOfStates       = NUMBER_OF_DOUBLES(States),
+    .getStateDerivatives  = stateEquation,
+    .getOutputs           = outputEquation,
+    .integrator           = &FORWARD_EULER,
+    .discreteUpdate       = discreteUpdate,
+    .sampleTime           = 0.1,
+    .sampleOffset         = 0.05,
 };
 
 static modelInstance* model;
@@ -338,6 +379,107 @@ void test_integratorWithoutState_hasNoIntegratorState(void) {
     TEST_ASSERT_NULL(model->integratorState);
 }
 
+void test_modelDataSize_includesTheDiscreteStatesAndTheirGuesses(void) {
+    /* the blocks of ONLY_STATES, then the discrete states and their initial guesses */
+    TEST_ASSERT_EQUAL_size_t(modelDataSize(&ONLY_STATES) + 2 * sizeof(DiscreteStates),
+                             modelDataSize(&WITH_DISCRETE_STATES));
+}
+
+void test_modelDataSize_includesTheSampleClock_onlyForASampledModel(void) {
+    modelDefinition withoutSampleTime = SAMPLED;
+    withoutSampleTime.sampleTime = 0.0;
+
+    TEST_ASSERT_TRUE(modelIsSampled(&SAMPLED));
+    TEST_ASSERT_FALSE(modelIsSampled(&WITH_DISCRETE_STATES));
+    TEST_ASSERT_FALSE(modelIsSampled(&withoutSampleTime));
+    TEST_ASSERT_FALSE(modelIsSampled(NULL));
+    TEST_ASSERT_EQUAL_size_t(modelDataSize(&WITH_DISCRETE_STATES) + sizeof(int64_t) + sizeof(bool),
+                             modelDataSize(&SAMPLED));
+    TEST_ASSERT_EQUAL_size_t(modelDataSize(&WITH_DISCRETE_STATES), modelDataSize(&withoutSampleTime));
+}
+
+void test_discreteStates_andTheSampleIndex_arePartOfTheModelData(void) {
+    modelInstance* m = newModel(&SAMPLED);
+    void* data = malloc(modelDataSize(&SAMPLED));
+    DiscreteStates* xd = m->discreteStates;
+    DiscreteStates* guess = m->discreteInitialGuess;
+
+    xd->held = 9.5;
+    xd->count = 3;
+    xd->armed = false;
+    guess->held = 8.5;
+    guess->count = 2;
+    m->states[1] = 93.0;
+    m->nextSampleIndex = 42;
+    m->hasSampleIndex = true;
+    saveModelData(m, data);
+    resetModel(m);
+    restoreModelData(m, data);
+
+    TEST_ASSERT_EQUAL_DOUBLE(9.5, xd->held);
+    TEST_ASSERT_EQUAL_INT(3, xd->count);
+    TEST_ASSERT_FALSE(xd->armed);
+    TEST_ASSERT_EQUAL_DOUBLE(8.5, guess->held);
+    TEST_ASSERT_EQUAL_INT(2, guess->count);
+    TEST_ASSERT_EQUAL_DOUBLE(93.0, m->states[1]);
+    TEST_ASSERT_EQUAL_INT64(42, m->nextSampleIndex);
+    TEST_ASSERT_TRUE(m->hasSampleIndex);
+
+    free(data);
+    freeModel(m);
+}
+
+void test_resetModel_startsTheDiscreteStates_andForgetsTheSampleIndex(void) {
+    modelInstance* m = newModel(&SAMPLED);
+    DiscreteStates* xd = m->discreteStates;
+    DiscreteStates* guess = m->discreteInitialGuess;
+
+    xd->held = 9.5;
+    xd->count = 3;
+    xd->armed = false;
+    guess->count = 2;
+    m->nextSampleIndex = 42;
+    m->hasSampleIndex = true;
+    resetModel(m);
+
+    TEST_ASSERT_EQUAL_PTR(xd, m->discreteStates);  /* set in place */
+    TEST_ASSERT_EQUAL_DOUBLE(0.5, xd->held);
+    TEST_ASSERT_EQUAL_INT(7, xd->count);
+    TEST_ASSERT_TRUE(xd->armed);
+    TEST_ASSERT_EQUAL_INT(0, guess->count);
+    TEST_ASSERT_EQUAL_INT64(0, m->nextSampleIndex);
+    TEST_ASSERT_FALSE(m->hasSampleIndex);
+
+    freeModel(m);
+}
+
+void test_modelVariableAddress_findsTheDiscreteStates(void) {
+    modelInstance* m = newModel(&WITH_DISCRETE_STATES);
+
+    TEST_ASSERT_EQUAL_PTR((char*)m->discreteStates + offsetof(DiscreteStates, count), modelVariableAddress(m, 3));
+
+    freeModel(m);
+}
+
+void test_modelFirstNonFiniteDiscreteState_findsARealDiscreteState(void) {
+    modelInstance* m = newModel(&WITH_DISCRETE_STATES);
+    DiscreteStates* xd = m->discreteStates;
+
+    TEST_ASSERT_EQUAL_size_t(ARRAY_LEN(DISCRETE_VARIABLES), modelFirstNonFiniteDiscreteState(m));
+    xd->held = NAN;
+    TEST_ASSERT_EQUAL_size_t(2, modelFirstNonFiniteDiscreteState(m));
+    xd->held = -INFINITY;
+    TEST_ASSERT_EQUAL_size_t(2, modelFirstNonFiniteDiscreteState(m));
+
+    freeModel(m);
+}
+
+void test_modelWithoutDiscreteStates_hasNoDiscreteStateBlocks(void) {
+    TEST_ASSERT_NULL(model->discreteStates);
+    TEST_ASSERT_NULL(model->discreteInitialGuess);
+    TEST_ASSERT_EQUAL_size_t(ARRAY_LEN(VARIABLES), modelFirstNonFiniteDiscreteState(model));
+}
+
 void test_modelData_handlesNull(void) {
     saveModelData(NULL, buffer);
     saveModelData(model, NULL);
@@ -396,7 +538,7 @@ void test_modelDataLayoutHash_changesWithEveryPartOfTheLayout(void) {
     size_t mode = variableIndex("mode");
 
     /* each variant changes one part of the layout of DEFINITION */
-    for (int variant = 0; variant < 6; variant++) {
+    for (int variant = 0; variant < 8; variant++) {
         modelVariable variables[ARRAY_LEN(VARIABLES)];
         memcpy(variables, VARIABLES, sizeof(VARIABLES));
         modelDefinition changed = DEFINITION;
@@ -408,6 +550,8 @@ void test_modelDataLayoutHash_changesWithEveryPartOfTheLayout(void) {
             case 3: variables[mode].size = 2 * sizeof(int); break;
             case 4: changed.sizeOfInternals += sizeof(double); break;
             case 5: changed.integrator = &WITH_STATE; break;
+            case 6: changed.sizeOfDiscreteStates = sizeof(double); break;
+            case 7: changed.discreteUpdate = discreteUpdate; changed.sampleTime = 0.1; break;
         }
         TEST_ASSERT_NOT_EQUAL_UINT32_MESSAGE(original, modelDataLayoutHash(&changed), "a changed layout");
     }
@@ -434,6 +578,13 @@ int main(void) {
     RUN_TEST(test_integratorState_isPartOfTheModelData);
     RUN_TEST(test_resetModel_zeroesTheIntegratorState);
     RUN_TEST(test_integratorWithoutState_hasNoIntegratorState);
+    RUN_TEST(test_modelDataSize_includesTheDiscreteStatesAndTheirGuesses);
+    RUN_TEST(test_modelDataSize_includesTheSampleClock_onlyForASampledModel);
+    RUN_TEST(test_discreteStates_andTheSampleIndex_arePartOfTheModelData);
+    RUN_TEST(test_resetModel_startsTheDiscreteStates_andForgetsTheSampleIndex);
+    RUN_TEST(test_modelVariableAddress_findsTheDiscreteStates);
+    RUN_TEST(test_modelFirstNonFiniteDiscreteState_findsARealDiscreteState);
+    RUN_TEST(test_modelWithoutDiscreteStates_hasNoDiscreteStateBlocks);
     RUN_TEST(test_modelData_handlesNull);
     RUN_TEST(test_modelDataLayoutHash_tellsMovedVariablesApart);
     RUN_TEST(test_modelDataLayoutHash_isTheSameForAnEqualLayout);

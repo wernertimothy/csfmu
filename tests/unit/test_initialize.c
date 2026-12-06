@@ -11,6 +11,7 @@
 
 typedef struct { double gain; double twice; } Params;
 typedef struct { double x; double y; } States;
+typedef struct { int level; double held; } DiscreteStates;
 typedef struct { int initializeCalls; double twiceSeenByInitialize; } Internals;
 
 /* What the test model's initialize function returns */
@@ -25,16 +26,19 @@ static void calculateParameters(modelInstance* m)
     p->twice = 2.0 * p->gain;
 }
 
-/* Moves the guess x by 1 from wherever it starts, so a call that does not
-   start from the guess moves it further; leaves y (initial = exact) alone */
+/* Moves the guesses x and level by 1 from wherever they start, so a call
+   that does not start from the guesses moves them further; leaves y and held
+   (initial = exact) alone */
 static simStatus initialize(modelInstance* m)
 {
     const Params* p = m->params;
     Internals* internals = m->internals;
+    DiscreteStates* xd = m->discreteStates;
 
     internals->initializeCalls++;
     internals->twiceSeenByInitialize = p->twice;
     m->states[0] += 1.0;
+    xd->level += 1;
 
     if (initializeResult == SIM_ERROR) {
         return modelError(m, "gain %g is not allowed", p->gain);
@@ -47,6 +51,8 @@ static const modelVariable VARIABLES[] = {
     { CALCULATED_PARAM(twice) },
     { STATE(x),               .initial = VAR_APPROX },
     { STATE(y) },
+    { DISCRETE_STATE(level),  .initial = VAR_APPROX },
+    { DISCRETE_STATE(held) },
 };
 
 static const modelDefinition DEFINITION = {
@@ -55,6 +61,7 @@ static const modelDefinition DEFINITION = {
     .numberOfVariables   = ARRAY_LEN(VARIABLES),
     .sizeOfParams        = sizeof(Params),
     .sizeOfInternals     = sizeof(Internals),
+    .sizeOfDiscreteStates = sizeof(DiscreteStates),
     .numberOfStates      = NUMBER_OF_DOUBLES(States),
     .getStateDerivatives = stateEquation,
     .getOutputs          = outputEquation,
@@ -70,6 +77,7 @@ static const modelDefinition WITHOUT_HOOKS = {
     .numberOfVariables   = ARRAY_LEN(VARIABLES),
     .sizeOfParams        = sizeof(Params),
     .sizeOfInternals     = sizeof(Internals),
+    .sizeOfDiscreteStates = sizeof(DiscreteStates),
     .numberOfStates      = NUMBER_OF_DOUBLES(States),
     .getStateDerivatives = stateEquation,
     .getOutputs          = outputEquation,
@@ -174,6 +182,44 @@ void test_initializeModel_keepsTheGuessesAfterAFailure(void)
     TEST_ASSERT_EQUAL_INT(SIM_OK, initializeModel(model));
 
     TEST_ASSERT_EQUAL_DOUBLE(4.0, model->states[0]);
+}
+
+void test_initializeModel_startsEveryLaterCallFromTheDiscreteGuess(void)
+{
+    DiscreteStates* xd = model->discreteStates;
+    xd->level = 3;
+
+    TEST_ASSERT_EQUAL_INT(SIM_OK, initializeModel(model));
+    TEST_ASSERT_EQUAL_INT(SIM_OK, initializeModel(model));
+    TEST_ASSERT_EQUAL_INT(SIM_OK, initializeModel(model));
+
+    TEST_ASSERT_EQUAL_INT(4, xd->level);  /* not 6 */
+}
+
+void test_initializeModel_keepsTheExactDiscreteStatesTheCallerSet(void)
+{
+    DiscreteStates* xd = model->discreteStates;
+
+    TEST_ASSERT_EQUAL_INT(SIM_OK, initializeModel(model));
+    xd->held = 7.0;  /* held has initial = exact: the caller may still set it */
+
+    TEST_ASSERT_EQUAL_INT(SIM_OK, initializeModel(model));
+
+    TEST_ASSERT_EQUAL_DOUBLE(7.0, xd->held);
+}
+
+void test_beginInitialization_takesNewDiscreteGuesses(void)
+{
+    DiscreteStates* xd = model->discreteStates;
+
+    TEST_ASSERT_EQUAL_INT(SIM_OK, initializeModel(model));
+    beginInitialization(model);
+    xd->level = 10;
+
+    TEST_ASSERT_EQUAL_INT(SIM_OK, initializeModel(model));
+    TEST_ASSERT_EQUAL_INT(SIM_OK, initializeModel(model));
+
+    TEST_ASSERT_EQUAL_INT(11, xd->level);
 }
 
 void test_beginInitialization_takesNewGuesses(void)
@@ -282,6 +328,9 @@ int main(void)
     RUN_TEST(test_initializeModel_startsEveryLaterCallFromTheGuess);
     RUN_TEST(test_initializeModel_keepsTheExactStatesTheCallerSet);
     RUN_TEST(test_initializeModel_keepsTheGuessesAfterAFailure);
+    RUN_TEST(test_initializeModel_startsEveryLaterCallFromTheDiscreteGuess);
+    RUN_TEST(test_initializeModel_keepsTheExactDiscreteStatesTheCallerSet);
+    RUN_TEST(test_beginInitialization_takesNewDiscreteGuesses);
     RUN_TEST(test_beginInitialization_takesNewGuesses);
     RUN_TEST(test_resetModel_forgetsTheGuesses);
     RUN_TEST(test_beginInitialization_handlesNull);

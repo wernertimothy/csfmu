@@ -32,7 +32,7 @@ The master runs the FMU through its FMI 2.0 interface, the same way any other im
 1. `fmi2SetupExperiment` with the start time, the stop time and, if given, the tolerance
 2. the values of `--set` for parameters and states
 3. `fmi2EnterInitializationMode`, the values of `--set` for inputs, the inputs of the start time, then `fmi2ExitInitializationMode`
-4. at every communication point **t<sub>k</sub>**: read the outputs, states and local variables, take the inputs of **t<sub>k</sub>** from the input file, record the row, set the inputs of **t<sub>k</sub>**, then `fmi2DoStep` to **t<sub>k+1</sub>**
+4. at every communication point **t<sub>k</sub>**: read the outputs, states, discrete states and local variables, take the inputs of **t<sub>k</sub>** from the input file, record the row, set the inputs of **t<sub>k</sub>**, then `fmi2DoStep` to **t<sub>k+1</sub>**
 5. `fmi2Terminate` after the last row
 
 The inputs are set in initialization mode: before it, a master may set start and guess values only, which are the values of parameters and states (FMI 2.0.5, section 4.2.4). An input row of the start time wins over a `--set` value of the same input.
@@ -92,7 +92,7 @@ time,u,y,x
 ## Result file
 
 The result file has a header row with `time` and the names of the recorded variables, then one row per communication point.
-It records every variable that can change during a simulation: the inputs, the outputs, the states and the local variables, in the order of the `modelDescription.xml`.
+It records every variable that can change during a simulation: the inputs, the outputs, the states, the discrete states and the local variables, in the order of the `modelDescription.xml`.
 Parameters and calculated parameters stay constant and are not recorded.
 
 Every value is written exactly:

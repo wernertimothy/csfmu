@@ -14,6 +14,12 @@
    as a fraction of the step size h (beyond rounding, see timeRoundingTolerance()) */
 #define INTEGRATOR_TIME_FRACTION 1e-6
 
+/* A sample hit within this fraction of the sample time (or within rounding,
+   if that is more) of a point in time counts as being at that point: at the
+   start of a call it is processed there, at the end it is left to the next
+   call. It absorbs the rounding of masters that add up their step sizes */
+#define SAMPLE_HIT_FRACTION 1e-9
+
 double timeRoundingTolerance(double time)
 {
     return 8.0 * DBL_EPSILON * fmax(1.0, fabs(time));
@@ -191,6 +197,127 @@ static simStatus integrateAdaptive(modelInstance* model, double start, double tE
 }
 
 /**
+ * Cuts the interval [start, end] into integration steps as the model's
+ * integrator needs them (see simulateTo() in simulation.h): fixed-step
+ * methods into N equal steps of at most maxStepSize, adaptive methods as
+ * their error estimate allows. Every part between two sample hits is such an
+ * interval of its own; without sample hits the whole interval is one
+ */
+static simStatus integrateInterval(modelInstance* model, double start, double end)
+{
+    if (model->integrator->adaptive) {
+        return integrateAdaptive(model, start, end);
+    }
+
+    double length = end - start;
+    double numberOfSteps = 0.0;
+    if (length > 0.0) {
+        numberOfSteps = fmax(1.0, ceil(length / model->def->maxStepSize - SUBSTEP_TOLERANCE));
+    }
+    double stepSize = (numberOfSteps > 0.0) ? length / numberOfSteps : 0.0;
+    return integrateFixed(model, start, numberOfSteps, stepSize);
+}
+
+/**
+ * Time of the sample hit with index k, computed from the integer k so that
+ * rounding does not add up
+ */
+static double sampleHitTime(const modelDefinition* def, int64_t k)
+{
+    return def->sampleOffset + (double)k * def->sampleTime;
+}
+
+/**
+ * Distance within which a sample hit counts as being at the given time
+ */
+static double sampleHitTolerance(const modelDefinition* def, double time)
+{
+    return fmax(SAMPLE_HIT_FRACTION * def->sampleTime, timeRoundingTolerance(time));
+}
+
+/**
+ * Index of the first sample hit that is not before the given time (up to the
+ * tolerance). The division gives it up to rounding; the loops correct that.
+ * The caller has checked that the time resolves the sample time, so the
+ * quotient fits into int64_t (it is below 1 / (16 * DBL_EPSILON) + 1)
+ */
+static int64_t firstSampleIndex(const modelDefinition* def, double time)
+{
+    double earliest = time - sampleHitTolerance(def, time);
+    int64_t k = (int64_t)ceil((time - def->sampleOffset) / def->sampleTime);
+    while (sampleHitTime(def, k - 1) >= earliest) {
+        k--;
+    }
+    while (sampleHitTime(def, k) < earliest) {
+        k++;
+    }
+    return k;
+}
+
+/**
+ * Processes the sample hit model->nextSampleIndex at model->time: the outputs
+ * and locals with the values before the update (which the update may read),
+ * then the model's discrete update. A failed update ends the simulation like
+ * a failed integration step (SIM_DISCARD rolls back to the start of the call)
+ */
+static simStatus processSampleHit(modelInstance* model)
+{
+    const modelDefinition* def = model->def;
+    double hitTime = model->time;
+
+    model->getOutputs(model);
+
+    simStatus status = def->discreteUpdate(model);
+    if (status != SIM_OK) {
+        if (model->message[0] == '\0') {
+            const char* format = "The discrete update at t = %.16g failed.";
+            if (status == SIM_DISCARD) {
+                modelDiscard(model, format, hitTime);
+            } else {
+                modelError(model, format, hitTime);
+            }
+        }
+        return endFailed(model, status);
+    }
+
+    size_t failed = modelFirstNonFiniteDiscreteState(model);
+    if (failed < def->numberOfVariables) {
+        restoreModelData(model, model->stepStart);
+        return modelDiscard(model, "Discrete state '%s' is not finite at t = %.16g.", def->variables[failed].name,
+                            hitTime);
+    }
+
+    model->nextSampleIndex++;
+    return SIM_OK;
+}
+
+/**
+ * Checks the sample time of a model with a discrete update for a simulation
+ * from start to tEnd. Returns SIM_OK or the result of modelError()
+ */
+static simStatus checkSampling(modelInstance* model, double start, double tEnd)
+{
+    const modelDefinition* def = model->def;
+
+    if (!(isfinite(def->sampleTime) && def->sampleTime > 0.0)) {
+        return modelError(model, "The model has a discreteUpdate, but its sampleTime %.16g is not greater than 0 "
+                                 "and finite.", def->sampleTime);
+    }
+    if (!(isfinite(def->sampleOffset) && def->sampleOffset >= 0.0 && def->sampleOffset < def->sampleTime)) {
+        return modelError(model, "The sampleOffset %.16g of the model is not in [0, sampleTime = %.16g).",
+                          def->sampleOffset, def->sampleTime);
+    }
+
+    /* Two hits must not be equal within the tolerance */
+    double latest = fmax(fabs(start), fabs(tEnd));
+    if (!(2.0 * sampleHitTolerance(def, latest) < def->sampleTime)) {
+        return modelError(model, "The time %.16g is too large to resolve the sample time %.16g.", latest,
+                          def->sampleTime);
+    }
+    return SIM_OK;
+}
+
+/**
  * Implementation notes for simulateTo():
  * - All checks that can refuse the call come before saveModelData(), so a
  *   refused call changes nothing. The number of steps of at most maxStepSize
@@ -200,6 +327,16 @@ static simStatus integrateAdaptive(modelInstance* model, double start, double tE
  * - The integrator contract is a programming error when broken (SIM_ERROR,
  *   no rollback), a non-finite state or result a numerical one (SIM_DISCARD,
  *   rollback to the start)
+ * - Sample hits: the index of the next hit is set before saveModelData(), so
+ *   a rollback keeps it. A hit within the tolerance of the start (or one the
+ *   clock has already passed, e.g. after a master's clock that differs from
+ *   the model's within the wrapper's tolerance) is processed without
+ *   integrating; a hit within the tolerance of tEnd is left to the next call.
+ *   The integration then ends exactly at every hit, which is also where the
+ *   next part starts (the clock is set to the hit, not to the integrator's
+ *   time). Without a discrete update there is one part from the start to
+ *   tEnd, cut into steps with the same arithmetic as before sample hits
+ *   existed, so such models give the same results bit for bit
  */
 simStatus simulateTo(modelInstance* model, double tEnd)
 {
@@ -222,23 +359,64 @@ simStatus simulateTo(modelInstance* model, double tEnd)
     }
 
     double length = tEnd - start;
-    double numberOfSteps = 0.0;
     if (length > 0.0) {
-        numberOfSteps = fmax(1.0, ceil(length / def->maxStepSize - SUBSTEP_TOLERANCE));
+        double numberOfSteps = fmax(1.0, ceil(length / def->maxStepSize - SUBSTEP_TOLERANCE));
         if (numberOfSteps > MAX_NUMBER_OF_SUBSTEPS) {
             return modelError(model, "The step from t = %.16g to t = %.16g needs more than %.0f integration steps "
                                      "of at most maxStepSize = %.16g.", start, tEnd, MAX_NUMBER_OF_SUBSTEPS,
                               def->maxStepSize);
         }
     }
-    double stepSize = (numberOfSteps > 0.0) ? length / numberOfSteps : 0.0;
+
+    bool sampled = def->discreteUpdate != NULL;
+    int64_t nextSample = 0;
+    if (sampled) {
+        simStatus status = checkSampling(model, start, tEnd);
+        if (status != SIM_OK) {
+            return status;
+        }
+
+        /* The hits before the end are processed in this call, and each one ends
+           an integration interval: their number is bounded like the steps */
+        nextSample = model->hasSampleIndex ? model->nextSampleIndex : firstSampleIndex(def, start);
+        double firstHit = sampleHitTime(def, nextSample);
+        double lastHit = tEnd - sampleHitTolerance(def, tEnd);
+        if (firstHit < lastHit && floor((lastHit - firstHit) / def->sampleTime) + 1.0 > MAX_NUMBER_OF_SUBSTEPS) {
+            return modelError(model, "The step from t = %.16g to t = %.16g passes more than %.0f sample hits of "
+                                     "sampleTime = %.16g.", start, tEnd, MAX_NUMBER_OF_SUBSTEPS, def->sampleTime);
+        }
+    }
+
+    /* The first call finds the next sample hit from its start time */
+    if (sampled && !model->hasSampleIndex) {
+        model->nextSampleIndex = nextSample;
+        model->hasSampleIndex = true;
+    }
 
     /* Remember the start to roll back a failed step */
     saveModelData(model, model->stepStart);
 
-    simStatus status = integrator->adaptive ? integrateAdaptive(model, start, tEnd)
-                                            : integrateFixed(model, start, numberOfSteps, stepSize);
-    if (status != SIM_OK) {
+    /* The sample hits before tEnd, each at the end of an integration interval */
+    double intervalStart = start;
+    simStatus status = SIM_OK;
+    if (sampled) {
+        double lastHit = tEnd - sampleHitTolerance(def, tEnd);
+        for (double hit = sampleHitTime(def, model->nextSampleIndex); hit < lastHit;
+             hit = sampleHitTime(def, model->nextSampleIndex)) {
+            if (hit > intervalStart + sampleHitTolerance(def, intervalStart)) {
+                if ((status = integrateInterval(model, intervalStart, hit)) != SIM_OK) {
+                    return status;
+                }
+                intervalStart = hit;
+            }
+            model->time = intervalStart;
+            if ((status = processSampleHit(model)) != SIM_OK) {
+                return status;
+            }
+        }
+    }
+
+    if ((status = integrateInterval(model, intervalStart, tEnd)) != SIM_OK) {
         return status;
     }
 

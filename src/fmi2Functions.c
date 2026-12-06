@@ -366,7 +366,8 @@ static fmi2Real timeTolerance(fmi2Real time)
  * Initialize the model for the current values of its variables
  *
  * Runs initializeModel(), which starts from the same initial guesses every
- * time (see beginInitialization()), and checks that the states are finite.
+ * time (see beginInitialization()), and checks that the states and the Real
+ * discrete states are finite.
  * If the model cannot start, the FMU enters the error state with the model's
  * reason and returns fmi2Error. A numerical failure (SIM_DISCARD) is an
  * error too: neither fmi2ExitInitializationMode nor a getter may return
@@ -391,6 +392,13 @@ static fmi2Status initializeForCurrentValues(myFMU2* fmu)
         fmu->outputsAreStale = fmi2True;
         return enterErrorState(fmu, "Initialization failed: state '%s' is not finite.",
                                modelStateName(model->def, failed));
+    }
+
+    failed = modelFirstNonFiniteDiscreteState(model);
+    if (failed < model->def->numberOfVariables) {
+        fmu->outputsAreStale = fmi2True;
+        return enterErrorState(fmu, "Initialization failed: discrete state '%s' is not finite.",
+                               model->def->variables[failed].name);
     }
 
     return fmi2OK;
@@ -1091,16 +1099,17 @@ static void* resolveVariable(myFMU2* fmu, fmi2ValueReference vr, varType expecte
             return NULL;
         }
 
-        if (variable->role == VAR_STATE && variable->initial == VAR_APPROX &&
-            !(fmu->state & STATE_setBeforeInitialization)) {
+        /* Discrete states are initial conditions like the states */
+        fmi2Boolean isState = variable->role == VAR_STATE || variable->role == VAR_DISCRETE_STATE;
+
+        if (isState && variable->initial == VAR_APPROX && !(fmu->state & STATE_setBeforeInitialization)) {
             enterErrorState(fmu, "Variable '%s' has initial=\"approx\" and can only be set before "
                                  "fmi2EnterInitializationMode.", variable->name);
             return NULL;
         }
 
         fmi2Boolean onlyBeforeSimulation =
-            variable->role == VAR_STATE ||
-            (variable->role == VAR_PARAMETER && variable->variability == VAR_FIXED);
+            isState || (variable->role == VAR_PARAMETER && variable->variability == VAR_FIXED);
 
         if (onlyBeforeSimulation && !(fmu->state & STATE_setBeforeSimulation)) {
             enterErrorState(fmu, "Variable '%s' can only be set before the simulation starts.", variable->name);
@@ -1408,6 +1417,11 @@ fmi2Status fmi2GetString(fmi2Component c, const fmi2ValueReference vr[], size_t 
  *   in the master's time
  * - Refuses to step beyond the stop time of the experiment (if defined)
  * - Inputs are held constant during the step
+ * - Sample hits of a sampled-data model are processed in
+ *   [currentCommunicationPoint, currentCommunicationPoint + communicationStepSize):
+ *   a hit at the end of the step is processed at the start of the next one,
+ *   after the master had the chance to set the inputs, so the outputs at a
+ *   communication point show the discrete states before that hit's update
  * - If a variable was set since the last step, the calculated parameters are
  *   recomputed first, so that the state equation sees them up to date
  * - The step ends exactly at currentCommunicationPoint + communicationStepSize,
@@ -1418,15 +1432,17 @@ fmi2Status fmi2GetString(fmi2Component c, const fmi2ValueReference vr[], size_t 
  * - SIM_OK: fmi2OK, or fmi2Warning after a clock difference
  * - SIM_DISCARD, a numerical failure (FMI 2.0.5, section 4.2.2: "fmi2Discard
  *   ... the slave computed successfully only a subinterval of the
- *   communication step"): a state, a Real output or a Real local variable
- *   became NaN or infinite. The model is back at currentCommunicationPoint
+ *   communication step"): a state, a Real output, a Real local variable or a
+ *   Real discrete state became NaN or infinite, or the integrator or the
+ *   discrete update reported a numerical failure. The model is back at currentCommunicationPoint
  *   (not at the last good sub-step), the function returns fmi2Discard and the
  *   FMU enters stateStepFailed. From there the master can read variables and
  *   the status, go back with fmi2SetFMUstate, terminate or reset; fmi2DoStep
  *   is refused. fmi2Discard is only used for numerical failure, never to stop
  *   at an event
- * - SIM_ERROR (too many sub-steps, or an integrator that breaks its
- *   contract): fmi2Error with the reason. The model keeps the values it has,
+ * - SIM_ERROR (too many sub-steps or sample hits, an integrator that breaks
+ *   its contract, or a discrete update that reports an error): fmi2Error with
+ *   the reason. The model keeps the values it has,
  *   and the outputs are recomputed from them when read. A clock difference is
  *   not reported then, so a rejected call only reports its error
  * - Outputs computed outside fmi2DoStep (when read after a set, or in

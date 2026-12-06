@@ -201,6 +201,30 @@ typedef void (*calculateParametersFn)(modelInstance* model);
 typedef simStatus (*initializeFn)(modelInstance* model);
 
 /**
+ * @brief Function pointer type for an update of the discrete states.
+ *
+ * The discrete update of a sampled-data model (modelDefinition.discreteUpdate)
+ * is called at every sample hit t_k = sampleOffset + k * sampleTime, with
+ * model->time at the hit (at a communication point: the communication point,
+ * which differs from the hit by rounding at most). Right before the call, the
+ * outputs and local variables are computed for the values before the update,
+ * so the function may read them. It computes the new discrete states (see
+ * DISCRETE_STATE()) from the time, the states, the inputs, the parameters and
+ * the discrete states before the update, and may update the internals.
+ *
+ * A hit at a communication point is processed at the start of the step that
+ * begins there, so the update sees the inputs set at that point, and the
+ * outputs read there show the values before the update (see simulateTo() in
+ * simulation.h).
+ *
+ * @param model Pointer to the model instance
+ *
+ * @return SIM_OK, the result of modelDiscard() for a numerical failure (the
+ *         step is rolled back), or the result of modelError()
+ */
+typedef simStatus (*updateFn)(modelInstance* model);
+
+/**
  * @brief Data type of a model variable.
  *
  * Corresponds to the C type of the struct field the variable lives in.
@@ -216,7 +240,8 @@ typedef enum {
  * @brief Role of a model variable.
  *
  * The role also selects the storage block of the model instance the
- * variable lives in (params, inputs, outputs, locals or states).
+ * variable lives in (params, inputs, outputs, locals, states or discrete
+ * states).
  */
 typedef enum {
     VAR_PARAMETER,  /**< Constant during a simulation run, lives in model->params */
@@ -225,8 +250,10 @@ typedef enum {
     VAR_STATE,      /**< Continuous state, lives in model->states */
     VAR_LOCAL,      /**< Computed by the output equation and published read-only, but not
                          part of the interface (no output), lives in model->locals */
-    VAR_CALCULATED_PARAMETER  /**< Computed from the parameters by calculateParameters and
+    VAR_CALCULATED_PARAMETER, /**< Computed from the parameters by calculateParameters and
                                    published read-only, lives in model->params */
+    VAR_DISCRETE_STATE        /**< Discrete state: constant between the updates of the model
+                                   (see updateFn), lives in model->discreteStates */
 } varRole;
 
 /**
@@ -238,7 +265,7 @@ typedef enum {
 } varVariability;
 
 /**
- * @brief How a state is initialized.
+ * @brief How a state or a discrete state is initialized.
  */
 typedef enum {
     VAR_EXACT,   /**< The state starts with its start value (default) */
@@ -295,8 +322,9 @@ typedef struct {
 /**
  * @brief Description of one model variable.
  *
- * Declared with the PARAM(), CALCULATED_PARAM(), INPUT(), OUTPUT(), LOCAL() and STATE() macros, which
- * fill in name, type, role, offset and size from the struct field itself.
+ * Declared with the PARAM(), CALCULATED_PARAM(), INPUT(), OUTPUT(), LOCAL(), STATE() and
+ * DISCRETE_STATE() macros, which fill in name, type, role, offset and size from the struct
+ * field itself.
  */
 typedef struct {
     const char*             name;         /**< Published name, unique within the model */
@@ -315,7 +343,7 @@ typedef struct {
     optReal                 max;          /**< Upper bound (optional) */
     double                  nominal;      /**< Nominal value, 0 = not set (real variables only) */
     varVariability          variability;  /**< Parameters and calculated parameters only, defaults to VAR_TUNABLE */
-    varInitial              initial;      /**< States only, defaults to VAR_EXACT */
+    varInitial              initial;      /**< States and discrete states only, defaults to VAR_EXACT */
     const modelEnumeration* declaredType; /**< Integer variables only: the enumeration type of the
                                                variable, NULL (default) = plain Integer */
     const char*             dependsOn;    /**< Outputs only: names of the inputs the output depends on
@@ -356,7 +384,7 @@ typedef struct {
  * instance, where the plain name is the quantity itself
  * (model->stateDerivatives, model->outputs, model->jacobian,
  * model->timeDerivative). A function that performs an action is named by
- * the action (calculateParameters, initialize).
+ * the action (calculateParameters, initialize, discreteUpdate).
  */
 typedef struct {
     const char* name;         /**< Model name */
@@ -377,6 +405,9 @@ typedef struct {
     size_t sizeOfInternals; /**< sizeof(Internals), 0 if the model has no internals. Internals are
                                  memory of the model that is not published: zeroed by
                                  resetModel() and part of the model data (see saveModelData()) */
+    size_t sizeOfDiscreteStates; /**< sizeof(DiscreteStates), 0 if the model has no discrete states.
+                                      Discrete states change only in an update of the model (see
+                                      discreteUpdate) and are part of the model data */
     size_t numberOfStates;  /**< Number of continuous states (nx) */
 
     stateDerivativesFn getStateDerivatives;  /**< dx/dt = f(t,x,u) */
@@ -393,6 +424,14 @@ typedef struct {
                                                      if the model has calculated parameters) */
     initializeFn          initialize;           /**< Initialization (optional) */
 
+    updateFn discreteUpdate;  /**< Update of the discrete states at the sample hits
+                                   t_k = sampleOffset + k * sampleTime (optional, see updateFn).
+                                   simulateTo() ends an integration step at every hit */
+    double   sampleTime;      /**< Time between two sample hits: greater than 0 with a
+                                   discreteUpdate, 0 without one */
+    double   sampleOffset;    /**< Time of the sample hit with k = 0: at least 0 and less than
+                                   sampleTime (the hits lie on this grid whatever the start time) */
+
     modelExperiment defaultExperiment;  /**< Suggested simulation settings */
 } modelDefinition;
 
@@ -402,12 +441,13 @@ typedef struct {
  * Represents a single instance of a dynamical system model, containing:
  * - A pointer to the model definition
  * - The current time t and the relative tolerance
- * - Storage blocks for parameters, inputs, outputs and local variables
- *   (model-specific structs)
+ * - Storage blocks for parameters, inputs, outputs, local variables and
+ *   discrete states (model-specific structs)
  * - A storage block for the internals (model-specific struct, not published)
  * - State and state derivative vectors
- * - The initial guesses of the states, which every initialization starts
- *   from (see beginInitialization())
+ * - The initial guesses of the states and discrete states, which every
+ *   initialization starts from (see beginInitialization())
+ * - The index of the next sample hit of a sampled-data model
  * - The nominal values of the states, taken once from the definition (see
  *   modelStateNominal())
  * - Work memory for the integrator, sized for the definition's integrator
@@ -503,6 +543,19 @@ struct modelInstance {
                                                   (resources), UTF-8, ending with a '/'; NULL if unknown.
                                                   Set by the caller with modelSetResourcePath(), read-only for
                                                   the model. Kept by resetModel(), not part of the model data */
+    void* discreteStates;                    /**< Discrete state block [def->sizeOfDiscreteStates bytes], changed
+                                                  only by an update of the model (see updateFn). Part of the
+                                                  model data */
+    void* discreteInitialGuess;              /**< The discrete states as the initialization found them
+                                                  [def->sizeOfDiscreteStates bytes]: every initializeModel() after
+                                                  the first sets the discrete states with .initial = VAR_APPROX
+                                                  back to these guesses before it runs. Part of the model data */
+    int64_t nextSampleIndex;                 /**< k of the next sample hit t_k = sampleOffset + k * sampleTime
+                                                  that is still to be processed. Set by simulateTo() and part of
+                                                  the model data of a sampled-data model (see hasSampleIndex) */
+    bool hasSampleIndex;                     /**< true once simulateTo() has set nextSampleIndex from the time
+                                                  of its first call; false after newModel() and resetModel(). Part
+                                                  of the model data of a sampled-data model */
 };
 
 /**
@@ -534,7 +587,8 @@ modelInstance* newModel(const modelDefinition* def);
  * internals, which have no start values), writes the start value of every
  * variable in the definition's variable table, (re-)binds the function
  * pointers from the definition, forgets the initial guesses (see
- * beginInitialization()) and clears the message. The resource path
+ * beginInitialization()) and the index of the next sample hit (see
+ * simulateTo()) and clears the message. The resource path
  * (see modelSetResourcePath()) is kept: it belongs to the instance, not to
  * a simulation. This function is NULL-safe.
  *
@@ -565,10 +619,10 @@ void computeCalculatedParameters(modelInstance* model);
 /**
  * @brief Starts a new initialization of a model.
  *
- * The next initializeModel() takes the states as they are then as the
- * initial guesses, which it and every later call start from. The guesses
- * (the start values of the states with .initial = VAR_APPROX) can therefore
- * still be set until that call. Call it when a new initialization begins
+ * The next initializeModel() takes the states and the discrete states as
+ * they are then as the initial guesses, which it and every later call start
+ * from. The guesses (the start values of the states and discrete states with
+ * .initial = VAR_APPROX) can therefore still be set until that call. Call it when a new initialization begins
  * (FMI: fmi2EnterInitializationMode). This function is NULL-safe.
  *
  * @param model Pointer to the model instance. May be NULL.
@@ -587,10 +641,11 @@ void beginInitialization(modelInstance* model);
  * It may be called more than once, e.g. whenever the caller has changed a
  * parameter or an input during the initialization: every call initializes
  * the model for the current values. The first call after newModel(),
- * resetModel() or beginInitialization() takes the current states as the
- * initial guesses (model->initialGuess). Every later call first sets the
- * states with .initial = VAR_APPROX back to these guesses, so its result does
- * not depend on the calls before; the other states keep the values the
+ * resetModel() or beginInitialization() takes the current states and
+ * discrete states as the initial guesses (model->initialGuess,
+ * model->discreteInitialGuess). Every later call first sets the states and
+ * discrete states with .initial = VAR_APPROX back to these guesses, so its
+ * result does not depend on the calls before; the others keep the values the
  * caller set. A single call behaves exactly like an initialization without
  * guesses.
  *
@@ -674,6 +729,26 @@ double modelStateNominal(const modelDefinition* def, size_t index);
 size_t modelFirstNonFiniteState(const modelInstance* model);
 
 /**
+ * @brief Finds the first Real discrete state that is NaN or infinite.
+ *
+ * @param model Pointer to the model instance
+ *
+ * @return Index of that variable in model->def->variables, or
+ *         numberOfVariables if all Real discrete states are finite
+ */
+size_t modelFirstNonFiniteDiscreteState(modelInstance* model);
+
+/**
+ * @brief Tells whether a model updates its discrete states at sample hits.
+ *
+ * @param def Definition of the model (may be NULL)
+ *
+ * @return true if def has a discreteUpdate and a sampleTime greater than 0,
+ *         false otherwise
+ */
+bool modelIsSampled(const modelDefinition* def);
+
+/**
  * @brief Finds the first result of the output equation that is NaN or infinite.
  *
  * The results are the Real outputs and the Real local variables, which an
@@ -747,8 +822,10 @@ void* modelVariableAddress(modelInstance* model, size_t index);
  * The data of a model are its time, its relative tolerance, its parameter,
  * input and output blocks, its states, its state derivatives, its internals,
  * its local variables, the initial guesses of its states (see
- * beginInitialization()) and the state of its integrator
- * (modelInstance.integratorState).
+ * beginInitialization()), the state of its integrator
+ * (modelInstance.integratorState), its discrete states and their initial
+ * guesses, and, for a sampled-data model (see modelIsSampled()), the index
+ * of its next sample hit.
  *
  * @param def Definition of the model
  *
@@ -763,8 +840,10 @@ size_t modelDataSize(const modelDefinition* def);
  * Two definitions with the same hash keep the same variables at the same
  * places of their model data (see saveModelData()). The hash covers the
  * name, type, role, offset and size of every variable of the table, the
- * sizes of the storage blocks, the number of states and the size of the
- * state of the integrator. Model data saved by a build with another layout
+ * sizes of the storage blocks, the number of states, the size of the
+ * state of the integrator and whether the model is sampled. The discrete
+ * states and the sample index count only if the model has them, so a model
+ * without them keeps the hash it had before they existed. Model data saved by a build with another layout
  * (e.g. an older version of the model whose variables moved, but whose
  * blocks kept their sizes) can be told apart with it before it is restored.
  * The internals are not published, so only their size counts. Start values,
@@ -786,7 +865,8 @@ uint32_t modelDataLayoutHash(const modelDefinition* def);
  * Together with restoreModelData() this allows taking a snapshot of a model
  * and returning to it later. The buffer is a plain copy of the time, the
  * relative tolerance and the storage blocks (including the internals, the
- * initial guesses and the state of the integrator), so it
+ * initial guesses, the state of the integrator, the discrete states and the
+ * index of the next sample hit), so it
  * is only valid for the same model definition on the same platform. For the
  * same reason the internals hold plain values and fixed-size arrays only: a
  * pointer would be copied, not the memory it points to.
@@ -874,7 +954,8 @@ extern const modelDefinition MODEL_DEFINITION;
  * @brief Macros for declaring model variables.
  *
  * A model declares its storage as plain structs named Params, Inputs,
- * Outputs, Locals and States, and lists the fields it wants to publish:
+ * Outputs, Locals, States and DiscreteStates, and lists the fields it wants
+ * to publish:
  *
  * @code
  * typedef struct { double tau; int mode; } Params;
@@ -929,6 +1010,10 @@ extern const modelDefinition MODEL_DEFINITION;
 /** Declares a field of the struct States as a continuous state (double only). */
 #define STATE(field)           MODEL_VARIABLE(VAR_STATE, States, field, #field, double: VAR_REAL)
 
+/** Declares a field of the struct DiscreteStates as a discrete state (see updateFn). */
+#define DISCRETE_STATE(field) \
+    MODEL_VARIABLE(VAR_DISCRETE_STATE, DiscreteStates, field, #field, MODEL_VARIABLE_TYPES)
+
 /**
  * Same as above, but published under a name different from the field name.
  * Needed when two structs use the same field name (e.g. States.x and
@@ -941,6 +1026,8 @@ extern const modelDefinition MODEL_DEFINITION;
 #define CALCULATED_PARAM_AS(field, name) \
     MODEL_VARIABLE(VAR_CALCULATED_PARAMETER, Params, field, name, MODEL_VARIABLE_TYPES)
 #define STATE_AS(field, name)  MODEL_VARIABLE(VAR_STATE, States, field, name, double: VAR_REAL)
+#define DISCRETE_STATE_AS(field, name) \
+    MODEL_VARIABLE(VAR_DISCRETE_STATE, DiscreteStates, field, name, MODEL_VARIABLE_TYPES)
 
 /** Sets an optional bound: .min = SOME(0.0) */
 #define SOME(realValue) { .set = true, .value = (realValue) }

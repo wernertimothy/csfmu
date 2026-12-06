@@ -39,6 +39,15 @@ static size_t integratorStateSize(const modelDefinition* def)
 }
 
 /**
+ * Size in bytes of the sample clock in the model data (the index of the next
+ * sample hit and whether it is set), 0 for a model that is not sampled
+ */
+static size_t sampleClockSize(const modelDefinition* def)
+{
+    return modelIsSampled(def) ? sizeof(int64_t) + sizeof(bool) : 0;
+}
+
+/**
  * Implementation notes for newModel():
  * - Uses calloc() for the instance so that freeModel() can clean up a
  *   partially allocated instance (unallocated blocks are NULL)
@@ -50,6 +59,8 @@ static size_t integratorStateSize(const modelDefinition* def)
  *   NULL, and evaluateJacobian() refuses to run
  * - The state of the integrator is sized by the definition's integrator, like
  *   its work memory, but is part of the model data
+ * - The discrete states and their initial guesses are two blocks of
+ *   sizeOfDiscreteStates bytes
  * - The nominal values of the states are looked up in the variable table once
  *   here (modelStateNominal() searches it), so that an error norm or a finite
  *   difference reads them in constant time. They follow from the definition
@@ -94,6 +105,8 @@ modelInstance* newModel(const modelDefinition* def)
         !allocateBlock((void**)&model->jacobianScratch, sizeOfVector) ||
         !allocateBlock((void**)&model->timeDerivative, sizeOfVector) ||
         !allocateBlock(&model->integratorState, sizeOfIntegratorState) ||
+        !allocateBlock(&model->discreteStates, def->sizeOfDiscreteStates) ||
+        !allocateBlock(&model->discreteInitialGuess, def->sizeOfDiscreteStates) ||
         !allocateBlock(&model->stepStart, modelDataSize(def))) {
         freeModel(model);
         return NULL;
@@ -155,6 +168,10 @@ void resetModel(modelInstance* model)
         memset(model->stateDerivatives, 0, sizeOfStates);
         memset(model->initialGuess, 0, sizeOfStates);
     }
+    if (def->sizeOfDiscreteStates > 0) {
+        memset(model->discreteStates, 0, def->sizeOfDiscreteStates);
+        memset(model->discreteInitialGuess, 0, def->sizeOfDiscreteStates);
+    }
 
     /* The integrator starts without memory of earlier steps (e.g. no
        step-size guess) */
@@ -165,6 +182,10 @@ void resetModel(modelInstance* model)
 
     /* The next initialization takes new guesses */
     model->hasInitialGuess = false;
+
+    /* The first simulation step finds the next sample hit from its start time */
+    model->nextSampleIndex = 0;
+    model->hasSampleIndex = false;
 
     /* Write the start value of every published variable */
     for (size_t k = 0; k < def->numberOfVariables; k++) {
@@ -284,7 +305,9 @@ void beginInitialization(modelInstance* model)
  * - All states are taken, but only those with .initial = VAR_APPROX are set
  *   back: initialize may only replace these, and the others keep the values
  *   the caller set in the meantime (FMI: states with initial="exact" can
- *   still be set in Initialization Mode)
+ *   still be set in Initialization Mode). The same holds for the discrete
+ *   states, whose fields are set back one by one (offset and size from the
+ *   variable table), because they may have different types
  * - A call that fails keeps the guesses, so the next call starts from them
  * - The calculated parameters are computed after the guesses are set back
  *   and before initialize, so that the model's initialize function can use
@@ -302,13 +325,22 @@ simStatus initializeModel(modelInstance* model)
         if (def->numberOfStates > 0) {
             memcpy(model->initialGuess, model->states, def->numberOfStates * sizeof(double));
         }
+        if (def->sizeOfDiscreteStates > 0) {
+            memcpy(model->discreteInitialGuess, model->discreteStates, def->sizeOfDiscreteStates);
+        }
         model->hasInitialGuess = true;
     } else {
         for (size_t k = 0; k < def->numberOfVariables; k++) {
             const modelVariable* variable = &def->variables[k];
-            if (variable->role == VAR_STATE && variable->initial == VAR_APPROX) {
+            if (variable->initial != VAR_APPROX) {
+                continue;
+            }
+            if (variable->role == VAR_STATE) {
                 size_t index = variable->offset / sizeof(double);
                 model->states[index] = model->initialGuess[index];
+            } else if (variable->role == VAR_DISCRETE_STATE) {
+                memcpy((char*)model->discreteStates + variable->offset,
+                       (const char*)model->discreteInitialGuess + variable->offset, variable->size);
             }
         }
     }
@@ -396,6 +428,31 @@ size_t modelFirstNonFiniteState(const modelInstance* model)
     return k;
 }
 
+size_t modelFirstNonFiniteDiscreteState(modelInstance* model)
+{
+    const modelDefinition* def = model->def;
+
+    for (size_t k = 0; k < def->numberOfVariables; k++) {
+        const modelVariable* variable = &def->variables[k];
+        if (variable->role == VAR_DISCRETE_STATE && variable->type == VAR_REAL &&
+            !isfinite(*(const double*)modelVariableAddress(model, k))) {
+            return k;
+        }
+    }
+    return def->numberOfVariables;
+}
+
+/**
+ * Implementation notes for modelIsSampled():
+ * - "sampleTime > 0" is false for NaN, so a definition that bypasses the
+ *   build with a NaN sample time is not sampled; simulateTo() refuses a
+ *   discreteUpdate without a valid sample time
+ */
+bool modelIsSampled(const modelDefinition* def)
+{
+    return def && def->discreteUpdate && def->sampleTime > 0.0;
+}
+
 size_t modelFirstNonFiniteResult(modelInstance* model)
 {
     const modelDefinition* def = model->def;
@@ -448,6 +505,9 @@ void* modelVariableAddress(modelInstance* model, size_t index)
         case VAR_CALCULATED_PARAMETER:
             block = model->params;
             break;
+        case VAR_DISCRETE_STATE:
+            block = model->discreteStates;
+            break;
     }
 
     return block + variable->offset;
@@ -495,7 +555,13 @@ static void copyModelData(modelInstance* model, char* buffer, bool save)
     position = copyBlock(position, model->locals, def->sizeOfLocals, save);
     position = copyBlock(position, model->initialGuess, sizeOfStates, save);
     position = copyBlock(position, &model->hasInitialGuess, sizeof(bool), save);
-    copyBlock(position, model->integratorState, integratorStateSize(def), save);
+    position = copyBlock(position, model->integratorState, integratorStateSize(def), save);
+    position = copyBlock(position, model->discreteStates, def->sizeOfDiscreteStates, save);
+    position = copyBlock(position, model->discreteInitialGuess, def->sizeOfDiscreteStates, save);
+    if (sampleClockSize(def) > 0) {
+        position = copyBlock(position, &model->nextSampleIndex, sizeof(int64_t), save);
+        copyBlock(position, &model->hasSampleIndex, sizeof(bool), save);
+    }
 }
 
 size_t modelDataSize(const modelDefinition* def)
@@ -504,10 +570,11 @@ size_t modelDataSize(const modelDefinition* def)
         return 0;
     }
 
-    /* states, state derivatives and initial guesses: 3 vectors of nx doubles */
+    /* states, state derivatives and initial guesses: 3 vectors of nx doubles;
+       discrete states and their initial guesses: 2 blocks */
     return 2 * sizeof(double) + def->sizeOfParams + def->sizeOfInputs + def->sizeOfOutputs +
            3 * def->numberOfStates * sizeof(double) + def->sizeOfInternals + def->sizeOfLocals + sizeof(bool) +
-           integratorStateSize(def);
+           integratorStateSize(def) + 2 * def->sizeOfDiscreteStates + sampleClockSize(def);
 }
 
 /* 32-bit FNV-1a, the hash of modelDataLayoutHash() */
@@ -550,6 +617,10 @@ static uint32_t hashText(uint32_t hash, const char* text)
  * - Everything that decides where a value lies in the model data and what it
  *   means: a variable moved to another offset, renamed, retyped or given to
  *   another block changes the hash, a new start value does not
+ * - The blocks that came with the discrete states (the discrete states, their
+ *   guesses and the sample clock) are hashed only if the model has them, like
+ *   copyModelData() appends them only then: a model without them keeps its
+ *   hash, and FMU states it serialized before stay valid
  */
 uint32_t modelDataLayoutHash(const modelDefinition* def)
 {
@@ -565,6 +636,12 @@ uint32_t modelDataLayoutHash(const modelDefinition* def)
     hash = hashNumber(hash, def->sizeOfInternals);
     hash = hashNumber(hash, def->sizeOfLocals);
     hash = hashNumber(hash, integratorStateSize(def));
+    if (def->sizeOfDiscreteStates > 0) {
+        hash = hashNumber(hash, def->sizeOfDiscreteStates);
+    }
+    if (sampleClockSize(def) > 0) {
+        hash = hashNumber(hash, sampleClockSize(def));
+    }
 
     hash = hashNumber(hash, def->numberOfVariables);
     for (size_t k = 0; k < def->numberOfVariables; k++) {
@@ -717,6 +794,8 @@ void freeModel(modelInstance* model)
     free(model->jacobianScratch);
     free(model->timeDerivative);
     free(model->integratorState);
+    free(model->discreteStates);
+    free(model->discreteInitialGuess);
     free(model->stepStart);
     free(model->resourcePath);
 

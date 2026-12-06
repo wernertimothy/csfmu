@@ -89,6 +89,7 @@ This header declares the storage of your model as plain structs. The struct name
 | `Outputs` | Output signals | `double`, `int`, `bool` |
 | `Locals` | Computed values that can be read from outside, but are no outputs (see [Local variables](#local-variables)) | `double`, `int`, `bool` |
 | `States` | Continuous states | `double` only |
+| `DiscreteStates` | Values that change only at the sample hits of a sampled-data model (see [Discrete states](#discrete-states-and-sampled-data-update)) | `double`, `int`, `bool` |
 | `Internals` | Memory of the model that is not published (see [below](#internals)) | Plain values and fixed-size arrays |
 
 Leave out a struct your model does not need (the Lorenz attractor has no inputs).
@@ -394,6 +395,62 @@ Its start value is then published as a guess (`initial="approx"`): the integrati
 - The internals keep what the previous run left in them. Use them to cache expensive work, such as a file that has already been read, but not to count runs or to accumulate.
 - If your initialize function fails, the read fails too, with the same error that the end of initialization mode would report.
 
+#### Discrete states and sampled-data update
+
+A digital controller does not act continuously: it samples its inputs every `T_s` seconds, computes a new control signal and holds it until the next sample. csfmu models this with **discrete states**, values that change only at the **sample hits** `t_k = sampleOffset + k*sampleTime`, in a third function next to your two equations: the **discrete update**. The `sampled_pi_plant` model (`src/models/sampled_pi_plant/`) is the worked example: a first-order plant `tau*dx/dt = -x + k*u_c`, controlled by a PI controller that samples every 0.1 s.
+
+Declare the discrete states as a struct in `variables.h` (`double`, `int` or `bool` fields):
+
+```c
+/* discrete states: changed only by the discrete update at the sample hits */
+typedef struct {
+    double I;    /* sum of the sampled control errors times the sample time */
+    double u_c;  /* control signal of the last sample, held until the next one */
+    int    n;    /* number of samples taken */
+} DiscreteStates;
+```
+
+publish them with `DISCRETE_STATE(field)` (or `DISCRETE_STATE_AS(field, "name")`) in the variable table, and write the update:
+
+```c
+/* variables.c */
+{ DISCRETE_STATE(u_c), .start = 0.0, .unit = "1", .description = "Control signal of the last sample" },
+
+/* equations.c */
+simStatus sampledPiPlantUpdate(modelInstance* model)
+{
+    const Params*   p  = model->params;
+    const Inputs*   in = model->inputs;
+    const States*   x  = (const States*)model->states;
+    DiscreteStates* xd = model->discreteStates;
+
+    double e = in->r - x->x;                 /* sample the plant */
+    xd->u_c = p->Kp * e + p->Ki * xd->I;     /* new control signal, held until the next sample */
+    xd->I += model->def->sampleTime * e;
+    xd->n += 1;
+    return SIM_OK;
+}
+```
+
+The state and output equations read the discrete states (`model->discreteStates`) like any other value; only the update changes them. The model definition names the update and the grid of the sample hits:
+
+```c
+    .sizeOfDiscreteStates = sizeof(DiscreteStates),
+    ...
+    .discreteUpdate = sampledPiPlantUpdate,
+    .sampleTime     = 0.1,   /* greater than 0 */
+    .sampleOffset   = 0.0,   /* the hit with k = 0: at least 0 and less than sampleTime */
+```
+
+**When the update runs:**
+
+- At every sample hit. The FMU ends an integration step exactly at each hit and starts the next one from there, so no integration step spans a hit, however the communication steps fall on the grid. The hits are computed from the integer `k`, so they do not drift over a long run, and they lie on the grid of `sampleOffset` whatever the start time of the simulation.
+- Right before the update, the outputs and local variables are computed for the values before it, so the update may read them.
+- A hit at a communication point is processed at the start of the step that begins there, after the integration tool has set the inputs. So the outputs read at that point show the values before the update (in `sampled_pi_plant`, `u` is the control signal of the previous sample), and the update sees the inputs set at that point. The hit at the start time is processed by the first step. A communication point counts as being at a hit if it differs from it by less than `1e-9*sampleTime` (or by rounding), as the clock of an integration tool that adds up its step sizes may.
+- The update returns `SIM_OK`, `modelError(...)` if the model cannot continue, or `modelDiscard(...)` for a numerical failure, which discards the communication step like a Real discrete state that becomes NaN or infinite.
+
+Discrete states are part of the FMU state, and a discarded step rolls back the updates it made. Like states, they can be set until the initialization is finished; a discrete state that your initialize function computes is declared with `.initial = VAR_APPROX` and is then a guess, set back before every initialization run as described above. FMI 2.0 has no field for the sample time, so suggest it to the integration tool as `.defaultExperiment.stepSize`.
+
 #### Resources
 
 A model can carry data files, such as a table or a map. Put them into the folder `src/models/<model>/resources/`: the build packs it into the FMU as `resources/` and repackages the FMU whenever a file in it changes. When the FMU runs, the integration tool tells it where the unzipped `resources/` folder is, and your model finds it as `model->resourcePath`, an absolute path that ends with `/`.
@@ -612,7 +669,7 @@ const modelDefinition MODEL_DEFINITION = {
 | `description`, `version` | Optional meta data |
 | `variables`, `numberOfVariables` | The variable table |
 | `units`, `numberOfUnits` | Optional table that defines your units in SI base units (see below) |
-| `sizeOfParams`, `sizeOfInputs`, `sizeOfOutputs`, `sizeOfLocals`, `sizeOfInternals` | `sizeof` of the respective struct. Leave out what your model does not have |
+| `sizeOfParams`, `sizeOfInputs`, `sizeOfOutputs`, `sizeOfLocals`, `sizeOfInternals`, `sizeOfDiscreteStates` | `sizeof` of the respective struct. Leave out what your model does not have |
 | `numberOfStates` | Number of states, `NUMBER_OF_DOUBLES(States)` |
 | `getStateDerivatives`, `getOutputs` | Your two equations |
 | `getJacobian` | Optional: the Jacobian of the state equation (see [Jacobian](#jacobian-optional)). Without it, it is computed by finite differences |
@@ -620,6 +677,7 @@ const modelDefinition MODEL_DEFINITION = {
 | `integrator` | Numerical integration method: `&FORWARD_EULER` or `&RUNGE_KUTTA_4` with a fixed step, `&DORMAND_PRINCE_5`, which chooses its step size from the tolerance, and for stiff models `&ROS34PW2` (step size from the tolerance) or `&BACKWARD_EULER` (fixed step); see `include/integrator.h` and [Choosing the integrator](#choosing-the-integrator). Or one of your own (see [How to add your own Integrator](#how-to-add-your-own-integrator)) |
 | `maxStepSize` | Maximum internal step size: the step of a fixed-step method, the upper bound of the steps of `DORMAND_PRINCE_5` and `ROS34PW2` |
 | `calculateParameters`, `initialize` | Optional: computes the calculated parameters, and prepares the simulation (see [Initialization](#initialization)). `calculateParameters` is required if the model has calculated parameters |
+| `discreteUpdate`, `sampleTime`, `sampleOffset` | Optional: updates the discrete states at the sample hits `sampleOffset + k*sampleTime` (see [Discrete states](#discrete-states-and-sampled-data-update)). A model with an update sets a `sampleTime` greater than 0 and a `sampleOffset` from 0 up to (not including) `sampleTime`; a model without one sets neither |
 | `defaultExperiment` | Optional suggested simulation settings. Only the settings you give are published: the time window if `.stopTime` is greater than `.startTime`, `.tolerance` and `.stepSize` if they are greater than 0. Its `.tolerance` is also the relative tolerance the FMU uses when the integration tool defines none or an invalid one (`1e-6` if not set) |
 
 **Step size of the integrator**: The FMU divides every communication step into steps of the integrator of at most `maxStepSize`. With a fixed-step method (`FORWARD_EULER`, `RUNGE_KUTTA_4`) it is the step itself: choose it small enough for the accuracy and stability you need. The Lorenz attractor uses `DORMAND_PRINCE_5`, which chooses its steps from the tolerance; there `maxStepSize = 0.1` only caps them (they stay below 0.05 at the tolerance 1e-6). See [Choosing the integrator](#choosing-the-integrator).
@@ -756,6 +814,7 @@ You do not write this file. During the build, a small program (`src/fmi2ModelDes
 | input | `input` | `continuous` (real) or `discrete` (integer, enumeration, boolean) | |
 | output | `output` | `continuous` (real) or `discrete` (integer, enumeration, boolean) | `calculated` |
 | state | `local` | `continuous` | `exact` (`approx` with `.initial = VAR_APPROX`) |
+| discrete state | `local` | `discrete` | `exact` (`approx` with `.initial = VAR_APPROX`) |
 | local variable | `local` | `continuous` (real) or `discrete` (integer, boolean) | `calculated` |
 
 A string parameter is published like any other parameter, with its start text: `<String start="table.csv"/>`.
@@ -772,7 +831,7 @@ result = simulate_fmu(
 )
 ```
 
-Since the states are published, initial conditions can be set from outside like any other start value. Parameters marked `VAR_FIXED` and states can be set until the initialization is finished; inputs and tunable parameters also between steps. A state declared with `.initial = VAR_APPROX` can only be set before the initialization starts. Outputs, local variables and calculated parameters are computed by the model and can never be set. States and local variables share the causality `local`; `initial` tells them apart.
+Since the states are published, initial conditions can be set from outside like any other start value. Parameters marked `VAR_FIXED`, states and discrete states can be set until the initialization is finished; inputs and tunable parameters also between steps. A state or discrete state declared with `.initial = VAR_APPROX` can only be set before the initialization starts. Outputs, local variables and calculated parameters are computed by the model and can never be set. States, discrete states and local variables share the causality `local`; `initial` tells the local variables apart, and `variability` the states from the discrete states.
 
 #### Direct feedthrough
 
@@ -805,6 +864,7 @@ Before building your FMU, verify:
 - [ ] `.name` matches your model folder name
 - [ ] `.guid` is a new, unique identifier
 - [ ] Every field of `States` is listed in the variable table
+- [ ] A sampled-data model sets `.discreteUpdate`, `.sampleTime` and `.sampleOffset`, and `.sizeOfDiscreteStates`
 - [ ] All `.start` values make sense for your model
 
 ---

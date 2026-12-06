@@ -34,6 +34,7 @@ csfmu_unit_test(test_implicitRungeKutta)  # diagonallyImplicitRungeKuttaStep / N
 csfmu_unit_test(test_rosenbrock)  # rosenbrockStep / ROS34PW2 / df/dt
 csfmu_unit_test(test_simulation)  # simulateTo / modelDiscard / model-layer result checks
 csfmu_unit_test(test_simulation_stiff)  # simulateTo on a stiff model: RUNGE_KUTTA_4 vs. ROS34PW2
+csfmu_unit_test(test_sampledData)  # simulateTo with sample hits: discrete update, cuts, rollback
 csfmu_unit_test(test_linalg)  # luDecompose / luSolve / finiteDifferenceIncrement
 csfmu_unit_test(test_jacobian)  # evaluateJacobian: the model's Jacobian and finite differences
 
@@ -66,6 +67,12 @@ target_include_directories(test_fmi2_enumeration PRIVATE ${CMAKE_SOURCE_DIR}/ext
 # and tunable, part of the FMU state and of fmi2Reset
 csfmu_unit_test(test_fmi2_string ${CMAKE_SOURCE_DIR}/src/fmi2Functions.c)
 target_include_directories(test_fmi2_string PRIVATE ${CMAKE_SOURCE_DIR}/external/fmi2/src)
+
+# Discrete states: read with every getter, set only before the simulation
+# (initial="approx" only before the initialization), the sample hits of
+# fmi2DoStep, part of the FMU state and of fmi2Reset
+csfmu_unit_test(test_fmi2_discreteStates ${CMAKE_SOURCE_DIR}/src/fmi2Functions.c)
+target_include_directories(test_fmi2_discreteStates PRIVATE ${CMAKE_SOURCE_DIR}/external/fmi2/src)
 
 # Resource folder: fmuResourceLocation (file URI) becomes model->resourcePath,
 # other locations leave the model without one, never failing the instantiation

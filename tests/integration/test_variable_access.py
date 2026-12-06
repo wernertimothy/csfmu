@@ -12,6 +12,7 @@ from tests.fmu_helpers import (
     approx_states,
     calculated_parameters,
     changed_value,
+    discrete_states,
     enumeration_values,
     enumeration_variables,
     initialize,
@@ -46,6 +47,19 @@ def test_states_are_exposed(model_description) -> None:
         assert state.type == "Real"
         assert state.variability == "continuous"
         assert state.start is not None
+
+
+def test_discrete_states_are_exposed(model_description) -> None:
+    """Discrete states are published as discrete local variables with a start value.
+
+    They may be of type Real, Integer (also an enumeration) or Boolean.
+    """
+    published = discrete_states(model_description)
+    if not published:
+        pytest.skip("the model has no discrete states")
+    for state in published:
+        assert state.type in ("Real", "Integer", "Enumeration", "Boolean"), state.name
+        assert state.start is not None, state.name
 
 
 def test_variables_hold_start_values_after_instantiation(
@@ -130,6 +144,19 @@ def test_states_cannot_be_set_after_initialization(
         pytest.skip("the model has no states")
     with pytest.raises(FMICallException):
         write(initialized_fmu, published[0], 1.0)
+
+
+def test_discrete_states_cannot_be_set_after_initialization(
+    new_fmu, model_description
+) -> None:
+    """Discrete states are initial conditions like the states: setting them during the simulation is an error."""
+    published = without_strings(discrete_states(model_description))
+    if not published:
+        pytest.skip("the model has no discrete states")
+    for variable in published:
+        fmu = initialize(new_fmu())
+        with pytest.raises(FMICallException):
+            write(fmu, variable, changed_value(variable))
 
 
 def test_approx_states_cannot_be_set_in_initialization_mode(
@@ -319,6 +346,7 @@ def test_variables_can_be_read_in_initialization_mode(
         + calculated_parameters(model_description)
         + local_variables(model_description)
         + states(model_description)
+        + discrete_states(model_description)
     )
 
     fmu.setupExperiment(startTime=0.0)

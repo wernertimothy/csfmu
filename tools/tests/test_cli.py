@@ -39,7 +39,15 @@ from fmpy.fmi1 import FMICallException
 REPO = Path(__file__).resolve().parents[2]
 
 # The storage blocks of a model, in the order of the bare template
-STORAGE_STRUCTS = ["Params", "Inputs", "Outputs", "Locals", "States", "Internals"]
+STORAGE_STRUCTS = [
+    "Params",
+    "Inputs",
+    "Outputs",
+    "Locals",
+    "States",
+    "DiscreteStates",
+    "Internals",
+]
 
 
 @pytest.fixture

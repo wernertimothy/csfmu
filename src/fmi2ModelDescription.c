@@ -10,7 +10,8 @@
  *   fmi2Functions.c uses the same mapping.
  * - The role of a variable determines causality, variability and initial.
  * - Local variables are published (readable), but are not part of the
- *   ModelStructure.
+ *   ModelStructure. Neither are the discrete states, which are published
+ *   like the states (causality local, settable before the simulation).
  * - Calculated parameters are initial unknowns of the ModelStructure.
  * - The enumeration types the variables use become TypeDefinitions.
  * - String parameters are published with their start text.
@@ -75,6 +76,7 @@ static size_t sizeOfBlock(const modelDefinition* def, varRole role)
         case VAR_STATE:     return def->numberOfStates * sizeof(double);
         case VAR_LOCAL:     return def->sizeOfLocals;
         case VAR_CALCULATED_PARAMETER: return def->sizeOfParams;
+        case VAR_DISCRETE_STATE: return def->sizeOfDiscreteStates;
     }
     return 0;
 }
@@ -102,7 +104,7 @@ static bool isFirstUseOfType(const modelDefinition* def, size_t k)
  */
 static bool hasStartValue(varRole role)
 {
-    return role == VAR_PARAMETER || role == VAR_INPUT || role == VAR_STATE;
+    return role == VAR_PARAMETER || role == VAR_INPUT || role == VAR_STATE || role == VAR_DISCRETE_STATE;
 }
 
 /**
@@ -507,8 +509,11 @@ static int validateString(const modelVariable* variable)
  * - Descriptions (of the model, its variables, enumeration types and items)
  *   have no control characters
  * - dependsOn is only used by outputs and names inputs of this model
- * - initial = VAR_APPROX is only used by states, and only if the model has
- *   an initialize function that can replace the start value
+ * - initial = VAR_APPROX is only used by states and discrete states, and
+ *   only if the model has an initialize function that can replace the start
+ *   value
+ * - A discreteUpdate comes with a finite sampleTime greater than 0 and a
+ *   sampleOffset in [0, sampleTime); a model without one sets neither
  * - A model with calculated parameters has a calculateParameters function
  * - Enumeration types are only used by Integer variables, have a unique
  *   name and items with unique names and values; an enumeration variable
@@ -558,6 +563,22 @@ static int validateDefinition(const modelDefinition* def, const char* modelIdent
         fprintf(stderr, "error: maxStepSize must be greater than zero\n");
         problems++;
     }
+    if (def->discreteUpdate) {
+        if (!(isfinite(def->sampleTime) && def->sampleTime > 0.0)) {
+            fprintf(stderr, "error: the model has a discreteUpdate, so its sampleTime must be finite and greater "
+                            "than zero, not %g\n", def->sampleTime);
+            problems++;
+        } else if (!(isfinite(def->sampleOffset) && def->sampleOffset >= 0.0 &&
+                     def->sampleOffset < def->sampleTime)) {
+            fprintf(stderr, "error: sampleOffset must be at least 0 and less than sampleTime (%g), not %g\n",
+                    def->sampleTime, def->sampleOffset);
+            problems++;
+        }
+    } else if (def->sampleTime != 0.0 || def->sampleOffset != 0.0) {
+        fprintf(stderr, "error: the model sets sampleTime or sampleOffset, but has no discreteUpdate that runs at "
+                        "the sample hits\n");
+        problems++;
+    }
     for (size_t k = 0; k < def->numberOfUnits; k++) {
         if (!def->units[k].name) {
             fprintf(stderr, "error: unit %zu has no name\n", k);
@@ -581,8 +602,9 @@ static int validateDefinition(const modelDefinition* def, const char* modelIdent
         for (size_t j = 0; j < k; j++) {
             if (def->variables[j].name && strcmp(def->variables[j].name, variable->name) == 0) {
                 fprintf(stderr, "error: variable name '%s' is used more than once "
-                                "(use PARAM_AS, CALCULATED_PARAM_AS, INPUT_AS, OUTPUT_AS, LOCAL_AS or "
-                                "STATE_AS to publish a field under a different name)\n", variable->name);
+                                "(use PARAM_AS, CALCULATED_PARAM_AS, INPUT_AS, OUTPUT_AS, LOCAL_AS, "
+                                "STATE_AS or DISCRETE_STATE_AS to publish a field under a different name)\n",
+                        variable->name);
                 problems++;
             }
         }
@@ -592,8 +614,8 @@ static int validateDefinition(const modelDefinition* def, const char* modelIdent
         bool isStringOfWrongSize = variable->type == VAR_STRING && variable->size != MODEL_STRING_SIZE;
         if (!isStringOfWrongSize &&
             variable->offset + sizeOfType(variable->type) > sizeOfBlock(def, variable->role)) {
-            fprintf(stderr, "error: variable '%s' lies outside its storage block "
-                            "(check sizeOfParams, sizeOfInputs, sizeOfOutputs, sizeOfLocals, numberOfStates)\n",
+            fprintf(stderr, "error: variable '%s' lies outside its storage block (check sizeOfParams, "
+                            "sizeOfInputs, sizeOfOutputs, sizeOfLocals, numberOfStates, sizeOfDiscreteStates)\n",
                             variable->name);
             problems++;
         }
@@ -637,15 +659,16 @@ static int validateDefinition(const modelDefinition* def, const char* modelIdent
         snprintf(owner, sizeof(owner), "'%s'", variable->name);
         problems += validateDescription(owner, variable->description);
 
-        /* Only the initialization of a state can replace its start value */
+        /* Only the initialization of a state or a discrete state can replace its start value */
         if (variable->initial == VAR_APPROX) {
-            if (variable->role != VAR_STATE) {
-                fprintf(stderr, "error: '%s' is not a state, only states can have .initial = VAR_APPROX\n",
-                        variable->name);
+            if (variable->role != VAR_STATE && variable->role != VAR_DISCRETE_STATE) {
+                fprintf(stderr, "error: '%s' is neither a state nor a discrete state, only these can have "
+                                ".initial = VAR_APPROX\n", variable->name);
                 problems++;
             } else if (!def->initialize) {
-                fprintf(stderr, "error: state '%s' has .initial = VAR_APPROX, but the model has no initialize "
-                                "function that could replace its start value\n", variable->name);
+                fprintf(stderr, "error: %s '%s' has .initial = VAR_APPROX, but the model has no initialize "
+                                "function that could replace its start value\n",
+                        variable->role == VAR_STATE ? "state" : "discrete state", variable->name);
                 problems++;
             }
         }
@@ -868,6 +891,7 @@ static const char* roleTitle(varRole role)
         case VAR_STATE:     return "States";
         case VAR_LOCAL:     return "Locals";
         case VAR_CALCULATED_PARAMETER: return "Calculated parameters";
+        case VAR_DISCRETE_STATE: return "Discrete states";
     }
     return "";
 }
@@ -885,17 +909,21 @@ static const char* roleTitle(varRole role)
  *   output      output               continuous / discrete calculated    no
  *   state       local                continuous            exact/approx  yes
  *   local       local                continuous / discrete calculated    no
+ *   discrete    local                discrete              exact/approx  yes
+ *   state
  *
  * Strings are parameters only (see validateDefinition()), published as
  * <String start="..."/> with the start text ("" if the model gives none:
  * a parameter has initial="exact", which needs a start value).
  *
  * Real inputs, outputs and locals are continuous, Integer and Boolean ones
- * are discrete (FMI 2.0 only allows continuous for Real variables). States
- * and local variables share causality "local"; initial tells them apart: a
- * state can be set before the simulation (exact; approx only before the
- * initialization, which may replace it), a local variable is computed by
- * the model (calculated).
+ * are discrete (FMI 2.0 only allows continuous for Real variables). Discrete
+ * states are discrete whatever their type: they change only at the updates
+ * of the model. States, discrete states and local variables share causality
+ * "local"; initial tells a local variable (calculated, computed by the model)
+ * apart from a state (exact or approx: it can be set before the simulation,
+ * approx only before the initialization, which may replace it), and
+ * variability a state (continuous) from a discrete state (discrete).
  */
 static void writeScalarVariable(FILE* file, const modelVariable* variable, size_t valueReference)
 {
@@ -932,6 +960,11 @@ static void writeScalarVariable(FILE* file, const modelVariable* variable, size_
             variability = (variable->variability == VAR_FIXED) ? "fixed" : "tunable";
             initial = "calculated";
             hasStart = false;
+            break;
+        case VAR_DISCRETE_STATE:
+            causality = "local";
+            variability = "discrete";
+            initial = (variable->initial == VAR_APPROX) ? "approx" : "exact";
             break;
     }
 

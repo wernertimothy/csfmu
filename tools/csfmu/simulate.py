@@ -154,7 +154,10 @@ def format_value(variable, value) -> str:
 
 
 def recorded_variables(model_description) -> list:
-    """The variables that are recorded: inputs, outputs and local variables (states and locals).
+    """The variables that are recorded: inputs, outputs and local variables.
+
+    The variables with causality "local" are the states, the discrete states
+    and the local variables.
 
     Parameters are left out because they are constant during a simulation,
     String variables because they are parameters only.

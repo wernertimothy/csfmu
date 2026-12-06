@@ -4,7 +4,8 @@
  *
  * simulateTo() is what a co-simulation step does inside the FMU: it cuts the
  * interval into integration steps, evaluates the state derivatives, calls
- * the integrator, checks the result and evaluates the outputs at the end.
+ * the integrator, updates the discrete states at the sample hits, checks the
+ * result and evaluates the outputs at the end.
  * The FMI wrapper only validates the arguments of the master and maps the
  * result to an FMI status; a standalone simulation calls simulateTo()
  * directly (see examples/first_order/example_model.c).
@@ -25,8 +26,29 @@ extern "C" {
  * @brief Simulates a model instance from its current time to tEnd.
  *
  * Starts at model->time with the current states, inputs and parameters (the
- * inputs are held constant) and integrates to tEnd. How the interval is cut
- * into integration steps depends on the model's integrator:
+ * inputs are held constant) and integrates to tEnd.
+ *
+ * A sampled-data model (see modelIsSampled()) updates its discrete states at
+ * the sample hits t_k = sampleOffset + k * sampleTime of the definition:
+ *
+ * - The hits in [t, tEnd) are processed in this call, each exactly once. A
+ *   hit at tEnd is not: it is processed at the start of the next call, so
+ *   the outputs at tEnd show the values before its update, and the update
+ *   sees the inputs the caller sets at tEnd. For this a hit counts as being
+ *   at t or at tEnd within max(1e-9 * sampleTime, timeRoundingTolerance()),
+ *   so a time that differs from the hit by rounding does not split it off.
+ * - The integration ends exactly at every hit inside the interval and starts
+ *   again from there: every part between two hits is integrated as an
+ *   interval of its own (below), so no integration step spans a hit.
+ * - At a hit the outputs and local variables are evaluated first (with the
+ *   values before the update, which the update may read), then the model's
+ *   discreteUpdate runs.
+ * - The index of the next hit is part of the model data. The first call
+ *   after newModel() or resetModel() sets it from model->time: a hit at the
+ *   start time is processed by that call.
+ *
+ * How an interval is cut into integration steps depends on the model's
+ * integrator:
  *
  * - A fixed-step method: the interval [t, tEnd] is cut into the smallest
  *   number N of equal integration steps that are not larger than the model's
@@ -44,7 +66,8 @@ extern "C" {
  *   integrator advances the states and leaves model->time at the end of the
  *   step, up to rounding (the contract in integrator.h). A first-same-as-last
  *   method (integratorDef.firstSameAsLast) leaves f at the end of its step in
- *   model->stateDerivatives, so only the first step of the call evaluates it.
+ *   model->stateDerivatives, so only the first step of the call (and the
+ *   first step after a sample hit) evaluates it.
  * - At the end model->time is exactly tEnd, and the outputs and local
  *   variables are evaluated there.
  *
@@ -71,17 +94,22 @@ extern "C" {
  *
  * @return
  * - SIM_OK: the model is at tEnd, its outputs and local variables included.
- * - SIM_DISCARD: a state, a Real output or a Real local variable became NaN
- *   or infinite, an integration step reported a numerical failure (e.g. an
- *   adaptive method whose step size fell below what it can resolve), or an
- *   adaptive method did not reach tEnd within 10^9 steps. The model is
- *   restored to its start (time, states, outputs, internals, the state of the
- *   integrator, ...: all model data, bit for bit), and model->message says
- *   what failed and when. The caller may retry, e.g. with a shorter step.
+ * - SIM_DISCARD: a state, a Real output, a Real local variable or a Real
+ *   discrete state became NaN or infinite, an integration step or a discrete
+ *   update reported a numerical failure (e.g. an adaptive method whose step
+ *   size fell below what it can resolve), or an adaptive method did not
+ *   reach tEnd within 10^9 steps. The model is restored to its start (time,
+ *   states, discrete states, outputs, internals, the state of the integrator,
+ *   the index of the next sample hit, ...: all model data, bit for bit), and
+ *   model->message says what failed and when. The caller may retry, e.g.
+ *   with a shorter step.
  * - SIM_ERROR: the call or the model is invalid (tEnd before the start or
  *   not finite, no integrator, maxStepSize not greater than 0, more than
- *   10^9 integration steps of at most maxStepSize, an integrator that breaks
- *   its contract or reports an error); model->message has the reason.
+ *   10^9 integration steps of at most maxStepSize or sample hits, a
+ *   discreteUpdate without a sample time greater than 0 and an offset in
+ *   [0, sampleTime), a time so large that it no longer resolves the sample
+ *   time, an integrator that breaks its contract or reports an error, a
+ *   discrete update that reports an error); model->message has the reason.
  *   The model keeps the values it has at that point, for diagnosis: it is
  *   not restored.
  */

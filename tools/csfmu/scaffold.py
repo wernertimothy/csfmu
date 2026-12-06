@@ -533,6 +533,10 @@ typedef struct {
 typedef struct {
 } States;
 
+/* discrete states: changed only by the discrete update at the sample hits (double, int, bool) */
+typedef struct {
+} DiscreteStates;
+
 /* internals: not published, part of the FMU state (plain values and fixed-size arrays) */
 typedef struct {
 } Internals;
@@ -583,6 +587,7 @@ const modelDefinition MODEL_DEFINITION = {
     .sizeOfOutputs   = sizeof(Outputs),
     .sizeOfLocals    = sizeof(Locals),
     .sizeOfInternals = sizeof(Internals),
+    .sizeOfDiscreteStates = sizeof(DiscreteStates),
     .numberOfStates  = NUMBER_OF_DOUBLES(States),
 
     /* model equations; the Jacobian df/dx and the time derivative df/dt are
@@ -600,6 +605,12 @@ const modelDefinition MODEL_DEFINITION = {
     /* calculated parameters and initialization (optional) */
     .calculateParameters = ${camel}CalculateParameters,
     .initialize          = ${camel}Initialize,
+
+    /* update of the discrete states at the sample hits sampleOffset + k*sampleTime
+     * (optional): a sampled-data model sets all three, with sampleTime > 0 */
+    .discreteUpdate = NULL,
+    .sampleTime     = 0.0,
+    .sampleOffset   = 0.0,
 
     /* suggested simulation settings */
     .defaultExperiment = { .startTime = 0.0, .stopTime = 10.0, .tolerance = 1e-6, .stepSize = 0.01 },

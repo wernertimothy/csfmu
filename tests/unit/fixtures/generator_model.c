@@ -16,11 +16,13 @@ typedef struct { double u; double w; bool reset; int select; int command; } Inpu
 typedef struct { double y; double e; double z; int count; bool active; int state; } Outputs;
 typedef struct { double rate; int level; bool saturated; double ratio; int direction; } Locals;
 typedef struct { double x1; double x2; } States;
+typedef struct { double held; int counter; bool armed; int phase; } DiscreteStates;
 
 static void stateEquation(modelInstance* m) { (void)m; }
 static void outputEquation(modelInstance* m) { (void)m; }
 static void calculateParameters(modelInstance* m) { (void)m; }
 static simStatus initialize(modelInstance* m) { (void)m; return SIM_OK; }
+static simStatus discreteUpdate(modelInstance* m) { (void)m; return SIM_OK; }
 
 /* enumerations: a gap in the values, descriptions that need escaping, a
  * type used by several variables (written once), negative values */
@@ -90,6 +92,13 @@ static const modelVariable VARIABLES[] = {
     /* calculated parameters: tunable and fixed, bounds, renamed */
     { CALCULATED_PARAM(scaled_gain), .unit = "N/m", .min = SOME(0.0), .description = "Gain times 10" },
     { CALCULATED_PARAM_AS(doubled, "doubled_mode"), .variability = VAR_FIXED },
+
+    /* discrete states: all types, bounds, nominal, exact (default) and approx, renamed, enumeration */
+    { DISCRETE_STATE(held), .start = 0.25, .unit = "N/m", .min = SOME(-1.0), .max = SOME(1.0), .nominal = 0.5,
+      .description = "Value held between the sample hits" },
+    { DISCRETE_STATE_AS(counter, "sample_count"), .start = 2, .initial = VAR_APPROX },
+    { DISCRETE_STATE(armed), .start = 1 },
+    { DISCRETE_STATE(phase), .declaredType = &DIRECTION, .start = -1 },
 };
 
 static const modelUnit UNITS[] = {
@@ -114,6 +123,7 @@ const modelDefinition MODEL_DEFINITION = {
     .sizeOfInputs   = sizeof(Inputs),
     .sizeOfOutputs  = sizeof(Outputs),
     .sizeOfLocals   = sizeof(Locals),
+    .sizeOfDiscreteStates = sizeof(DiscreteStates),
     .numberOfStates = NUMBER_OF_DOUBLES(States),
 
     .getStateDerivatives = stateEquation,
@@ -123,6 +133,11 @@ const modelDefinition MODEL_DEFINITION = {
 
     .calculateParameters = calculateParameters,
     .initialize          = initialize,
+
+    /* sample hits (not published: FMI 2.0 has no attribute for them) */
+    .discreteUpdate = discreteUpdate,
+    .sampleTime     = 0.1,
+    .sampleOffset   = 0.05,
 
     .defaultExperiment = { .startTime = 0.5, .stopTime = 10.0, .tolerance = 1e-8, .stepSize = 0.01 },
 };

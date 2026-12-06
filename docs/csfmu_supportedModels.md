@@ -1,6 +1,6 @@
 # Supported models
 
-An FMU built with csfmu contains a continuous-time model that is described by ordinary differential equations. The FMU integrates the equations itself, so the integration tool only exchanges inputs and outputs at the communication points.
+An FMU built with csfmu contains a continuous-time model that is described by ordinary differential equations, optionally with discrete states that the model updates at periodic sample hits (a sampled-data model, such as a plant under a digital controller). The FMU integrates the equations itself, so the integration tool only exchanges inputs and outputs at the communication points.
 
 This page describes which models can be written today and lists the demo models of this repository, each of which showcases one feature.
 
@@ -20,10 +20,11 @@ where **t** is the time, **x** are the states, **u** are the inputs and **y** ar
 - A model may have no states at all. It is then a static map `y = h(t, u)`, such as a lookup table.
 - `f` and `h` may depend explicitly on time. `model->time` is the time of the integrator stage inside `f` and the communication point inside `h`.
 - `h` may use the inputs directly (direct feedthrough). You declare which inputs an output depends on with `.dependsOn`, and the `modelDescription.xml` publishes it.
+- A model may be **sampled-data**: it keeps **discrete states** that change only at the sample hits `t_k = sampleOffset + k*sampleTime`, where its discrete update computes them, e.g. a digital controller that samples the plant and holds its control signal until the next sample. Between the hits they are constant, and `f` and `h` read them like parameters.
 - Besides the outputs, `h` may compute **local variables**: values that can be read from outside but are no outputs, such as a heat flow or an error term.
 - The initial states are the start values, or the model computes them in its initialization, e.g. a steady state. What the integration tool reads in initialization mode is already initialized, so connected FMUs can find a consistent start together. The initialization can also read **data files** that the FMU carries along (its resources), such as a table. Parameters that follow from other parameters (such as a time constant `R*C`) can be published as **calculated parameters**.
 
-How to write the two equations is explained in [getting started](csfmu_gettingStarted.md#equationsc-or-equationscpp).
+How to write the two equations is explained in [getting started](csfmu_gettingStarted.md#equationsc-or-equationscpp), the discrete update in [Discrete states](csfmu_gettingStarted.md#discrete-states-and-sampled-data-update).
 
 ## Variables
 
@@ -35,6 +36,7 @@ How to write the two equations is explained in [getting started](csfmu_gettingSt
 - Calculated parameters are computed from the parameters and published read-only (`causality="calculatedParameter"`). They are consistent with the parameters in every state of the FMU, also during the initialization.
 - A state whose start value the model may replace during the initialization is published with `initial="approx"`; it can be set before the initialization starts.
 - **States** are of type `double`, because the integrators work on a vector of doubles.
+- **Discrete states** can be of type `double`, `int` or `bool`. They are published like the states (`causality="local"`, with `variability="discrete"`), can be set before the simulation starts (with `initial="approx"` only before the initialization) and are part of the FMU state.
 
 ## Integration
 
@@ -43,6 +45,7 @@ How to write the two equations is explained in [getting started](csfmu_gettingSt
 - A model can also bring its own method, for example a Runge-Kutta method given by its Butcher tableau (explicit or diagonally implicit), with or without step-size control, or a Rosenbrock method given by its coefficients (see [getting started](csfmu_gettingStarted.md#how-to-add-your-own-integrator)).
 - With a fixed-step method, every communication step is split into equal sub-steps that are not larger than the model's `maxStepSize`. You choose `maxStepSize` small enough for your model to integrate stably, and the integration tool can use any communication step size.
 - `DORMAND_PRINCE_5` and `ROS34PW2` follow the **tolerance** of the experiment: they estimate the error of every step and choose the longest step that meets the relative tolerance (from the integration tool, or the model's suggested one), with an absolute tolerance scaled by the nominal value of each state. Their steps are never longer than `maxStepSize` and end at every communication point. Their step size is part of the FMU state, so a restored state continues with the same steps. `BACKWARD_EULER` uses the tolerance to decide when Newton's method has converged.
+- In a sampled-data model the integration ends exactly at every sample hit and starts again from there, so no integration step spans a hit, wherever the communication points lie. A fixed-step method divides every part between two hits (or a hit and a communication point) into its own equal sub-steps.
 - Results depend slightly on the communication step size, because each communication step is divided into its own sub-steps. With a fixed-step method, if every communication step is an integer multiple of `maxStepSize`, the sub-step grid is the same however the master groups its steps (up to rounding).
 - The **Jacobian** of the state equation, `∂f/∂x`, is available to every integrator that asks for it (the implicit ones do). A model can provide it (`.getJacobian`); otherwise it is computed by finite differences, with increments scaled by the nominal values of the states (see [getting started](csfmu_gettingStarted.md#jacobian-optional)).
 - The **time derivative** of the state equation, `∂f/∂t`, which `ROS34PW2` uses for models that depend on time, is available the same way: a model can provide it (`.getTimeDerivative`), or bind the ready-made `zeroTimeDerivative` if its equations do not depend on time (`van_der_pol`, `robertson`); otherwise it is computed by a finite difference in time (see [getting started](csfmu_gettingStarted.md#time-derivative-optional)).
@@ -50,12 +53,13 @@ How to write the two equations is explained in [getting started](csfmu_gettingSt
 ## Interaction with the integration tool
 
 - Inputs are held constant over a communication step (zero-order hold).
+- A sample hit at a communication point is processed at the start of the step that begins there, after the integration tool has set the inputs: the outputs read at that point show the values before the update, and the update uses the inputs set there. The sample time is suggested as the step size of the default experiment, since FMI 2.0 has no field for it.
 - Outputs always reflect the inputs set last. In initialization mode an integration tool can therefore set inputs and read outputs in turn, e.g. to find a consistent start of FMUs connected in a loop. During the simulation it reads the outputs after `fmi2DoStep`, where outputs with direct feedthrough reflect the inputs held over the step.
 - Between steps csfmu also answers a read right after a set with the new inputs, which a standard integration tool does not rely on (FMI 2.0.5, section 4.2.4: no `fmi2GetXXX` after `fmi2SetXXX` without an `fmi2DoStep` in between). This helps when you drive the FMU from your own code.
 - The communication step size can change from step to step.
 - The FMU state can be saved, restored and serialized, e.g. to repeat a step.
 - The FMU finds its data files wherever the integration tool unzips it, also below a path with spaces or non-ASCII characters.
-- If a state, a Real output or a Real local variable becomes NaN or infinite during a step, or the integrator cannot complete it (Newton's method does not converge, or the step size would fall below what the time resolves), the FMU discards the step: it returns `fmi2Discard` and is rolled back to the start of the step, so the integration tool can go back to a saved FMU state and continue.
+- If a state, a Real output, a Real local variable or a Real discrete state becomes NaN or infinite during a step, or the integrator or the discrete update cannot complete it (Newton's method does not converge, or the step size would fall below what the time resolves), the FMU discards the step: it returns `fmi2Discard` and is rolled back to the start of the step, so the integration tool can go back to a saved FMU state and continue.
 
 ## Demo models
 
@@ -71,6 +75,7 @@ The repository ships demo models, each of which showcases a certain feature. Use
 | [`pi_controller`](../src/models/pi_controller/) | Direct feedthrough (`.dependsOn`): its outputs use the inputs directly. In initialization mode they follow an input as soon as it is set; during the simulation they show the inputs held over the last step |
 | [`fault_injection`](../src/models/fault_injection/) | A model without inputs, and a numerical failure on request: the FMU discards the step and rolls back (`fmi2Discard`) |
 | [`thermal_mass`](../src/models/thermal_mass/) | A local variable (`Q_loss`, the heat loss to the ambient) that can be read but not set; a calculated parameter (`tau = R*C`); an initialization that can start in steady state (`init_mode`, an enumeration), with a state published as `initial="approx"` |
+| [`sampled_pi_plant`](../src/models/sampled_pi_plant/) | A sampled-data model: a first-order plant under a PI controller that samples every 0.1 s (`.discreteUpdate`, `.sampleTime`). The control signal, the controller's sum of errors and a sample counter are discrete states of type `double` and `int`. The result matches the exact discrete recursion for any communication step, whether the communication points fall on the samples or between them |
 | [`lookup_table_1d`](../src/models/lookup_table_1d/) | A model without states: a static map that interpolates its input in a table (clamped at both ends), with direct feedthrough. The table is a data file of the FMU (`resources/table.csv`), read by the initialization; its name is a String parameter (`table_file`). Before the initialization the output is NaN |
 | [`van_der_pol`](../src/models/van_der_pol/) | A nonlinear oscillator that settles on a limit cycle, and is stiff for a large damping parameter (`mu = 1000`): slow phases alternate with fast jumps. Integrated with `ROS34PW2`, which steps through a period of 1614 s in a few thousand steps where an explicit method would need about a million. It provides the Jacobian of its state equation (`.getJacobian`), which is otherwise computed by finite differences. [Example](../examples/van_der_pol/) |
 | [`robertson`](../src/models/robertson/) | Robertson's chemical reactions, whose rates differ by nine orders of magnitude: severely stiff, with the invariant `y1 + y2 + y3 = 1`, which `ROS34PW2` keeps to rounding with the analytic Jacobian. A state with a nominal far from 1 (`.nominal = 1e-5` for the concentration of B) |

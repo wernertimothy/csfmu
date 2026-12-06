@@ -27,11 +27,13 @@ typedef struct { double u; double w; } Inputs;
 typedef struct { double y; } Outputs;
 typedef struct { double ratio; int level; } Locals;
 typedef struct { double x1; double x2; } States;
+typedef struct { double held; bool armed; } DiscreteStates;
 
 static void stateEquation(modelInstance* m) { (void)m; }
 static void outputEquation(modelInstance* m) { (void)m; }
 static void calculateParameters(modelInstance* m) { (void)m; }
 static simStatus initialize(modelInstance* m) { (void)m; return SIM_OK; }
+static simStatus discreteUpdate(modelInstance* m) { (void)m; return SIM_OK; }
 
 /* Enumeration type of the parameter choice (items with a gap) */
 static const modelEnumerationItem CHOICE_ITEMS[] = {
@@ -43,7 +45,7 @@ static const modelEnumeration CHOICE = {
 };
 
 /* Indices into the variable table; X2 is last, so it can be left out */
-enum { GAIN, MODE, CHOICE_VAR, NAME, SCALED, U, W, Y, RATIO, LEVEL, X1, X2, NUMBER_OF_VARIABLES };
+enum { GAIN, MODE, CHOICE_VAR, NAME, SCALED, U, W, Y, RATIO, LEVEL, HELD, ARMED, X1, X2, NUMBER_OF_VARIABLES };
 
 static const modelVariable VARIABLES[NUMBER_OF_VARIABLES] = {
     [GAIN]   = { PARAM(gain), .start = 1.0, .min = SOME(0.0), .max = SOME(10.0) },
@@ -56,6 +58,8 @@ static const modelVariable VARIABLES[NUMBER_OF_VARIABLES] = {
     [Y]      = { OUTPUT(y), .dependsOn = "u w" },
     [RATIO]  = { LOCAL(ratio) },
     [LEVEL]  = { LOCAL(level) },
+    [HELD]   = { DISCRETE_STATE(held), .start = 0.5 },
+    [ARMED]  = { DISCRETE_STATE(armed) },
     [X1]     = { STATE(x1), .initial = VAR_APPROX },
     [X2]     = { STATE(x2) },
 };
@@ -76,6 +80,7 @@ const modelDefinition MODEL_DEFINITION = {
     .sizeOfInputs        = sizeof(Inputs),
     .sizeOfOutputs       = sizeof(Outputs),
     .sizeOfLocals        = sizeof(Locals),
+    .sizeOfDiscreteStates = sizeof(DiscreteStates),
     .numberOfStates      = NUMBER_OF_DOUBLES(States),
     .getStateDerivatives = stateEquation,
     .getOutputs          = outputEquation,
@@ -83,6 +88,9 @@ const modelDefinition MODEL_DEFINITION = {
     .maxStepSize         = 1e-3,
     .calculateParameters = calculateParameters,
     .initialize          = initialize,
+    .discreteUpdate      = discreteUpdate,
+    .sampleTime          = 0.1,
+    .sampleOffset        = 0.05,
 };
 
 /* Mutable copies of the definition and its tables */
@@ -434,6 +442,75 @@ void test_acceptsPositiveOrNoNominalOfAState(void)
 }
 
 /***************************************************
+ * Discrete states and sample hits
+ ***************************************************/
+
+void test_acceptsApproxOnADiscreteState(void)
+{
+    variables[ARMED].initial = VAR_APPROX;
+    TEST_ASSERT_EQUAL_INT(0, problems());
+}
+
+void test_rejectsApproxDiscreteStateWithoutInitialize(void)
+{
+    variables[X1].initial = VAR_EXACT;
+    variables[ARMED].initial = VAR_APPROX;
+    def.initialize = NULL;
+    TEST_ASSERT_EQUAL_INT(1, problems());
+}
+
+void test_rejectsDiscreteStateOutsideItsStorageBlock(void)
+{
+    variables[HELD].offset = sizeof(DiscreteStates);
+    TEST_ASSERT_EQUAL_INT(1, problems());
+}
+
+void test_rejectsDiscreteUpdateWithoutAValidSampleTime(void)
+{
+    double sampleTimes[] = { 0.0, -0.1, NAN, INFINITY };
+    for (size_t k = 0; k < ARRAY_LEN(sampleTimes); k++) {
+        setUp();
+        def.sampleTime = sampleTimes[k];
+        def.sampleOffset = 0.0;
+        TEST_ASSERT_EQUAL_INT_MESSAGE(1, problems(), "sample time");
+    }
+}
+
+void test_rejectsSampleOffsetOutsideTheSamplePeriod(void)
+{
+    double offsets[] = { -0.01, 0.1, 0.2, NAN };
+    for (size_t k = 0; k < ARRAY_LEN(offsets); k++) {
+        setUp();
+        def.sampleOffset = offsets[k];
+        TEST_ASSERT_EQUAL_INT_MESSAGE(1, problems(), "sample offset");
+    }
+}
+
+void test_acceptsTheEndsOfTheSamplePeriodThatBelongToIt(void)
+{
+    def.sampleOffset = 0.0;
+    TEST_ASSERT_EQUAL_INT(0, problems());
+    def.sampleOffset = nextafter(0.1, 0.0);
+    TEST_ASSERT_EQUAL_INT(0, problems());
+}
+
+void test_acceptsDiscreteStatesWithoutDiscreteUpdate(void)
+{
+    def.discreteUpdate = NULL;
+    def.sampleTime = 0.0;
+    def.sampleOffset = 0.0;
+    TEST_ASSERT_EQUAL_INT(0, problems());
+}
+
+void test_rejectsSampleTimeOrOffsetWithoutDiscreteUpdate(void)
+{
+    def.discreteUpdate = NULL;
+    TEST_ASSERT_EQUAL_INT(1, problems());  /* sampleTime 0.1 and sampleOffset 0.05 */
+    def.sampleTime = 0.0;
+    TEST_ASSERT_EQUAL_INT(1, problems());  /* sampleOffset 0.05 */
+}
+
+/***************************************************
  * Enumerations
  ***************************************************/
 
@@ -746,6 +823,14 @@ int main(void)
     RUN_TEST(test_rejectsNumberOfStatesThatDiffersFromTheTable);
     RUN_TEST(test_rejectsNominalOfAStateThatIsNotPositive);
     RUN_TEST(test_acceptsPositiveOrNoNominalOfAState);
+    RUN_TEST(test_acceptsApproxOnADiscreteState);
+    RUN_TEST(test_rejectsApproxDiscreteStateWithoutInitialize);
+    RUN_TEST(test_rejectsDiscreteStateOutsideItsStorageBlock);
+    RUN_TEST(test_rejectsDiscreteUpdateWithoutAValidSampleTime);
+    RUN_TEST(test_rejectsSampleOffsetOutsideTheSamplePeriod);
+    RUN_TEST(test_acceptsTheEndsOfTheSamplePeriodThatBelongToIt);
+    RUN_TEST(test_acceptsDiscreteStatesWithoutDiscreteUpdate);
+    RUN_TEST(test_rejectsSampleTimeOrOffsetWithoutDiscreteUpdate);
 
     RUN_TEST(test_rejectsDeclaredTypeOnAVariableThatIsNoInteger);
     RUN_TEST(test_rejectsEnumerationWithoutName);
