@@ -514,7 +514,7 @@ The state equation uses `u_s = (phase == STEP_SCHEDULE_ON) ? u_hi : u_lo`. The m
 
 #### State events
 
-Other switches happen when the state reaches a condition, at a time nobody knows in advance: a ball hits the floor, a valve opens at a pressure, a friction force lets go. csfmu models this with **state events**: the model describes each condition by an **event indicator** `z(t, x, u)`, a continuous function whose sign tells the two sides apart (`getEventIndicators`). The FMU watches the indicators while it integrates, finds the time where one changes sides, and runs the model's event update (`eventUpdate`) there. The `bouncing_ball` model (`src/models/bouncing_ball/`) is the worked example: a ball dropped from 1 m, which bounces back with 0.7 times its speed until it rests.
+Other switches happen when the state reaches a condition, at a time nobody knows in advance: a ball hits the floor, a valve opens at a pressure, a friction force lets go. csfmu models this with **state events**: the model describes each condition by an **event indicator** `z(t, x, u)`, a continuous function whose sign tells the two sides apart (`getEventIndicators`). The FMU watches the indicators while it integrates, finds the time where one changes sides, and runs the model's event update (`eventUpdate`) there. The `bouncing_ball` model (`src/models/bouncing_ball/`) is the worked example: a ball dropped from 1 m, which bounces back with 0.7 times its speed until it rests. Its [example](../examples/bouncing_ball/) drops three balls with different restitution and counts their impacts as they pile up.
 
 The indicator of the ball is its height, with the sign chosen so that the ball on the floor counts as above it (see below):
 
