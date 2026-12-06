@@ -53,11 +53,10 @@ DIVIDERS = (1, 5, 10)  # the controller runs at every divider-th sample hit
 COLORS = ("tab:green", "tab:blue", "tab:red")
 # the push: PUSH_FORCE [N] from PUSH_START to PUSH_END [s]
 PUSH_FORCE, PUSH_START, PUSH_END = 12.0, 0.5, 0.6
-STOP_TIME = 6.0
+STOP_TIME = 4.0
 OUTPUT_INTERVAL = 0.01
 STRIDE = 4  # the animation shows every STRIDE-th output point: real time at 25 fps
 FPS = 25
-FORCE_WINDOW = (0.4, 2.4)  # the force plot shows the push and the reactions to it [s]
 
 parser = argparse.ArgumentParser(description="Animation of the digital_balancer model")
 parser.add_argument(
@@ -254,7 +253,7 @@ for limit in (-1, 1):
 angle_traces = [ax_angle.plot([], [], color=c, linewidth=1.8)[0] for c in COLORS]
 ax_angle.legend(loc="upper right", fontsize=8, frameon=False)
 
-ax_force.set_xlim(*FORCE_WINDOW)
+ax_force.set_xlim(0.0, STOP_TIME)
 ax_force.set_ylim(-16.0, 16.0)
 ax_force.set_xlabel("Time [s]")
 ax_force.set_ylabel("Force of the motor [N]")
