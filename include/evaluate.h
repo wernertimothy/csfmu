@@ -1,7 +1,7 @@
 /**
  * @file evaluate.h
- * @brief The single entry point for the state derivatives dx/dt = f(t, x, u)
- *        and their Jacobian df/dx.
+ * @brief The single entry point for the state derivatives dx/dt = f(t, x, u),
+ *        their Jacobian df/dx and the event indicators z(t, x, u).
  *
  * Every part of the simulation that needs f calls evaluateDerivatives(),
  * never the model's state equation directly. That way the steps that later
@@ -12,7 +12,9 @@
  * evaluateTimeDerivative() take the model's own or compute them by finite
  * differences of evaluateDerivatives(). An integrator that already holds
  * f(t, x, u), as at the start of every step, uses their variants
- * ...WithCurrentDerivatives(), which do not evaluate it again.
+ * ...WithCurrentDerivatives(), which do not evaluate it again. The event
+ * indicators go through evaluateEventIndicators() for the same reason: they
+ * depend on the inputs and the algebraic variables like f.
  *
  * FMI-agnostic: the model layer does not include an FMI header.
  */
@@ -141,6 +143,23 @@ simStatus evaluateJacobianWithCurrentDerivatives(modelInstance* model);
  * @return As evaluateTimeDerivative()
  */
 simStatus evaluateTimeDerivativeWithCurrentDerivatives(modelInstance* model);
+
+/**
+ * @brief Computes the event indicators at the current time, states and inputs.
+ *
+ * Writes z(model->time, model->states, model->inputs) into
+ * model->eventIndicators by calling the model's getEventIndicators (see
+ * eventIndicatorsFn in model.h), and checks that every indicator is finite.
+ * The model must have event indicators (numberOfEventIndicators > 0, and the
+ * work memory newModel() allocates for them).
+ *
+ * @param model Pointer to the model instance
+ *
+ * @return SIM_OK, or SIM_DISCARD with the reason in model->message if an
+ *         indicator is NaN or infinite (a numerical failure; nothing is
+ *         restored here, the caller does that)
+ */
+simStatus evaluateEventIndicators(modelInstance* model);
 
 /**
  * @brief The time derivative of a state equation that does not depend on the time: df/dt = 0.

@@ -117,6 +117,27 @@ static const modelDefinition SAMPLED = {
     .sampleOffset         = 0.05,
 };
 
+/* The model with discrete states, sampled and with three event indicators
+   (never evaluated here) */
+static void eventIndicators(modelInstance* m) { (void)m; }
+
+static const modelDefinition WITH_EVENT_INDICATORS = {
+    .name                    = "test_model_with_event_indicators",
+    .variables               = DISCRETE_VARIABLES,
+    .numberOfVariables       = ARRAY_LEN(DISCRETE_VARIABLES),
+    .sizeOfDiscreteStates    = sizeof(DiscreteStates),
+    .numberOfStates          = NUMBER_OF_DOUBLES(States),
+    .getStateDerivatives     = stateEquation,
+    .getOutputs              = outputEquation,
+    .integrator              = &FORWARD_EULER,
+    .discreteUpdate          = discreteUpdate,
+    .sampleTime              = 0.1,
+    .sampleOffset            = 0.05,
+    .eventUpdate             = discreteUpdate,
+    .numberOfEventIndicators = 3,
+    .getEventIndicators      = eventIndicators,
+};
+
 static modelInstance* model;
 static void* buffer;
 
@@ -453,6 +474,70 @@ void test_resetModel_startsTheDiscreteStates_andForgetsTheSampleIndex(void) {
     freeModel(m);
 }
 
+void test_modelDataSize_includesTheEventIndicatorReference_onlyForAModelWithEventIndicators(void) {
+    /* one bool per indicator and whether they are set, behind the sample clock */
+    TEST_ASSERT_EQUAL_size_t(modelDataSize(&SAMPLED) + 3 * sizeof(bool) + sizeof(bool),
+                             modelDataSize(&WITH_EVENT_INDICATORS));
+}
+
+void test_eventIndicatorReference_isPartOfTheModelData(void) {
+    modelInstance* m = newModel(&WITH_EVENT_INDICATORS);
+    void* data = malloc(modelDataSize(&WITH_EVENT_INDICATORS));
+
+    m->eventIndicatorReference[0] = true;
+    m->eventIndicatorReference[2] = true;
+    m->hasEventIndicatorReference = true;
+    m->nextSampleIndex = 42;
+    m->hasSampleIndex = true;
+    saveModelData(m, data);
+    resetModel(m);
+    restoreModelData(m, data);
+
+    TEST_ASSERT_TRUE(m->eventIndicatorReference[0]);
+    TEST_ASSERT_FALSE(m->eventIndicatorReference[1]);
+    TEST_ASSERT_TRUE(m->eventIndicatorReference[2]);
+    TEST_ASSERT_TRUE(m->hasEventIndicatorReference);
+    TEST_ASSERT_EQUAL_INT64(42, m->nextSampleIndex);
+    TEST_ASSERT_TRUE(m->hasSampleIndex);
+
+    free(data);
+    freeModel(m);
+}
+
+void test_resetModel_forgetsTheEventIndicatorReference(void) {
+    modelInstance* m = newModel(&WITH_EVENT_INDICATORS);
+
+    m->eventIndicatorReference[1] = true;
+    m->hasEventIndicatorReference = true;
+    resetModel(m);
+
+    TEST_ASSERT_FALSE(m->eventIndicatorReference[1]);
+    TEST_ASSERT_FALSE(m->hasEventIndicatorReference);
+
+    freeModel(m);
+}
+
+void test_newModel_allocatesTheMemoryOfTheEventIndicators_onlyForAModelWithThem(void) {
+    modelInstance* m = newModel(&WITH_EVENT_INDICATORS);
+
+    TEST_ASSERT_NOT_NULL(m->eventIndicators);
+    TEST_ASSERT_NOT_NULL(m->eventIndicatorsLeft);
+    TEST_ASSERT_NOT_NULL(m->eventIndicatorsRight);
+    TEST_ASSERT_NOT_NULL(m->eventStepStart);
+    TEST_ASSERT_NOT_NULL(m->eventStepEnd);
+    TEST_ASSERT_NOT_NULL(m->eventBracketEnd);
+    TEST_ASSERT_NOT_NULL(m->eventIndicatorReference);
+    TEST_ASSERT_NULL(model->eventIndicators);
+    TEST_ASSERT_NULL(model->eventIndicatorsLeft);
+    TEST_ASSERT_NULL(model->eventIndicatorsRight);
+    TEST_ASSERT_NULL(model->eventStepStart);
+    TEST_ASSERT_NULL(model->eventStepEnd);
+    TEST_ASSERT_NULL(model->eventBracketEnd);
+    TEST_ASSERT_NULL(model->eventIndicatorReference);
+
+    freeModel(m);
+}
+
 void test_modelVariableAddress_findsTheDiscreteStates(void) {
     modelInstance* m = newModel(&WITH_DISCRETE_STATES);
 
@@ -538,7 +623,7 @@ void test_modelDataLayoutHash_changesWithEveryPartOfTheLayout(void) {
     size_t mode = variableIndex("mode");
 
     /* each variant changes one part of the layout of DEFINITION */
-    for (int variant = 0; variant < 8; variant++) {
+    for (int variant = 0; variant < 9; variant++) {
         modelVariable variables[ARRAY_LEN(VARIABLES)];
         memcpy(variables, VARIABLES, sizeof(VARIABLES));
         modelDefinition changed = DEFINITION;
@@ -552,6 +637,7 @@ void test_modelDataLayoutHash_changesWithEveryPartOfTheLayout(void) {
             case 5: changed.integrator = &WITH_STATE; break;
             case 6: changed.sizeOfDiscreteStates = sizeof(double); break;
             case 7: changed.discreteUpdate = discreteUpdate; changed.sampleTime = 0.1; break;
+            case 8: changed.numberOfEventIndicators = 1; break;
         }
         TEST_ASSERT_NOT_EQUAL_UINT32_MESSAGE(original, modelDataLayoutHash(&changed), "a changed layout");
     }
@@ -559,6 +645,14 @@ void test_modelDataLayoutHash_changesWithEveryPartOfTheLayout(void) {
 
 void test_modelDataLayoutHash_handlesNull(void) {
     TEST_ASSERT_EQUAL_UINT32(0, modelDataLayoutHash(NULL));
+}
+
+void test_modelDataLayoutHash_tellsTheNumberOfEventIndicatorsApart(void) {
+    modelDefinition fewer = WITH_EVENT_INDICATORS;
+    fewer.numberOfEventIndicators = 2;
+
+    TEST_ASSERT_NOT_EQUAL_UINT32(modelDataLayoutHash(&WITH_EVENT_INDICATORS), modelDataLayoutHash(&fewer));
+    TEST_ASSERT_NOT_EQUAL_UINT32(modelDataLayoutHash(&SAMPLED), modelDataLayoutHash(&WITH_EVENT_INDICATORS));
 }
 
 int main(void) {
@@ -582,6 +676,10 @@ int main(void) {
     RUN_TEST(test_modelDataSize_includesTheSampleClock_onlyForASampledModel);
     RUN_TEST(test_discreteStates_andTheSampleIndex_arePartOfTheModelData);
     RUN_TEST(test_resetModel_startsTheDiscreteStates_andForgetsTheSampleIndex);
+    RUN_TEST(test_modelDataSize_includesTheEventIndicatorReference_onlyForAModelWithEventIndicators);
+    RUN_TEST(test_eventIndicatorReference_isPartOfTheModelData);
+    RUN_TEST(test_resetModel_forgetsTheEventIndicatorReference);
+    RUN_TEST(test_newModel_allocatesTheMemoryOfTheEventIndicators_onlyForAModelWithThem);
     RUN_TEST(test_modelVariableAddress_findsTheDiscreteStates);
     RUN_TEST(test_modelFirstNonFiniteDiscreteState_findsARealDiscreteState);
     RUN_TEST(test_modelWithoutDiscreteStates_hasNoDiscreteStateBlocks);
@@ -590,6 +688,7 @@ int main(void) {
     RUN_TEST(test_modelDataLayoutHash_isTheSameForAnEqualLayout);
     RUN_TEST(test_modelDataLayoutHash_changesWithEveryPartOfTheLayout);
     RUN_TEST(test_modelDataLayoutHash_handlesNull);
+    RUN_TEST(test_modelDataLayoutHash_tellsTheNumberOfEventIndicatorsApart);
 
     return UNITY_END();
 }

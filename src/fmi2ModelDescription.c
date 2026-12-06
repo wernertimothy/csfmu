@@ -514,8 +514,10 @@ static int validateString(const modelVariable* variable)
  *   value
  * - A discreteUpdate comes with a finite sampleTime greater than 0 and a
  *   sampleOffset in [0, sampleTime); a model without one sets neither
- * - getNextTimeEvent and eventUpdate come together: the time events need an
- *   update to run, and the update has nothing else that runs it
+ * - getNextTimeEvent comes with an eventUpdate, and so do event indicators:
+ *   the events need an update to run. An eventUpdate comes with time events
+ *   or event indicators, which run it. numberOfEventIndicators and
+ *   getEventIndicators come together
  * - A model with calculated parameters has a calculateParameters function
  * - Enumeration types are only used by Integer variables, have a unique
  *   name and items with unique names and values; an enumeration variable
@@ -581,12 +583,24 @@ static int validateDefinition(const modelDefinition* def, const char* modelIdent
                         "the sample hits\n");
         problems++;
     }
+    bool hasEventIndicators = def->numberOfEventIndicators > 0 || def->getEventIndicators != NULL;
+    if ((def->numberOfEventIndicators > 0) != (def->getEventIndicators != NULL)) {
+        fprintf(stderr, "error: the model sets %s, but not %s: a model with event indicators sets both\n",
+                def->getEventIndicators ? "getEventIndicators" : "numberOfEventIndicators",
+                def->getEventIndicators ? "numberOfEventIndicators" : "getEventIndicators");
+        problems++;
+    }
     if (def->getNextTimeEvent && !def->eventUpdate) {
         fprintf(stderr, "error: the model has a getNextTimeEvent, but no eventUpdate to run at its time events\n");
         problems++;
-    } else if (def->eventUpdate && !def->getNextTimeEvent) {
-        fprintf(stderr, "error: the model has an eventUpdate, but no getNextTimeEvent that schedules the time "
-                        "events it runs at\n");
+    }
+    if (hasEventIndicators && !def->eventUpdate) {
+        fprintf(stderr, "error: the model has event indicators, but no eventUpdate to run at its state events\n");
+        problems++;
+    }
+    if (def->eventUpdate && !def->getNextTimeEvent && !hasEventIndicators) {
+        fprintf(stderr, "error: the model has an eventUpdate, but neither a getNextTimeEvent that schedules time "
+                        "events nor event indicators that run it\n");
         problems++;
     }
     for (size_t k = 0; k < def->numberOfUnits; k++) {

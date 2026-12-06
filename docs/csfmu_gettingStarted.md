@@ -89,7 +89,7 @@ This header declares the storage of your model as plain structs. The struct name
 | `Outputs` | Output signals | `double`, `int`, `bool` |
 | `Locals` | Computed values that can be read from outside, but are no outputs (see [Local variables](#local-variables)) | `double`, `int`, `bool` |
 | `States` | Continuous states | `double` only |
-| `DiscreteStates` | Values that change only at the sample hits of a sampled-data model (see [Discrete states](#discrete-states-and-sampled-data-update)) or at the time events of the model (see [Time events](#time-events)) | `double`, `int`, `bool` |
+| `DiscreteStates` | Values that change only at the sample hits of a sampled-data model (see [Discrete states](#discrete-states-and-sampled-data-update)) or at the events of the model (see [Time events](#time-events) and [State events](#state-events)) | `double`, `int`, `bool` |
 | `Internals` | Memory of the model that is not published (see [below](#internals)) | Plain values and fixed-size arrays |
 
 Leave out a struct your model does not need (the Lorenz attractor has no inputs).
@@ -512,6 +512,72 @@ The state equation uses `u_s = (phase == STEP_SCHEDULE_ON) ? u_hi : u_lo`. The m
 
 **Starting later:** if the simulation may start after the first switch, set the position in the schedule from the start time in your initialize function, so that the values read in initialization mode are right. `step_schedule` declares `phase` with `.initial = VAR_APPROX` and sets it from `model->time`; a start exactly at `t_on` keeps `phase` before the switch, which the first step then processes.
 
+#### State events
+
+Other switches happen when the state reaches a condition, at a time nobody knows in advance: a ball hits the floor, a valve opens at a pressure, a friction force lets go. csfmu models this with **state events**: the model describes each condition by an **event indicator** `z(t, x, u)`, a continuous function whose sign tells the two sides apart (`getEventIndicators`). The FMU watches the indicators while it integrates, finds the time where one changes sides, and runs the model's event update (`eventUpdate`) there. The `bouncing_ball` model (`src/models/bouncing_ball/`) is the worked example: a ball dropped from 1 m, which bounces back with 0.7 times its speed until it rests.
+
+The indicator of the ball is its height, with the sign chosen so that the ball on the floor counts as above it (see below):
+
+```c
+/* equations.c */
+void bouncingBallEventIndicators(modelInstance* model)
+{
+    const States* x = (const States*)model->states;
+
+    model->eventIndicators[0] = -x->h;  /* z <= 0: on or above the floor, z > 0: below it */
+}
+
+simStatus bouncingBallEventUpdate(modelInstance* model)
+{
+    const Params*   p  = model->params;
+    States*         x  = (States*)model->states;
+    DiscreteStates* xd = model->discreteStates;
+
+    if (xd->resting || !(x->h <= 0.0 && x->v < 0.0)) {
+        return SIM_OK;  /* no impact due: change nothing */
+    }
+
+    double rebound = -p->e * x->v;
+    x->h = 0.0;
+    xd->bounces += 1;
+    xd->t_impact = model->time;
+    if (rebound < p->v_min) {
+        x->v = 0.0;           /* too slow to bounce: the ball rests */
+        xd->resting = true;
+    } else {
+        x->v = rebound;
+    }
+    return SIM_OK;
+}
+```
+
+The state equation stops the ball while `resting` is set (both derivatives 0). The model definition gives the number of indicators and names both functions:
+
+```c
+    .eventUpdate             = bouncingBallEventUpdate,
+    .numberOfEventIndicators = 1,
+    .getEventIndicators      = bouncingBallEventIndicators,
+```
+
+**How the FMU finds an event:**
+
+- An event indicator lies in one of two domains, `z > 0` or `z <= 0`, as in FMI. After every integration step the FMU compares the domains with those of the last event. If one has changed, it takes the step again from its start, to trial times in between, until it knows the time of the change to within `max(1e-12, 1e-11*|t|)`. It uses your model's own integrator for this, so the state at the event is as accurate as anywhere else.
+- The integration ends at the first trial time found on the new side, and the event update runs there: it already sees the indicator on its new side (`h <= 0` above). Then the integration starts again from there. With several indicators, the earliest change counts; indicators that change at the same instant run one event update.
+- Right before the update, the outputs and local variables are computed for the values before it. After the update, the domains of the indicators are taken as they are, so an indicator that the update moves across its zero (the ball put back on the floor) does not trigger again.
+- An event within `1e-9*max(1, |t|)` of the end of a communication step is processed at the start of the next one, like a time event there. The FMU keeps the domains of the last event in its state for this, and the same rule makes an event out of an input or a parameter that the integration tool changes so that an indicator jumps across its zero: it is processed at the start of the next step.
+- The event update decides from the values of the model what is due; it is not told which indicator changed. It runs once for everything due at one instant (a time event and a state event at the same time run one update), and it may run when none of its conditions holds. Then it must change nothing, as `bouncingBallEventUpdate` does. A model with time events and event indicators therefore checks in its event update whether its time event is due, e.g. whether the time its `getNextTimeEvent` returns is at most `1e-9*max(1, |t|)` after `model->time`.
+- The event update returns `SIM_OK`, `modelError(...)` if the model cannot continue, or `modelDiscard(...)` for a numerical failure, which discards the communication step like an indicator that becomes NaN or infinite.
+
+**Choosing an indicator:**
+
+- **Read only what the state equation reads**: the time, the states, the inputs, the parameters, the discrete states and the internals, never the outputs or the local variables. The FMU evaluates the indicators at the end of every integration step, at the trial times and at every event.
+- **Choose the sign so that the state after the update lies in `z <= 0`** when it is on the switching surface. The ball put back on the floor has `h = 0`: with `z = -h` that is `z = 0`, the domain `z <= 0` of the ball above the floor, so the next impact is a change of domain again. With `z = h` the ball on the floor would count as below it, and the next impact would be no change at all.
+- **A change of domain and back within one integration step is not seen.** `maxStepSize` bounds the steps. A good choice of sign avoids most of these cases: the bouncing ball finds its last impacts, a quarter of a millisecond apart, with steps of 10 ms, because every flight starts on the floor (`z = 0`) and ends below it (`z > 0`).
+- **Scale the indicators to values of order one.**
+- **End accumulating events in the model.** Without `v_min`, the impacts of the ball would come ever faster and accumulate at 2.5586 s (Zeno behavior). More than 1000 events in a row, each within `1e-9*max(1, |t|)` of the one before, stop the simulation with an error: a sign of an indicator that chatters or of events that accumulate.
+
+The FMU finds and processes the events inside its communication steps; the integration tool sees their effect at the next communication point. `bouncing_ball` finds all 24 impacts within 1.5e-9 s of their exact times, whether the communication steps are 1 ms or one step of 3 s covers them all.
+
 #### Resources
 
 A model can carry data files, such as a table or a map. Put them into the folder `src/models/<model>/resources/`: the build packs it into the FMU as `resources/` and repackages the FMU whenever a file in it changes. When the FMU runs, the integration tool tells it where the unzipped `resources/` folder is, and your model finds it as `model->resourcePath`, an absolute path that ends with `/`.
@@ -739,7 +805,8 @@ const modelDefinition MODEL_DEFINITION = {
 | `maxStepSize` | Maximum internal step size: the step of a fixed-step method, the upper bound of the steps of `DORMAND_PRINCE_5` and `ROS34PW2` |
 | `calculateParameters`, `initialize` | Optional: computes the calculated parameters, and prepares the simulation (see [Initialization](#initialization)). `calculateParameters` is required if the model has calculated parameters |
 | `discreteUpdate`, `sampleTime`, `sampleOffset` | Optional: updates the discrete states at the sample hits `sampleOffset + k*sampleTime` (see [Discrete states](#discrete-states-and-sampled-data-update)). A model with an update sets a `sampleTime` greater than 0 and a `sampleOffset` from 0 up to (not including) `sampleTime`; a model without one sets neither |
-| `getNextTimeEvent`, `eventUpdate` | Optional: the time of the next time event, and the update at it (see [Time events](#time-events)). A model sets both or neither |
+| `getNextTimeEvent`, `eventUpdate` | Optional: the time of the next time event, and the update at the time events and state events (see [Time events](#time-events)). A model with time events sets both |
+| `numberOfEventIndicators`, `getEventIndicators` | Optional: the number of event indicators and the function that computes them (see [State events](#state-events)). A model with state events sets both and `eventUpdate` |
 | `defaultExperiment` | Optional suggested simulation settings. Only the settings you give are published: the time window if `.stopTime` is greater than `.startTime`, `.tolerance` and `.stepSize` if they are greater than 0. Its `.tolerance` is also the relative tolerance the FMU uses when the integration tool defines none or an invalid one (`1e-6` if not set) |
 
 **Step size of the integrator**: The FMU divides every communication step into steps of the integrator of at most `maxStepSize`. With a fixed-step method (`FORWARD_EULER`, `RUNGE_KUTTA_4`) it is the step itself: choose it small enough for the accuracy and stability you need. The Lorenz attractor uses `DORMAND_PRINCE_5`, which chooses its steps from the tolerance; there `maxStepSize = 0.1` only caps them (they stay below 0.05 at the tolerance 1e-6). See [Choosing the integrator](#choosing-the-integrator).
@@ -928,6 +995,7 @@ Before building your FMU, verify:
 - [ ] Every field of `States` is listed in the variable table
 - [ ] A sampled-data model sets `.discreteUpdate`, `.sampleTime` and `.sampleOffset`, and `.sizeOfDiscreteStates`
 - [ ] A model with time events sets `.getNextTimeEvent` and `.eventUpdate`
+- [ ] A model with state events sets `.numberOfEventIndicators`, `.getEventIndicators` and `.eventUpdate`
 - [ ] All `.start` values make sense for your model
 
 ---

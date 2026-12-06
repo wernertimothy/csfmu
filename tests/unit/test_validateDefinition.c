@@ -36,6 +36,7 @@ static simStatus initialize(modelInstance* m) { (void)m; return SIM_OK; }
 static simStatus discreteUpdate(modelInstance* m) { (void)m; return SIM_OK; }
 static double nextTimeEvent(modelInstance* m) { (void)m; return INFINITY; }
 static simStatus eventUpdate(modelInstance* m) { (void)m; return SIM_OK; }
+static void eventIndicators(modelInstance* m) { (void)m; }
 
 /* Enumeration type of the parameter choice (items with a gap) */
 static const modelEnumerationItem CHOICE_ITEMS[] = {
@@ -95,6 +96,8 @@ const modelDefinition MODEL_DEFINITION = {
     .sampleOffset        = 0.05,
     .getNextTimeEvent    = nextTimeEvent,
     .eventUpdate         = eventUpdate,
+    .numberOfEventIndicators = 2,
+    .getEventIndicators  = eventIndicators,
 };
 
 /* Mutable copies of the definition and its tables */
@@ -515,26 +518,60 @@ void test_rejectsSampleTimeOrOffsetWithoutDiscreteUpdate(void)
 }
 
 /***************************************************
- * Time events
+ * Time events and event indicators
  ***************************************************/
+
+static void withoutEventIndicators(void)
+{
+    def.numberOfEventIndicators = 0;
+    def.getEventIndicators = NULL;
+}
 
 void test_rejectsTimeEventsWithoutEventUpdate(void)
 {
+    withoutEventIndicators();
     def.eventUpdate = NULL;
     TEST_ASSERT_EQUAL_INT(1, problems());
 }
 
-void test_rejectsEventUpdateWithoutTimeEvents(void)
+void test_rejectsEventUpdateWithoutTimeEventsOrEventIndicators(void)
 {
+    withoutEventIndicators();
     def.getNextTimeEvent = NULL;
     TEST_ASSERT_EQUAL_INT(1, problems());
 }
 
-void test_acceptsAModelWithoutTimeEvents(void)
+void test_acceptsAModelWithoutEvents(void)
 {
+    withoutEventIndicators();
     def.getNextTimeEvent = NULL;
     def.eventUpdate = NULL;
     TEST_ASSERT_EQUAL_INT(0, problems());
+}
+
+void test_acceptsEventIndicatorsWithoutTimeEvents(void)
+{
+    def.getNextTimeEvent = NULL;
+    TEST_ASSERT_EQUAL_INT(0, problems());
+}
+
+void test_rejectsEventIndicatorsWithoutEventUpdate(void)
+{
+    def.getNextTimeEvent = NULL;
+    def.eventUpdate = NULL;
+    TEST_ASSERT_EQUAL_INT(1, problems());
+}
+
+void test_rejectsANumberOfEventIndicatorsWithoutTheirFunction(void)
+{
+    def.getEventIndicators = NULL;
+    TEST_ASSERT_EQUAL_INT(1, problems());
+}
+
+void test_rejectsAnEventIndicatorFunctionWithoutTheirNumber(void)
+{
+    def.numberOfEventIndicators = 0;
+    TEST_ASSERT_EQUAL_INT(1, problems());
 }
 
 /***************************************************
@@ -859,8 +896,12 @@ int main(void)
     RUN_TEST(test_acceptsDiscreteStatesWithoutDiscreteUpdate);
     RUN_TEST(test_rejectsSampleTimeOrOffsetWithoutDiscreteUpdate);
     RUN_TEST(test_rejectsTimeEventsWithoutEventUpdate);
-    RUN_TEST(test_rejectsEventUpdateWithoutTimeEvents);
-    RUN_TEST(test_acceptsAModelWithoutTimeEvents);
+    RUN_TEST(test_rejectsEventUpdateWithoutTimeEventsOrEventIndicators);
+    RUN_TEST(test_acceptsAModelWithoutEvents);
+    RUN_TEST(test_acceptsEventIndicatorsWithoutTimeEvents);
+    RUN_TEST(test_rejectsEventIndicatorsWithoutEventUpdate);
+    RUN_TEST(test_rejectsANumberOfEventIndicatorsWithoutTheirFunction);
+    RUN_TEST(test_rejectsAnEventIndicatorFunctionWithoutTheirNumber);
 
     RUN_TEST(test_rejectsDeclaredTypeOnAVariableThatIsNoInteger);
     RUN_TEST(test_rejectsEnumerationWithoutName);

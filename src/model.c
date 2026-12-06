@@ -48,6 +48,16 @@ static size_t sampleClockSize(const modelDefinition* def)
 }
 
 /**
+ * Size in bytes of the reference domains of the event indicators in the
+ * model data (one bool per indicator and whether they are set), 0 for a
+ * model without event indicators
+ */
+static size_t eventReferenceSize(const modelDefinition* def)
+{
+    return def->numberOfEventIndicators > 0 ? def->numberOfEventIndicators * sizeof(bool) + sizeof(bool) : 0;
+}
+
+/**
  * Implementation notes for newModel():
  * - Uses calloc() for the instance so that freeModel() can clean up a
  *   partially allocated instance (unallocated blocks are NULL)
@@ -61,6 +71,10 @@ static size_t sampleClockSize(const modelDefinition* def)
  *   its work memory, but is part of the model data
  * - The discrete states and their initial guesses are two blocks of
  *   sizeOfDiscreteStates bytes
+ * - A model with event indicators gets their values, the work memory of the
+ *   location of a state event (the indicators at both ends of the bracket and
+ *   three copies of the model data) and the reference domains; a model
+ *   without them gets none of it
  * - The nominal values of the states are looked up in the variable table once
  *   here (modelStateNominal() searches it), so that an error norm or a finite
  *   difference reads them in constant time. They follow from the definition
@@ -89,6 +103,9 @@ modelInstance* newModel(const modelDefinition* def)
     size_t jacobianOrder = needsJacobian ? def->numberOfStates : 0;
     size_t sizeOfMatrix = jacobianOrder * jacobianOrder * sizeof(double);
     size_t sizeOfVector = jacobianOrder * sizeof(double);
+    size_t numberOfIndicators = def->numberOfEventIndicators;
+    size_t sizeOfIndicators = numberOfIndicators * sizeof(double);
+    size_t sizeOfEventData = numberOfIndicators > 0 ? modelDataSize(def) : 0;
     if (!allocateBlock(&model->params, def->sizeOfParams) ||
         !allocateBlock(&model->inputs, def->sizeOfInputs) ||
         !allocateBlock(&model->outputs, def->sizeOfOutputs) ||
@@ -107,7 +124,14 @@ modelInstance* newModel(const modelDefinition* def)
         !allocateBlock(&model->integratorState, sizeOfIntegratorState) ||
         !allocateBlock(&model->discreteStates, def->sizeOfDiscreteStates) ||
         !allocateBlock(&model->discreteInitialGuess, def->sizeOfDiscreteStates) ||
-        !allocateBlock(&model->stepStart, modelDataSize(def))) {
+        !allocateBlock(&model->stepStart, modelDataSize(def)) ||
+        !allocateBlock((void**)&model->eventIndicators, sizeOfIndicators) ||
+        !allocateBlock((void**)&model->eventIndicatorsLeft, sizeOfIndicators) ||
+        !allocateBlock((void**)&model->eventIndicatorsRight, sizeOfIndicators) ||
+        !allocateBlock(&model->eventStepStart, sizeOfEventData) ||
+        !allocateBlock(&model->eventStepEnd, sizeOfEventData) ||
+        !allocateBlock(&model->eventBracketEnd, sizeOfEventData) ||
+        !allocateBlock((void**)&model->eventIndicatorReference, numberOfIndicators * sizeof(bool))) {
         freeModel(model);
         return NULL;
     }
@@ -186,6 +210,12 @@ void resetModel(modelInstance* model)
     /* The first simulation step finds the next sample hit from its start time */
     model->nextSampleIndex = 0;
     model->hasSampleIndex = false;
+
+    /* ... and takes the domains of the event indicators at its start */
+    if (def->numberOfEventIndicators > 0) {
+        memset(model->eventIndicatorReference, 0, def->numberOfEventIndicators * sizeof(bool));
+    }
+    model->hasEventIndicatorReference = false;
 
     /* Write the start value of every published variable */
     for (size_t k = 0; k < def->numberOfVariables; k++) {
@@ -560,7 +590,12 @@ static void copyModelData(modelInstance* model, char* buffer, bool save)
     position = copyBlock(position, model->discreteInitialGuess, def->sizeOfDiscreteStates, save);
     if (sampleClockSize(def) > 0) {
         position = copyBlock(position, &model->nextSampleIndex, sizeof(int64_t), save);
-        copyBlock(position, &model->hasSampleIndex, sizeof(bool), save);
+        position = copyBlock(position, &model->hasSampleIndex, sizeof(bool), save);
+    }
+    if (eventReferenceSize(def) > 0) {
+        position = copyBlock(position, model->eventIndicatorReference, def->numberOfEventIndicators * sizeof(bool),
+                             save);
+        copyBlock(position, &model->hasEventIndicatorReference, sizeof(bool), save);
     }
 }
 
@@ -574,7 +609,8 @@ size_t modelDataSize(const modelDefinition* def)
        discrete states and their initial guesses: 2 blocks */
     return 2 * sizeof(double) + def->sizeOfParams + def->sizeOfInputs + def->sizeOfOutputs +
            3 * def->numberOfStates * sizeof(double) + def->sizeOfInternals + def->sizeOfLocals + sizeof(bool) +
-           integratorStateSize(def) + 2 * def->sizeOfDiscreteStates + sampleClockSize(def);
+           integratorStateSize(def) + 2 * def->sizeOfDiscreteStates + sampleClockSize(def) +
+           eventReferenceSize(def);
 }
 
 /* 32-bit FNV-1a, the hash of modelDataLayoutHash() */
@@ -618,7 +654,8 @@ static uint32_t hashText(uint32_t hash, const char* text)
  *   means: a variable moved to another offset, renamed, retyped or given to
  *   another block changes the hash, a new start value does not
  * - The blocks that came with the discrete states (the discrete states, their
- *   guesses and the sample clock) are hashed only if the model has them, like
+ *   guesses and the sample clock) and with the event indicators (their
+ *   reference domains) are hashed only if the model has them, like
  *   copyModelData() appends them only then: a model without them keeps its
  *   hash, and FMU states it serialized before stay valid
  */
@@ -641,6 +678,9 @@ uint32_t modelDataLayoutHash(const modelDefinition* def)
     }
     if (sampleClockSize(def) > 0) {
         hash = hashNumber(hash, sampleClockSize(def));
+    }
+    if (eventReferenceSize(def) > 0) {
+        hash = hashNumber(hash, def->numberOfEventIndicators);
     }
 
     hash = hashNumber(hash, def->numberOfVariables);
@@ -797,6 +837,13 @@ void freeModel(modelInstance* model)
     free(model->discreteStates);
     free(model->discreteInitialGuess);
     free(model->stepStart);
+    free(model->eventIndicators);
+    free(model->eventIndicatorsLeft);
+    free(model->eventIndicatorsRight);
+    free(model->eventStepStart);
+    free(model->eventStepEnd);
+    free(model->eventBracketEnd);
+    free(model->eventIndicatorReference);
     free(model->resourcePath);
 
     /* Free the model instance itself */

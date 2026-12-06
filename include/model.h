@@ -215,14 +215,27 @@ typedef simStatus (*initializeFn)(modelInstance* model);
  * - The event update (modelDefinition.eventUpdate) is called at every time
  *   event (see nextTimeEventFn), with model->time at the event (at a
  *   communication point or at the start of a simulation step: that point,
- *   which differs from the event time by at most 1e-9 * max(1, |t|)). It may
- *   change the discrete states, the internals and also the continuous states
- *   (a reset, e.g. a state that jumps at the event).
+ *   which differs from the event time by at most 1e-9 * max(1, |t|)), and at
+ *   every state event (see eventIndicatorsFn), with model->time at the first
+ *   point found where an event indicator has changed its domain, so that the
+ *   indicator is already on its new side. It may change the discrete states,
+ *   the internals and also the continuous states (a reset, e.g. a velocity
+ *   that changes its sign at an impact).
+ *
+ * The event update is not told why it runs: it decides from the values of
+ * the model what is due (e.g. "h <= 0 and v < 0" for an impact). It runs
+ * once for everything that is due at one instant, and it may run when none
+ * of its conditions holds (e.g. after the caller set an input that moved an
+ * event indicator across its zero): it must then change nothing. A model
+ * with both time events and event indicators therefore checks whether its
+ * time event is due, e.g. whether the time its getNextTimeEvent returns is
+ * at most 1e-9 * max(1, |t|) after model->time.
  *
  * Right before the call, the outputs and local variables are computed for
  * the values before the update, so the function may read them. A time event
  * and a sample hit at the same instant run the event update first, then the
- * discrete update, after one evaluation of the outputs.
+ * discrete update, after one evaluation of the outputs; so does a state
+ * event with a sample hit.
  *
  * A hit or an event at a communication point is processed at the start of
  * the step that begins there, so the update sees the inputs set at that
@@ -270,6 +283,47 @@ typedef simStatus (*updateFn)(modelInstance* model);
  *         further time event. NaN is an error.
  */
 typedef double (*nextTimeEventFn)(modelInstance* model);
+
+/**
+ * @brief Function pointer type for computing the event indicators.
+ *
+ * Model-specific implementations compute the event indicators
+ * z = z(t, x, u) of the model and store them in model->eventIndicators
+ * (modelDefinition.numberOfEventIndicators values). An indicator describes
+ * a switch whose time is not known in advance, e.g. the height of a ball
+ * above the floor: a state event happens where an indicator changes its
+ * domain, from z_j > 0 to z_j <= 0 or back, as in FMI 2.0.5 (section 3.2.2,
+ * fmi2GetEventIndicators: "A state event is triggered when the domain of an
+ * event indicator changes from z_j > 0 to z_j <= 0 or vice versa"). Zero
+ * belongs to the domain z_j <= 0.
+ *
+ * After every integration step, the domains are compared with those of the
+ * last event (the reference). If one has changed, the time of the change is
+ * located to within max(1e-12, 1e-11 * |t|), the integration ends there, the
+ * model's event update (modelDefinition.eventUpdate) runs with the
+ * indicator on its new side, and the integration starts again. After the
+ * updates of an instant the domains are taken as the new reference, so an
+ * indicator that an update moves across its zero triggers nothing.
+ *
+ * An indicator is evaluated at the end of every integration step, at the
+ * trial times of the location, at every instant of events and at the start
+ * of every simulation step. It reads the time, the states, the inputs, the
+ * parameters, the discrete states and the internals, never the outputs or
+ * the local variables (which are only computed at the communication points),
+ * and changes nothing but model->eventIndicators.
+ *
+ * Choose the sign of an indicator so that the state the event update leaves
+ * lies in the domain z_j <= 0 when it is on the switching surface: a ball
+ * that the event update puts back on the floor (h = 0) uses z = -h, so the
+ * next impact (h < 0, z > 0) is a change of domain again, even if the
+ * flight is shorter than an integration step. An indicator that changes its
+ * domain twice within one integration step is not seen; maxStepSize bounds
+ * the steps. Scale the indicators to values of order one (FMI 2.0.5,
+ * section 3.2.2).
+ *
+ * @param model Pointer to the model instance
+ */
+typedef void (*eventIndicatorsFn)(modelInstance* model);
 
 /**
  * @brief Data type of a model variable.
@@ -427,12 +481,12 @@ typedef struct {
  *
  * Naming of the model's functions: a function that computes a quantity is
  * named get<Quantity> (getStateDerivatives, getOutputs, getJacobian,
- * getTimeDerivative), as in FMI (fmi2GetDerivatives), here and in the model
- * instance, where the plain name is the quantity itself
+ * getTimeDerivative, getEventIndicators), as in FMI (fmi2GetDerivatives),
+ * here and in the model instance, where the plain name is the quantity itself
  * (model->stateDerivatives, model->outputs, model->jacobian,
- * model->timeDerivative), and getNextTimeEvent. A function that performs an
- * action is named by the action (calculateParameters, initialize,
- * discreteUpdate, eventUpdate).
+ * model->timeDerivative, model->eventIndicators), and getNextTimeEvent. A
+ * function that performs an action is named by the action
+ * (calculateParameters, initialize, discreteUpdate, eventUpdate).
  */
 typedef struct {
     const char* name;         /**< Model name */
@@ -484,9 +538,18 @@ typedef struct {
                                             nextTimeEventFn): simulateTo() ends an integration
                                             step there and calls eventUpdate. Set together with
                                             eventUpdate */
-    updateFn        eventUpdate;       /**< Update at the time events (optional, see updateFn):
-                                            may change the discrete states, the internals and the
-                                            states. Set together with getNextTimeEvent */
+    updateFn        eventUpdate;       /**< Update at the time events and the state events
+                                            (optional, see updateFn): may change the discrete
+                                            states, the internals and the states. Set together
+                                            with getNextTimeEvent or getEventIndicators */
+
+    size_t            numberOfEventIndicators;  /**< Number of event indicators (nz), 0 if the model has
+                                                     none */
+    eventIndicatorsFn getEventIndicators;       /**< Event indicators z (optional, see eventIndicatorsFn):
+                                                     simulateTo() locates where one changes its domain,
+                                                     ends an integration step there and calls
+                                                     eventUpdate. Set together with
+                                                     numberOfEventIndicators and eventUpdate */
 
     modelExperiment defaultExperiment;  /**< Suggested simulation settings */
 } modelDefinition;
@@ -504,6 +567,8 @@ typedef struct {
  * - The initial guesses of the states and discrete states, which every
  *   initialization starts from (see beginInitialization())
  * - The index of the next sample hit of a sampled-data model
+ * - The domains of the event indicators at the last event, and work memory
+ *   for locating a state event (see eventIndicatorsFn)
  * - The nominal values of the states, taken once from the definition (see
  *   modelStateNominal())
  * - Work memory for the integrator, sized for the definition's integrator
@@ -612,6 +677,34 @@ struct modelInstance {
     bool hasSampleIndex;                     /**< true once simulateTo() has set nextSampleIndex from the time
                                                   of its first call; false after newModel() and resetModel(). Part
                                                   of the model data of a sampled-data model */
+    double* eventIndicators;                 /**< Event indicators z [def->numberOfEventIndicators], written by
+                                                  getEventIndicators (see eventIndicatorsFn). Work memory like
+                                                  scratch: NULL if the model has no event indicators, neither
+                                                  reset by resetModel() nor part of the model data */
+    double* eventIndicatorsLeft;             /**< Work memory of simulateTo() [nz]: the indicators at the start of
+                                                  the integration step, the left end of the bracket of a state
+                                                  event. Work memory like eventIndicators */
+    double* eventIndicatorsRight;            /**< Work memory of simulateTo() [nz]: the indicators at the right end
+                                                  of the bracket of a state event. Work memory like
+                                                  eventIndicators */
+    void* eventStepStart;                    /**< Work memory of simulateTo() [modelDataSize(def) bytes]: the model
+                                                  data at the start of the current integration step, from which
+                                                  the location of a state event steps again. Work memory like
+                                                  eventIndicators */
+    void* eventStepEnd;                      /**< Work memory of simulateTo() [modelDataSize(def) bytes]: the model
+                                                  data at the end of the step in which a domain changed. Work
+                                                  memory like eventIndicators */
+    void* eventBracketEnd;                   /**< Work memory of simulateTo() [modelDataSize(def) bytes]: the model
+                                                  data at the right end of the bracket of a state event. Work
+                                                  memory like eventIndicators */
+    bool* eventIndicatorReference;           /**< The domains of the event indicators at the last event
+                                                  [nz]: true where z_j > 0. A domain that differs from it is a
+                                                  state event. Set by simulateTo(); part of the model data of a
+                                                  model with event indicators (see hasEventIndicatorReference) */
+    bool hasEventIndicatorReference;         /**< true once simulateTo() has taken eventIndicatorReference at
+                                                  the start of its first call; false after newModel() and
+                                                  resetModel(). Part of the model data of a model with event
+                                                  indicators */
 };
 
 /**
@@ -643,8 +736,9 @@ modelInstance* newModel(const modelDefinition* def);
  * internals, which have no start values), writes the start value of every
  * variable in the definition's variable table, (re-)binds the function
  * pointers from the definition, forgets the initial guesses (see
- * beginInitialization()) and the index of the next sample hit (see
- * simulateTo()) and clears the message. The resource path
+ * beginInitialization()), the index of the next sample hit and the
+ * reference domains of the event indicators (see simulateTo()) and clears
+ * the message. The resource path
  * (see modelSetResourcePath()) is kept: it belongs to the instance, not to
  * a simulation. This function is NULL-safe.
  *
@@ -880,8 +974,9 @@ void* modelVariableAddress(modelInstance* model, size_t index);
  * its local variables, the initial guesses of its states (see
  * beginInitialization()), the state of its integrator
  * (modelInstance.integratorState), its discrete states and their initial
- * guesses, and, for a sampled-data model (see modelIsSampled()), the index
- * of its next sample hit.
+ * guesses, for a sampled-data model (see modelIsSampled()) the index of its
+ * next sample hit, and for a model with event indicators the reference
+ * domains of the indicators (see eventIndicatorsFn).
  *
  * @param def Definition of the model
  *
@@ -897,9 +992,10 @@ size_t modelDataSize(const modelDefinition* def);
  * places of their model data (see saveModelData()). The hash covers the
  * name, type, role, offset and size of every variable of the table, the
  * sizes of the storage blocks, the number of states, the size of the
- * state of the integrator and whether the model is sampled. The discrete
- * states and the sample index count only if the model has them, so a model
- * without them keeps the hash it had before they existed. Model data saved by a build with another layout
+ * state of the integrator, whether the model is sampled and the number of
+ * its event indicators. The discrete states, the sample index and the
+ * reference domains of the event indicators count only if the model has
+ * them, so a model without them keeps the hash it had before they existed. Model data saved by a build with another layout
  * (e.g. an older version of the model whose variables moved, but whose
  * blocks kept their sizes) can be told apart with it before it is restored.
  * The internals are not published, so only their size counts. Start values,
@@ -921,8 +1017,9 @@ uint32_t modelDataLayoutHash(const modelDefinition* def);
  * Together with restoreModelData() this allows taking a snapshot of a model
  * and returning to it later. The buffer is a plain copy of the time, the
  * relative tolerance and the storage blocks (including the internals, the
- * initial guesses, the state of the integrator, the discrete states and the
- * index of the next sample hit), so it
+ * initial guesses, the state of the integrator, the discrete states, the
+ * index of the next sample hit and the reference domains of the event
+ * indicators), so it
  * is only valid for the same model definition on the same platform. For the
  * same reason the internals hold plain values and fixed-size arrays only: a
  * pointer would be copied, not the memory it points to.

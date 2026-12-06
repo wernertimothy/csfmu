@@ -1,3 +1,4 @@
+#include <math.h>
 #include <string.h>
 #include "evaluate.h"
 #include "linalg.h"
@@ -196,4 +197,27 @@ void zeroTimeDerivative(modelInstance* model)
     for (size_t i = 0; i < model->def->numberOfStates; i++) {
         model->timeDerivative[i] = 0.0;
     }
+}
+
+/**
+ * Implementation notes for evaluateEventIndicators():
+ * - Calls def->getEventIndicators: like getNextTimeEvent, the indicators
+ *   belong to the event logic of the definition and are not bound on the
+ *   instance
+ * - Later steps plug in here as in evaluateDerivatives() (the input provider,
+ *   the solution of the algebraic equations), so the indicators see the same
+ *   inputs and algebraic variables as f
+ */
+simStatus evaluateEventIndicators(modelInstance* model)
+{
+    const modelDefinition* def = model->def;
+
+    def->getEventIndicators(model);
+    for (size_t j = 0; j < def->numberOfEventIndicators; j++) {
+        if (!isfinite(model->eventIndicators[j])) {
+            return modelDiscard(model, "Event indicator %zu (counted from 0) is not finite at t = %.16g.", j,
+                                model->time);
+        }
+    }
+    return SIM_OK;
 }

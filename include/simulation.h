@@ -4,8 +4,9 @@
  *
  * simulateTo() is what a co-simulation step does inside the FMU: it cuts the
  * interval into integration steps, evaluates the state derivatives, calls
- * the integrator, updates the discrete states at the sample hits and the
- * time events, checks the result and evaluates the outputs at the end.
+ * the integrator, updates the discrete states at the sample hits, the time
+ * events and the state events, checks the result and evaluates the outputs
+ * at the end.
  * The FMI wrapper only validates the arguments of the master and maps the
  * result to an FMI status; a standalone simulation calls simulateTo()
  * directly (see examples/first_order/example_model.c).
@@ -72,6 +73,40 @@ extern "C" {
  *   where it is in its schedule), so a restored snapshot continues with the
  *   same events.
  *
+ * A model with event indicators (modelDefinition.getEventIndicators, see
+ * eventIndicatorsFn in model.h) runs its eventUpdate where an indicator
+ * changes its domain (z_j > 0 or z_j <= 0), a state event:
+ *
+ * - The domains are compared after every integration step with those of
+ *   the last event (the reference). If one has changed, the step is taken
+ *   again from its start to trial times, with the model's own integrator,
+ *   until the time of the change is known to within
+ *   max(1e-12, 1e-11 * |t|) (regula falsi, Illinois variant, with bisection
+ *   as a safeguard; several indicators: the earliest change). The integration
+ *   ends at the first trial time found on the new side, where the event
+ *   update runs, and starts again from there.
+ * - At the event the outputs and local variables are evaluated first (with
+ *   the values before the update), then the event update runs, once for
+ *   everything due at that instant: a time event and a state event at the
+ *   same time run one event update, a sample hit runs its discrete update
+ *   after it. After the updates the domains of the indicators are the new
+ *   reference, so an indicator that an update moves across its zero
+ *   triggers nothing.
+ * - A state event within 1e-9 * max(1, |t|) of tEnd is processed at the
+ *   start of the next call, like a time event at tEnd. For this the
+ *   reference is part of the model data: a call whose indicators at the
+ *   start lie in other domains than the reference processes a state event
+ *   there, before integrating. This also happens when the caller set an
+ *   input or a parameter that moved an indicator across its zero. The first
+ *   call after newModel() or resetModel() only takes the domains at its
+ *   start as the reference.
+ * - Zeno guard: more than 1000 state events in a row, each within
+ *   1e-9 * max(1, |t|) of the one before (an indicator that chatters, or
+ *   events that accumulate), is an error. The model is expected to end its
+ *   own physical accumulation (e.g. a ball that comes to rest).
+ * - An indicator that changes its domain twice within one integration step
+ *   is not seen; maxStepSize bounds the steps.
+ *
  * How an interval is cut into integration steps depends on the model's
  * integrator:
  *
@@ -92,7 +127,7 @@ extern "C" {
  *   step, up to rounding (the contract in integrator.h). A first-same-as-last
  *   method (integratorDef.firstSameAsLast) leaves f at the end of its step in
  *   model->stateDerivatives, so only the first step of the call (and the
- *   first step after a sample hit or a time event) evaluates it.
+ *   first step after a sample hit or an event) evaluates it.
  * - At the end model->time is exactly tEnd, and the outputs and local
  *   variables are evaluated there.
  *
@@ -119,26 +154,31 @@ extern "C" {
  *
  * @return
  * - SIM_OK: the model is at tEnd, its outputs and local variables included.
- * - SIM_DISCARD: a state, a Real output, a Real local variable or a Real
- *   discrete state became NaN or infinite (also by a discrete update or an
- *   event update), an integration step, a discrete update or an event update
+ * - SIM_DISCARD: a state, a Real output, a Real local variable, a Real
+ *   discrete state or an event indicator became NaN or infinite (also by a
+ *   discrete update or an event update), an integration step, a discrete
+ *   update or an event update
  *   reported a numerical failure (e.g. an adaptive method whose step
  *   size fell below what it can resolve), or an adaptive method did not
  *   reach tEnd within 10^9 steps. The model is restored to its start (time,
  *   states, discrete states, outputs, internals, the state of the integrator,
- *   the index of the next sample hit, ...: all model data, bit for bit), and
+ *   the index of the next sample hit, the reference domains of the event
+ *   indicators, ...: all model data, bit for bit), and
  *   model->message says what failed and when. The caller may retry, e.g.
  *   with a shorter step.
  * - SIM_ERROR: the call or the model is invalid (tEnd before the start or
  *   not finite, no integrator, maxStepSize not greater than 0, more than
- *   10^9 integration steps of at most maxStepSize, sample hits or time
- *   events, a discreteUpdate without a sample time greater than 0 and an
+ *   10^9 integration steps of at most maxStepSize, sample hits or events,
+ *   a discreteUpdate without a sample time greater than 0 and an
  *   offset in [0, sampleTime), a time so large that it no longer resolves
  *   the sample time, a getNextTimeEvent without an eventUpdate, a time event
- *   that is NaN, more than 1000 time events at one point in time, an
- *   integrator that breaks its contract or reports an error, a discrete
- *   update or an event update that reports an error); model->message has
- *   the reason.
+ *   that is NaN, more than 1000 time events at one point in time, event
+ *   indicators without an eventUpdate or without getEventIndicators (or the
+ *   other way round), an instance created for a definition without them,
+ *   more than 1000 state events in a row each within 1e-9 * max(1, |t|) of
+ *   the one before, an integrator that breaks its contract or reports an
+ *   error, a discrete update or an event update that reports an error);
+ *   model->message has the reason.
  *   The model keeps the values it has at that point, for diagnosis: it is
  *   not restored.
  */

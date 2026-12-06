@@ -1,5 +1,6 @@
 #include <float.h>
 #include <math.h>
+#include <string.h>
 #include "simulation.h"
 #include "evaluate.h"
 
@@ -29,8 +30,21 @@
 #define TIME_EVENT_FRACTION 1e-9
 
 /* Largest number of event updates at one point in time: a model that keeps
-   returning a time event that is not after the current time never gets on */
+   returning a time event that is not after the current time never gets on.
+   Also the largest number of state events in a row that each lie within the
+   tolerance of the time events of the one before (a Zeno guard) */
 #define MAX_EVENT_ITERATIONS 1000
+
+/* A state event is located to within max(STATE_EVENT_ABSOLUTE_TOLERANCE,
+   STATE_EVENT_RELATIVE_TOLERANCE * |t|) of the time where an event indicator
+   changes its domain */
+#define STATE_EVENT_ABSOLUTE_TOLERANCE 1e-12
+#define STATE_EVENT_RELATIVE_TOLERANCE 1e-11
+
+/* Largest number of trial times of the location of one state event. The
+   bracket halves at least every third trial, so this is not reached: it
+   guards against a broken invariant */
+#define MAX_LOCATION_ITERATIONS 1000
 
 double timeRoundingTolerance(double time)
 {
@@ -107,6 +121,270 @@ static simStatus checkStepEnd(modelInstance* model, const integratorDef* integra
 }
 
 /**
+ * Distance within which a time event counts as being at the given time; a
+ * state event uses it too for "at the same instant" and "at the end"
+ */
+static double timeEventTolerance(double time)
+{
+    return TIME_EVENT_FRACTION * fmax(1.0, fabs(time));
+}
+
+/***************************************************
+ * State events
+ ***************************************************/
+
+/* What the check after an integration step found */
+typedef enum {
+    STATE_EVENT_NONE,     /* no event indicator changed its domain in the step */
+    STATE_EVENT_LOCATED,  /* located inside the interval: the model is at the event */
+    STATE_EVENT_AT_END    /* a domain changed within the tolerance of the end of the interval:
+                             the step is kept, and the event is due at the end */
+} stateEventResult;
+
+/* The integration loops and the trials of the location call each other */
+static simStatus integrateFixed(modelInstance* model, double start, double end, double numberOfSteps,
+                                double stepSize, bool checkEvents, double* reached, bool* stateEventDue);
+static simStatus integrateAdaptive(modelInstance* model, double start, double end, bool checkEvents,
+                                   double* reached, bool* stateEventDue);
+
+/**
+ * Width to which a state event at the given time is located
+ */
+static double stateEventTolerance(double time)
+{
+    return fmax(STATE_EVENT_ABSOLUTE_TOLERANCE, STATE_EVENT_RELATIVE_TOLERANCE * fabs(time));
+}
+
+/**
+ * Tells whether at least one of the event indicators z lies in another
+ * domain (z_j > 0 or z_j <= 0) than its reference
+ */
+static bool domainsDiffer(const modelInstance* model, const double* z)
+{
+    for (size_t j = 0; j < model->def->numberOfEventIndicators; j++) {
+        if ((z[j] > 0.0) != model->eventIndicatorReference[j]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Takes the domains of the event indicators at model->time as the reference
+ * and their values as the left end of the next bracket. Does nothing for a
+ * model without event indicators. A non-finite indicator ends the simulation
+ * (SIM_DISCARD, rolled back to the start of the call)
+ */
+static simStatus takeEventIndicatorReference(modelInstance* model)
+{
+    const modelDefinition* def = model->def;
+    if (def->numberOfEventIndicators == 0) {
+        return SIM_OK;
+    }
+
+    simStatus status = evaluateEventIndicators(model);
+    if (status != SIM_OK) {
+        return endFailed(model, status);
+    }
+    for (size_t j = 0; j < def->numberOfEventIndicators; j++) {
+        model->eventIndicatorReference[j] = model->eventIndicators[j] > 0.0;
+        model->eventIndicatorsLeft[j] = model->eventIndicators[j];
+    }
+    model->hasEventIndicatorReference = true;
+    return SIM_OK;
+}
+
+/**
+ * Integrates from the start of the current integration step (the model data
+ * in model->eventStepStart, at time stepStart) exactly to trialTime, without
+ * looking for state events: one step of a fixed-step method, and as many
+ * steps of an adaptive one as its error estimate needs (usually one). The
+ * clock ends exactly at trialTime
+ */
+static simStatus integrateTrial(modelInstance* model, double stepStart, double trialTime)
+{
+    restoreModelData(model, model->eventStepStart);
+
+    double reached = trialTime;
+    bool due = false;
+    simStatus status = model->integrator->adaptive
+                           ? integrateAdaptive(model, stepStart, trialTime, false, &reached, &due)
+                           : integrateFixed(model, stepStart, trialTime, 1.0, trialTime - stepStart, false, &reached,
+                                            &due);
+    if (status == SIM_OK) {
+        model->time = trialTime;
+    }
+    return status;
+}
+
+/**
+ * Implementation notes for locateStateEvent():
+ * - On entry the integration step from stepStart to stepEnd has changed the
+ *   domain of at least one event indicator: model->eventStepStart holds the
+ *   model data at stepStart and model->eventIndicatorsLeft the indicators
+ *   there (in the reference domains), model->eventStepEnd the model data at
+ *   stepEnd and model->eventIndicatorsRight the indicators there
+ * - The bracket [left, right] has the reference domains at left and a
+ *   changed domain at right. Every trial integrates from stepStart to its
+ *   time (integrateTrial()), the integrator's own way, and moves one end
+ * - The trial time is the Illinois variant of regula falsi for every
+ *   indicator whose domain differs between the ends, the earliest of them
+ *   (as CVODE does for several indicators):
+ *       t = right - (right - left) * z_r / (z_r - alpha * z_l)
+ *   alpha weighs an end down that stayed for two trials in a row (halves its
+ *   value), so that neither end gets stuck
+ * - A trial within half the tolerance of an end is moved inside by a tenth
+ *   of the bracket (or by half the tolerance if the bracket is shorter than
+ *   five tolerances), so that an indicator that is exactly 0 at an end still
+ *   moves the bracket. If the bracket has not halved over the last two
+ *   trials, the next trial is its middle: it halves at least every third
+ *   trial
+ * - Ends when the bracket is not longer than the tolerance at its right end.
+ *   The event is at the right end, where the indicator is already on its new
+ *   side: the model is left there (its model data restored), and *eventTime
+ *   is its time
+ */
+static simStatus locateStateEvent(modelInstance* model, double stepStart, double stepEnd, double* eventTime)
+{
+    size_t nz = model->def->numberOfEventIndicators;
+    double* zLeft = model->eventIndicatorsLeft;
+    double* zRight = model->eventIndicatorsRight;
+    const void* rightData = model->eventStepEnd;
+    double left = stepStart;
+    double right = stepEnd;
+    double alpha = 1.0;
+    int side = 0;                 /* the last trial moved 1: the right end, 2: the left end */
+    int previousSide = 0;         /* ... and the trial before it */
+    double previousWidth = 0.0;   /* the width of the bracket before the last trial ... */
+    double earlierWidth = 0.0;    /* ... and before the trial before it */
+
+    for (int iteration = 0; right - left > stateEventTolerance(right); iteration++) {
+        if (iteration >= MAX_LOCATION_ITERATIONS) {
+            return modelError(model, "The state event between t = %.16g and t = %.16g was not located within %d "
+                                     "trials.", left, right, MAX_LOCATION_ITERATIONS);
+        }
+        double width = right - left;
+        double tolerance = stateEventTolerance(right);
+
+        /* Illinois: an end that stayed for two trials in a row counts half */
+        if (iteration > 0 && side == previousSide) {
+            alpha = (side == 2) ? 2.0 * alpha : 0.5 * alpha;
+        } else {
+            alpha = 1.0;
+        }
+
+        double trial = 0.0;
+        bool bisect = iteration >= 2 && width > 0.5 * earlierWidth;
+        if (!bisect) {
+            bool found = false;
+            for (size_t j = 0; j < nz; j++) {
+                if ((zLeft[j] > 0.0) != (zRight[j] > 0.0)) {
+                    /* z_r and z_l lie on different sides of 0, so the denominator is not 0 */
+                    double candidate = right - width * zRight[j] / (zRight[j] - alpha * zLeft[j]);
+                    if (!found || candidate < trial) {
+                        trial = candidate;
+                    }
+                    found = true;
+                }
+            }
+            bisect = !found;
+        }
+        if (bisect) {
+            trial = left + 0.5 * width;
+        }
+
+        /* Not closer to an end than half the tolerance */
+        double inside = (width > 5.0 * tolerance) ? 0.1 * width : 0.5 * tolerance;
+        if (!(trial - left >= 0.5 * tolerance)) {
+            trial = left + inside;
+        }
+        if (!(right - trial >= 0.5 * tolerance)) {
+            trial = right - inside;
+        }
+
+        simStatus status = integrateTrial(model, stepStart, trial);
+        if (status != SIM_OK) {
+            return status;
+        }
+        if ((status = evaluateEventIndicators(model)) != SIM_OK) {
+            return endFailed(model, status);
+        }
+
+        previousSide = side;
+        earlierWidth = previousWidth;
+        previousWidth = width;
+        if (domainsDiffer(model, model->eventIndicators)) {
+            right = trial;
+            memcpy(zRight, model->eventIndicators, nz * sizeof(double));
+            saveModelData(model, model->eventBracketEnd);
+            rightData = model->eventBracketEnd;
+            side = 1;
+        } else {
+            left = trial;
+            memcpy(zLeft, model->eventIndicators, nz * sizeof(double));
+            side = 2;
+        }
+    }
+
+    restoreModelData(model, rightData);
+    model->time = right;
+    *eventTime = right;
+    return SIM_OK;
+}
+
+/**
+ * Implementation notes for checkStateEvent():
+ * - Called after every accepted integration step of a model with event
+ *   indicators, from stepStart to stepEnd, the end of the interval being end.
+ *   The clock is set to stepEnd exactly, as the next step starts there
+ * - No domain changed: the indicators become the left end of the bracket of
+ *   the next step
+ * - A domain changed: the event is located in the step. If it lies within
+ *   the tolerance of the time events of the end of the interval (a breakpoint
+ *   or tEnd), the step is kept as it was (STATE_EVENT_AT_END): the event is
+ *   then due at that breakpoint, together with what is due there, or at the
+ *   start of the next call, like a time event at tEnd. Otherwise the model is
+ *   left at the event (STATE_EVENT_LOCATED, its time in *eventTime)
+ */
+static simStatus checkStateEvent(modelInstance* model, double stepStart, double stepEnd, double end,
+                                 stateEventResult* result, double* eventTime)
+{
+    size_t nz = model->def->numberOfEventIndicators;
+    *result = STATE_EVENT_NONE;
+
+    model->time = stepEnd;
+    simStatus status = evaluateEventIndicators(model);
+    if (status != SIM_OK) {
+        return endFailed(model, status);
+    }
+    if (!domainsDiffer(model, model->eventIndicators)) {
+        memcpy(model->eventIndicatorsLeft, model->eventIndicators, nz * sizeof(double));
+        return SIM_OK;
+    }
+
+    saveModelData(model, model->eventStepEnd);
+    memcpy(model->eventIndicatorsRight, model->eventIndicators, nz * sizeof(double));
+
+    double located = stepEnd;
+    if ((status = locateStateEvent(model, stepStart, stepEnd, &located)) != SIM_OK) {
+        return status;
+    }
+    if (located >= end - timeEventTolerance(end)) {
+        restoreModelData(model, model->eventStepEnd);
+        model->time = stepEnd;
+        *result = STATE_EVENT_AT_END;
+        return SIM_OK;
+    }
+    *result = STATE_EVENT_LOCATED;
+    *eventTime = located;
+    return SIM_OK;
+}
+
+/***************************************************
+ * Integration of an interval
+ ***************************************************/
+
+/**
  * Implementation notes for integrateFixed():
  * - The step size is (tEnd - t) / N, so the integrated length equals the
  *   advance of the clock exactly; the start of step k is t + k * h from the
@@ -114,14 +392,28 @@ static simStatus checkStepEnd(modelInstance* model, const integratorDef* integra
  * - The derivatives are evaluated at the start of every step (they are valid
  *   for this call only: the caller may change inputs or parameters between
  *   calls, and the model cannot see writes through the block pointers)
+ * - With checkEvents, the model data are saved at the start of every step
+ *   and the event indicators are checked at its end (checkStateEvent()). A
+ *   located event ends the interval there (*reached, *stateEventDue); an
+ *   event within the tolerance of the end is due there, and the rest of the
+ *   interval (shorter than that tolerance) is integrated without checking.
+ *   Without checkEvents the loop does what it did before state events
+ *   existed, so models without event indicators give the same results bit for
+ *   bit
  */
-static simStatus integrateFixed(modelInstance* model, double start, double numberOfSteps, double stepSize)
+static simStatus integrateFixed(modelInstance* model, double start, double end, double numberOfSteps,
+                                double stepSize, bool checkEvents, double* reached, bool* stateEventDue)
 {
     const integratorDef* integrator = model->integrator;
+    *reached = end;
+    *stateEventDue = false;
 
     for (size_t k = 0; k < (size_t)numberOfSteps; k++) {
         double subStepStart = start + (double)k * stepSize;
         model->time = subStepStart;
+        if (checkEvents) {
+            saveModelData(model, model->eventStepStart);
+        }
 
         simStatus status = evaluateDerivatives(model);
         if (status != SIM_OK) {
@@ -142,6 +434,24 @@ static simStatus integrateFixed(modelInstance* model, double start, double numbe
         if ((status = checkStepEnd(model, integrator, subStepStart, stepTaken)) != SIM_OK) {
             return status;
         }
+
+        if (checkEvents) {
+            double stepEnd = (k + 1 == (size_t)numberOfSteps) ? end : start + (double)(k + 1) * stepSize;
+            stateEventResult result = STATE_EVENT_NONE;
+            double eventTime = stepEnd;
+            if ((status = checkStateEvent(model, subStepStart, stepEnd, end, &result, &eventTime)) != SIM_OK) {
+                return status;
+            }
+            if (result == STATE_EVENT_LOCATED) {
+                *reached = eventTime;
+                *stateEventDue = true;
+                return SIM_OK;
+            }
+            if (result == STATE_EVENT_AT_END) {
+                *stateEventDue = true;
+                checkEvents = false;
+            }
+        }
     }
     return SIM_OK;
 }
@@ -160,13 +470,18 @@ static simStatus integrateFixed(modelInstance* model, double start, double numbe
  *   method computes the time of its last stage (t + 1 * h)
  * - A method that never reaches tEnd (more than MAX_NUMBER_OF_SUBSTEPS
  *   steps) is a numerical failure: rolled back, the caller may retry
+ * - checkEvents as in integrateFixed(); the event indicators are checked at
+ *   the clock time of the end of every step
  */
-static simStatus integrateAdaptive(modelInstance* model, double start, double tEnd)
+static simStatus integrateAdaptive(modelInstance* model, double start, double tEnd, bool checkEvents,
+                                   double* reached, bool* stateEventDue)
 {
     const modelDefinition* def = model->def;
     const integratorDef* integrator = model->integrator;
     double t = start;
     double numberOfSteps = 0.0;
+    *reached = tEnd;
+    *stateEventDue = false;
 
     while (t < tEnd) {
         if (numberOfSteps >= MAX_NUMBER_OF_SUBSTEPS) {
@@ -179,6 +494,9 @@ static simStatus integrateAdaptive(modelInstance* model, double start, double tE
         double remaining = tEnd - t;
         double maxStep = fmin(def->maxStepSize, remaining);
         model->time = t;
+        if (checkEvents) {
+            saveModelData(model, model->eventStepStart);
+        }
 
         simStatus status = SIM_OK;
         if (numberOfSteps == 0.0 || !integrator->firstSameAsLast) {
@@ -202,8 +520,26 @@ static simStatus integrateAdaptive(modelInstance* model, double start, double tE
             return status;
         }
 
+        double stepStart = t;
         t = (stepTaken == remaining) ? tEnd : fmin(t + stepTaken, tEnd);
         numberOfSteps += 1.0;
+
+        if (checkEvents) {
+            stateEventResult result = STATE_EVENT_NONE;
+            double eventTime = t;
+            if ((status = checkStateEvent(model, stepStart, t, tEnd, &result, &eventTime)) != SIM_OK) {
+                return status;
+            }
+            if (result == STATE_EVENT_LOCATED) {
+                *reached = eventTime;
+                *stateEventDue = true;
+                return SIM_OK;
+            }
+            if (result == STATE_EVENT_AT_END) {
+                *stateEventDue = true;
+                checkEvents = false;
+            }
+        }
     }
     return SIM_OK;
 }
@@ -212,14 +548,20 @@ static simStatus integrateAdaptive(modelInstance* model, double start, double tE
  * Cuts the interval [start, end] into integration steps as the model's
  * integrator needs them (see simulateTo() in simulation.h): fixed-step
  * methods into N equal steps of at most maxStepSize, adaptive methods as
- * their error estimate allows. Every part between two sample hits or time
- * events is such an interval of its own; without them the whole interval is
- * one
+ * their error estimate allows. Every part between two sample hits, time
+ * events or state events is such an interval of its own; without them the
+ * whole interval is one.
+ *
+ * A model with event indicators is checked after every step: a state event
+ * ends the interval early, at *reached (otherwise end), and *stateEventDue
+ * tells whether a state event is due where the interval ended
  */
-static simStatus integrateInterval(modelInstance* model, double start, double end)
+static simStatus integrateInterval(modelInstance* model, double start, double end, double* reached,
+                                   bool* stateEventDue)
 {
+    bool checkEvents = model->def->numberOfEventIndicators > 0;
     if (model->integrator->adaptive) {
-        return integrateAdaptive(model, start, end);
+        return integrateAdaptive(model, start, end, checkEvents, reached, stateEventDue);
     }
 
     double length = end - start;
@@ -228,7 +570,7 @@ static simStatus integrateInterval(modelInstance* model, double start, double en
         numberOfSteps = fmax(1.0, ceil(length / model->def->maxStepSize - SUBSTEP_TOLERANCE));
     }
     double stepSize = (numberOfSteps > 0.0) ? length / numberOfSteps : 0.0;
-    return integrateFixed(model, start, numberOfSteps, stepSize);
+    return integrateFixed(model, start, end, numberOfSteps, stepSize, checkEvents, reached, stateEventDue);
 }
 
 /**
@@ -265,14 +607,6 @@ static int64_t firstSampleIndex(const modelDefinition* def, double time)
         k++;
     }
     return k;
-}
-
-/**
- * Distance within which a time event counts as being at the given time
- */
-static double timeEventTolerance(double time)
-{
-    return TIME_EVENT_FRACTION * fmax(1.0, fabs(time));
 }
 
 /**
@@ -344,10 +678,11 @@ static simStatus runUpdate(modelInstance* model, updateFn update, const char* ki
  * Implementation notes for processEventInstant():
  * - Processes what is due at model->time, an instant of the simulation from
  *   start to tEnd: first the outputs and locals with the values before the
- *   updates (which the updates may read), then every time event due at this
- *   time (the event update, again as long as the model returns a time that
- *   is not after it, at most MAX_EVENT_ITERATIONS times), then the sample
- *   hit model->nextSampleIndex if it is due at this time (the discrete
+ *   updates (which the updates may read), then the state event, if one is
+ *   due (stateEventDue), and every time event due at this time (the event
+ *   update, once for both, and again as long as the model returns a time
+ *   that is not after it, at most MAX_EVENT_ITERATIONS times), then the
+ *   sample hit model->nextSampleIndex if it is due at this time (the discrete
  *   update), then the time events the discrete update may have scheduled for
  *   this time
  * - A time event or a hit is due within its tolerance of the instant, but
@@ -358,8 +693,11 @@ static simStatus runUpdate(modelInstance* model, updateFn update, const char* ki
  *   be closer than the tolerance, which checkSampling() refuses)
  * - The model is asked for its next time event after every update; the
  *   answer is left in *eventTime for the caller
+ * - After all updates, the domains of the event indicators are the new
+ *   reference: an indicator that an update moved across its zero triggers
+ *   nothing
  */
-static simStatus processEventInstant(modelInstance* model, double tEnd, double* eventTime)
+static simStatus processEventInstant(modelInstance* model, double tEnd, double* eventTime, bool stateEventDue)
 {
     const modelDefinition* def = model->def;
     double instant = model->time;
@@ -372,19 +710,20 @@ static simStatus processEventInstant(modelInstance* model, double tEnd, double* 
     bool hitProcessed = false;
     for (;;) {
         simStatus status = SIM_OK;
-        if (*eventTime <= latestEvent) {
+        if (stateEventDue || *eventTime <= latestEvent) {
             if (eventUpdates >= MAX_EVENT_ITERATIONS) {
                 return modelError(model, "The model has more than %d time events at t = %.16g: its next time event "
                                          "(%.16g) is still not after it.", MAX_EVENT_ITERATIONS, instant, *eventTime);
             }
             eventUpdates++;
+            stateEventDue = false;
             if ((status = runUpdate(model, def->eventUpdate, "event update", true)) != SIM_OK) {
                 return status;
             }
         } else if (sampled && !hitProcessed) {
             double hit = sampleHitTime(def, model->nextSampleIndex);
             if (!(hit <= instant + sampleHitTolerance(def, instant) && hit < tEnd - sampleHitTolerance(def, tEnd))) {
-                return SIM_OK;
+                break;
             }
             if ((status = runUpdate(model, def->discreteUpdate, "discrete update", false)) != SIM_OK) {
                 return status;
@@ -392,13 +731,15 @@ static simStatus processEventInstant(modelInstance* model, double tEnd, double* 
             model->nextSampleIndex++;
             hitProcessed = true;
         } else {
-            return SIM_OK;
+            break;
         }
 
         if ((status = queryNextTimeEvent(model, eventTime)) != SIM_OK) {
             return status;
         }
     }
+
+    return takeEventIndicatorReference(model);
 }
 
 /**
@@ -460,6 +801,22 @@ static simStatus checkSampling(modelInstance* model, double start, double tEnd)
  * - The number of instants of one call is bounded like the integration
  *   steps: the sample hits are counted in advance, the time events, whose
  *   times only the model knows, while they are processed
+ * - State events: the event indicators are evaluated at the start, before
+ *   saveModelData() (a non-finite one refuses the call, nothing changed).
+ *   The first call after newModel() or resetModel() takes their domains as
+ *   the reference (set before saveModelData(), so a rollback keeps it, like
+ *   the sample index); a later call whose domains at the start differ from
+ *   the reference processes a state event there, before integrating, unless
+ *   the start is within the tolerance of tEnd (then it is left to the next
+ *   call). integrateInterval() checks the indicators after every step and
+ *   ends the interval at a located event, which becomes an instant of its
+ *   own; a change within the tolerance of a breakpoint is processed there,
+ *   one within the tolerance of tEnd is left to the next call (the reference
+ *   keeps the old domains, so that call sees the change at its start).
+ *   Without event indicators the loop does what it did before, so models
+ *   without them give the same results bit for bit
+ * - Zeno guard: more than MAX_EVENT_ITERATIONS state events in a row, each
+ *   within the tolerance of the time events of the one before, is an error
  */
 simStatus simulateTo(modelInstance* model, double tEnd)
 {
@@ -496,6 +853,21 @@ simStatus simulateTo(modelInstance* model, double tEnd)
                                  "events.");
     }
 
+    size_t numberOfIndicators = def->numberOfEventIndicators;
+    if ((numberOfIndicators > 0) != (def->getEventIndicators != NULL)) {
+        return modelError(model, "The model has %zu event indicators and %s getEventIndicators: set both or "
+                                 "neither.", numberOfIndicators, def->getEventIndicators ? "a" : "no");
+    }
+    if (numberOfIndicators > 0 && !def->eventUpdate) {
+        return modelError(model, "The model has event indicators, but no eventUpdate to run at its state events.");
+    }
+    if (numberOfIndicators > 0 && !(model->eventIndicators && model->eventIndicatorsLeft &&
+                                    model->eventIndicatorsRight && model->eventStepStart && model->eventStepEnd &&
+                                    model->eventBracketEnd && model->eventIndicatorReference)) {
+        return modelError(model, "The instance has no memory for the event indicators: create it with newModel() "
+                                 "from the definition it simulates.");
+    }
+
     bool sampled = def->discreteUpdate != NULL;
     int64_t nextSample = 0;
     if (sampled) {
@@ -522,60 +894,98 @@ simStatus simulateTo(modelInstance* model, double tEnd)
         return status;
     }
 
+    /* The event indicators at the start; evaluating them changes nothing in
+       the model data */
+    if (numberOfIndicators > 0 && (status = evaluateEventIndicators(model)) != SIM_OK) {
+        return status;
+    }
+
     /* The first call finds the next sample hit from its start time */
     if (sampled && !model->hasSampleIndex) {
         model->nextSampleIndex = nextSample;
         model->hasSampleIndex = true;
     }
 
+    /* The first call takes the domains of the event indicators as the
+       reference; a later one processes a change of domain at its start */
+    bool stateEventDue = false;
+    if (numberOfIndicators > 0) {
+        memcpy(model->eventIndicatorsLeft, model->eventIndicators, numberOfIndicators * sizeof(double));
+        if (!model->hasEventIndicatorReference) {
+            for (size_t j = 0; j < numberOfIndicators; j++) {
+                model->eventIndicatorReference[j] = model->eventIndicators[j] > 0.0;
+            }
+            model->hasEventIndicatorReference = true;
+        } else {
+            stateEventDue = domainsDiffer(model, model->eventIndicators) && start < tEnd - timeEventTolerance(tEnd);
+        }
+    }
+
     /* Remember the start to roll back a failed step */
     saveModelData(model, model->stepStart);
 
-    /* The sample hits and time events before tEnd, each at the end of an
-       integration interval (or at the start of the call) */
+    /* The sample hits, time events and state events before tEnd, each at the
+       end of an integration interval (or at the start of the call) */
     double intervalStart = start;
     double lastHit = sampled ? tEnd - sampleHitTolerance(def, tEnd) : 0.0;
     double lastEvent = tEnd - timeEventTolerance(tEnd);
     double numberOfInstants = 0.0;
+    double lastStateEvent = 0.0;
+    int stateEventsInARow = 0;
     for (;;) {
         double hit = sampled ? sampleHitTime(def, model->nextSampleIndex) : INFINITY;
         bool hitBeforeEnd = sampled && hit < lastHit;
         bool eventBeforeEnd = eventTime < lastEvent;
-        if (!hitBeforeEnd && !eventBeforeEnd) {
-            break;
-        }
+        bool breakpoint = hitBeforeEnd || eventBeforeEnd;
 
-        if (numberOfInstants >= MAX_NUMBER_OF_SUBSTEPS) {
-            return modelError(model, "The step from t = %.16g to t = %.16g has more than %.0f time events and "
-                                     "sample hits.", start, tEnd, MAX_NUMBER_OF_SUBSTEPS);
-        }
-
-        /* The earliest breakpoint ends the interval, unless it is at its start */
-        double next = 0.0;
-        bool afterStart = false;
+        /* The earliest breakpoint ends the interval, unless it is at its
+           start; without one the interval ends at tEnd */
+        double next = tEnd;
+        bool afterStart = true;
         if (hitBeforeEnd && (!eventBeforeEnd || hit <= eventTime)) {
             next = hit;
             afterStart = hit > intervalStart + sampleHitTolerance(def, intervalStart);
-        } else {
+        } else if (eventBeforeEnd) {
             next = eventTime;
             afterStart = eventTime > intervalStart + timeEventTolerance(intervalStart);
         }
-        if (afterStart) {
-            if ((status = integrateInterval(model, intervalStart, next)) != SIM_OK) {
+
+        /* Integrate unless something is due at the start of the interval; a
+           state event may end the interval early */
+        if (!stateEventDue && afterStart) {
+            double reached = next;
+            if ((status = integrateInterval(model, intervalStart, next, &reached, &stateEventDue)) != SIM_OK) {
                 return status;
             }
-            intervalStart = next;
+            intervalStart = reached;
+            if (!breakpoint && reached == next) {
+                break;  /* at tEnd; a state event due there is left to the next call */
+            }
+        }
+
+        if (numberOfInstants >= MAX_NUMBER_OF_SUBSTEPS) {
+            return modelError(model, "The step from t = %.16g to t = %.16g has more than %.0f time events, state "
+                                     "events and sample hits.", start, tEnd, MAX_NUMBER_OF_SUBSTEPS);
+        }
+
+        if (stateEventDue) {
+            bool inARow = stateEventsInARow > 0 && intervalStart - lastStateEvent <= timeEventTolerance(intervalStart);
+            stateEventsInARow = inARow ? stateEventsInARow + 1 : 1;
+            lastStateEvent = intervalStart;
+            if (stateEventsInARow > MAX_EVENT_ITERATIONS) {
+                return modelError(model, "The model has more than %d state events in a row at t = %.16g, each within "
+                                         "%.3g of the one before: its event indicators chatter, or its events "
+                                         "accumulate (Zeno behavior).", MAX_EVENT_ITERATIONS, intervalStart,
+                                  timeEventTolerance(intervalStart));
+            }
         }
 
         model->time = intervalStart;
-        if ((status = processEventInstant(model, tEnd, &eventTime)) != SIM_OK) {
+        if ((status = processEventInstant(model, tEnd, &eventTime, stateEventDue)) != SIM_OK) {
             return status;
         }
+        stateEventDue = false;
         numberOfInstants += 1.0;
-    }
-
-    if ((status = integrateInterval(model, intervalStart, tEnd)) != SIM_OK) {
-        return status;
     }
 
     /* The end, exactly; the outputs and locals are evaluated there */

@@ -1422,8 +1422,11 @@ fmi2Status fmi2GetString(fmi2Component c, const fmi2ValueReference vr[], size_t 
  *   a hit or an event at the end of the step is processed at the start of
  *   the next one, after the master had the chance to set the inputs, so the
  *   outputs at a communication point show the values before that update.
- *   The master sees the effect of an event inside the step at the next
- *   communication point; FMI 2.0 has no way to stop the step there
+ *   State events (an event indicator that changes its domain) are located
+ *   inside the step and processed there; one within the tolerance of the end
+ *   of the step is processed at the start of the next one, like a time
+ *   event there. The master sees the effect of an event inside the step at
+ *   the next communication point; FMI 2.0 has no way to stop the step there
  * - If a variable was set since the last step, the calculated parameters are
  *   recomputed first, so that the state equation sees them up to date
  * - The step ends exactly at currentCommunicationPoint + communicationStepSize,
@@ -1435,19 +1438,20 @@ fmi2Status fmi2GetString(fmi2Component c, const fmi2ValueReference vr[], size_t 
  * - SIM_DISCARD, a numerical failure (FMI 2.0.5, section 4.2.2: "fmi2Discard
  *   ... the slave computed successfully only a subinterval of the
  *   communication step"): a state, a Real output, a Real local variable or a
- *   Real discrete state became NaN or infinite, or the integrator, the
- *   discrete update or the event update reported a numerical failure. The
- *   model is back at currentCommunicationPoint
+ *   Real discrete state or an event indicator became NaN or infinite, or the
+ *   integrator, the discrete update or the event update reported a numerical
+ *   failure. The model is back at currentCommunicationPoint
  *   (not at the last good sub-step), the function returns fmi2Discard and the
  *   FMU enters stateStepFailed. From there the master can read variables and
  *   the status, go back with fmi2SetFMUstate, terminate or reset; fmi2DoStep
  *   is refused. fmi2Discard is only used for numerical failure, never to stop
  *   at an event
- * - SIM_ERROR (too many sub-steps, sample hits or time events, an
- *   integrator that breaks its contract, a time event that is NaN or more
- *   than 1000 time events at one point in time, or a discrete update or an
- *   event update that reports an error): fmi2Error with the reason. The
- *   model keeps the values it has,
+ * - SIM_ERROR (too many sub-steps, sample hits or events, an integrator
+ *   that breaks its contract, a time event that is NaN or more than 1000
+ *   time events at one point in time, more than 1000 state events in a row
+ *   that each follow the one before within 1e-9 * max(1, |t|) (chattering or
+ *   Zeno behavior), or a discrete update or an event update that reports an
+ *   error): fmi2Error with the reason. The model keeps the values it has,
  *   and the outputs are recomputed from them when read. A clock difference is
  *   not reported then, so a rejected call only reports its error
  * - Outputs computed outside fmi2DoStep (when read after a set, or in
