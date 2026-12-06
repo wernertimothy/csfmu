@@ -1,3 +1,5 @@
+[![A ball bounces on the ground, ever lower and faster, until it rests, and leaves a dashed trace of its path: the bouncing_ball demo model, simulated by its FMU](docs/figures/bouncing_ball_header.png)](examples/bouncing_ball/)
+
 # csfmu
 
 **A template for synchronous FMI 2.0 Co-Simulation FMUs written in C.**

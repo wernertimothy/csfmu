@@ -76,6 +76,8 @@ uv run python examples/bouncing_ball/example_bouncing_ball.py --save docs/figure
 
 The script simulates the FMU three times, with `e` = 0.8, 0.7 and 0.5, over 4.5 s with a communication step of 0.01 s, and compares every impact time the FMU reports with the exact one. Then it simulates the ball with `e = 0.7` once more with communication steps of 0.1 s and of 4.5 s, one step over the whole run. It shows the animation in a window; with `--save` it writes the GIF instead.
 
+The animation at the top of the [repository README](../../README.md), one ball and the dashed trace of its path on a transparent background, comes from `make_README_gif.py` (`uv run python examples/bouncing_ball/make_README_gif.py`): an animated PNG, whose alpha channel lets the ball blend into GitHub's light and dark background.
+
 ## What to look for
 
 - **Every impact, at its exact time.** The script prints:
