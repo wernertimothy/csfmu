@@ -397,7 +397,7 @@ Its start value is then published as a guess (`initial="approx"`): the integrati
 
 #### Discrete states and sampled-data update
 
-A digital controller does not act continuously: it samples its inputs every `T_s` seconds, computes a new control signal and holds it until the next sample. csfmu models this with **discrete states**, values that change only at the **sample hits** `t_k = sampleOffset + k*sampleTime`, in a third function next to your two equations: the **discrete update**. The `sampled_pi_plant` model (`src/models/sampled_pi_plant/`) is the worked example: a first-order plant `tau*dx/dt = -x + k*u_c`, controlled by a PI controller that samples every 0.1 s.
+A digital controller does not act continuously: it samples its inputs every `T_s` seconds, computes a new control signal and holds it until the next sample. csfmu models this with **discrete states**, values that change only at the **sample hits** `t_k = sampleOffset + k*sampleTime`, in a third function next to your two equations: the **discrete update**. The `sampled_pi_plant` model (`src/models/sampled_pi_plant/`) is the worked example: a first-order plant `tau*dx/dt = -x + k*u_c`, controlled by a PI controller that samples every 0.1 s. The `digital_balancer` model uses discrete states of all three types (a held force, a sample counter, a safety switch) to balance an inverted pendulum; its [example](../examples/digital_balancer/) shows the force as a staircase at three sample rates.
 
 Declare the discrete states as a struct in `variables.h` (`double`, `int` or `bool` fields):
 

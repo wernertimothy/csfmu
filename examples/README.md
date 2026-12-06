@@ -15,6 +15,7 @@ uv run python examples/<model>/example_<model>.py --save docs/figures/<model>.gi
 | [`pendulum_on_cart`](pendulum_on_cart/) | A nonlinear model whose equations are written in C++ (`equations.cpp`); a push and a timed brake as input; conservation of momentum as a check |
 | [`arenstorf_orbit`](arenstorf_orbit/) | Step-size control (`DORMAND_PRINCE_5`): the accuracy follows the tolerance the integration tool sets |
 | [`lorenz_attractor`](lorenz_attractor/) | Chaos, the butterfly effect: two starts 1e-6 apart, set from Python as start values of the states, end up on different wings of the attractor (`DORMAND_PRINCE_5`) |
+| [`digital_balancer`](digital_balancer/) | Discrete states of all three types in a digital controller inside the FMU: an inverted pendulum on a cart, balanced at 50, 10 and 5 Hz (an `int` rate divider) after the same push. The force is a staircase that changes only at the sample hits; the slowest controller loses the pendulum and its safety switch (a `bool` latch) turns the motor off |
 | [`van_der_pol`](van_der_pol/) | A limit cycle that every start ends on (`mu = 1`), and the same model stiff (`mu = 1000`) with an implicit integrator (`ROS34PW2`) and the Jacobian of the model: steps of up to 1 s where an explicit method would need 1e-3 s; a fixed parameter and start values set before the initialization |
 
 C programs of an example are built together with its model: `examples/<model>/CMakeLists.txt`, if the folder has one (`first_order` does).
