@@ -34,6 +34,8 @@ static void outputEquation(modelInstance* m) { (void)m; }
 static void calculateParameters(modelInstance* m) { (void)m; }
 static simStatus initialize(modelInstance* m) { (void)m; return SIM_OK; }
 static simStatus discreteUpdate(modelInstance* m) { (void)m; return SIM_OK; }
+static double nextTimeEvent(modelInstance* m) { (void)m; return INFINITY; }
+static simStatus eventUpdate(modelInstance* m) { (void)m; return SIM_OK; }
 
 /* Enumeration type of the parameter choice (items with a gap) */
 static const modelEnumerationItem CHOICE_ITEMS[] = {
@@ -91,6 +93,8 @@ const modelDefinition MODEL_DEFINITION = {
     .discreteUpdate      = discreteUpdate,
     .sampleTime          = 0.1,
     .sampleOffset        = 0.05,
+    .getNextTimeEvent    = nextTimeEvent,
+    .eventUpdate         = eventUpdate,
 };
 
 /* Mutable copies of the definition and its tables */
@@ -511,6 +515,29 @@ void test_rejectsSampleTimeOrOffsetWithoutDiscreteUpdate(void)
 }
 
 /***************************************************
+ * Time events
+ ***************************************************/
+
+void test_rejectsTimeEventsWithoutEventUpdate(void)
+{
+    def.eventUpdate = NULL;
+    TEST_ASSERT_EQUAL_INT(1, problems());
+}
+
+void test_rejectsEventUpdateWithoutTimeEvents(void)
+{
+    def.getNextTimeEvent = NULL;
+    TEST_ASSERT_EQUAL_INT(1, problems());
+}
+
+void test_acceptsAModelWithoutTimeEvents(void)
+{
+    def.getNextTimeEvent = NULL;
+    def.eventUpdate = NULL;
+    TEST_ASSERT_EQUAL_INT(0, problems());
+}
+
+/***************************************************
  * Enumerations
  ***************************************************/
 
@@ -831,6 +858,9 @@ int main(void)
     RUN_TEST(test_acceptsTheEndsOfTheSamplePeriodThatBelongToIt);
     RUN_TEST(test_acceptsDiscreteStatesWithoutDiscreteUpdate);
     RUN_TEST(test_rejectsSampleTimeOrOffsetWithoutDiscreteUpdate);
+    RUN_TEST(test_rejectsTimeEventsWithoutEventUpdate);
+    RUN_TEST(test_rejectsEventUpdateWithoutTimeEvents);
+    RUN_TEST(test_acceptsAModelWithoutTimeEvents);
 
     RUN_TEST(test_rejectsDeclaredTypeOnAVariableThatIsNoInteger);
     RUN_TEST(test_rejectsEnumerationWithoutName);

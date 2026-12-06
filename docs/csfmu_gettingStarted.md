@@ -89,7 +89,7 @@ This header declares the storage of your model as plain structs. The struct name
 | `Outputs` | Output signals | `double`, `int`, `bool` |
 | `Locals` | Computed values that can be read from outside, but are no outputs (see [Local variables](#local-variables)) | `double`, `int`, `bool` |
 | `States` | Continuous states | `double` only |
-| `DiscreteStates` | Values that change only at the sample hits of a sampled-data model (see [Discrete states](#discrete-states-and-sampled-data-update)) | `double`, `int`, `bool` |
+| `DiscreteStates` | Values that change only at the sample hits of a sampled-data model (see [Discrete states](#discrete-states-and-sampled-data-update)) or at the time events of the model (see [Time events](#time-events)) | `double`, `int`, `bool` |
 | `Internals` | Memory of the model that is not published (see [below](#internals)) | Plain values and fixed-size arrays |
 
 Leave out a struct your model does not need (the Lorenz attractor has no inputs).
@@ -451,6 +451,67 @@ The state and output equations read the discrete states (`model->discreteStates`
 
 Discrete states are part of the FMU state, and a discarded step rolls back the updates it made. Like states, they can be set until the initialization is finished; a discrete state that your initialize function computes is declared with `.initial = VAR_APPROX` and is then a guess, set back before every initialization run as described above. FMI 2.0 has no field for the sample time, so suggest it to the integration tool as `.defaultExperiment.stepSize`.
 
+#### Time events
+
+Some models switch at times that are known in advance but do not follow a fixed grid: a schedule that turns a heater on at 6:00 and off at 22:00, a setpoint profile, a dose given at fixed times. csfmu models this with **time events**: the model tells the FMU when its next switch is due (`getNextTimeEvent`), and the FMU ends its integration exactly there and runs the model's **event update** (`eventUpdate`). The `step_schedule` model (`src/models/step_schedule/`) is the worked example: a first-order lag `tau*dx/dt = -x + u_s` driven by a pulse, `u_s = u_hi` from `t_on = 0.33 s` until `t_off = 1.71 s` and `u_lo` before and after.
+
+Keep the position in the schedule in a discrete state, let the equations read the signal from it, and let the event update move it on:
+
+```c
+/* variables.h */
+#define STEP_SCHEDULE_BEFORE 0  /* t < t_on: u_s = u_lo */
+#define STEP_SCHEDULE_ON     1  /* t_on <= t < t_off: u_s = u_hi */
+#define STEP_SCHEDULE_AFTER  2  /* t_off <= t: u_s = u_lo */
+
+typedef struct {
+    int phase;  /* position in the schedule */
+} DiscreteStates;
+
+/* equations.c */
+double stepScheduleNextTimeEvent(modelInstance* model)
+{
+    const Params*         p  = model->params;
+    const DiscreteStates* xd = model->discreteStates;
+
+    switch (xd->phase) {
+        case STEP_SCHEDULE_BEFORE: return p->t_on;
+        case STEP_SCHEDULE_ON:     return p->t_off;
+        default:                   return INFINITY;  /* no further switch */
+    }
+}
+
+simStatus stepScheduleEventUpdate(modelInstance* model)
+{
+    DiscreteStates* xd = model->discreteStates;
+
+    if (xd->phase < STEP_SCHEDULE_AFTER) {
+        xd->phase += 1;
+    }
+    return SIM_OK;
+}
+```
+
+The state equation uses `u_s = (phase == STEP_SCHEDULE_ON) ? u_hi : u_lo`. The model definition names both functions:
+
+```c
+    .getNextTimeEvent = stepScheduleNextTimeEvent,
+    .eventUpdate      = stepScheduleEventUpdate,
+```
+
+**Why a discrete state, not the time:** the last stage of the integration step that ends at `t_on` is evaluated at `t_on` too, and must still see `u_lo`; the first stage of the next step, at the same time, must see `u_hi`. Only a value that changes between the two steps can tell them apart. For the same reason, don't compare `model->time` with the switching time in the event update: at a communication point it is that point, which may differ from the switching time by the rounding of the integration tool's clock. Move the schedule on instead.
+
+**When the event update runs:**
+
+- The FMU asks for the next time event at the start of every communication step and after every update, so `getNextTimeEvent` computes it from the model's values (parameters, discrete states, internals, time) and changes nothing. A tunable parameter that the integration tool changes takes effect at the next step. `INFINITY` means that no event is left.
+- At every time event, the FMU ends an integration step exactly there and starts the next one from there, so no integration step spans a switch, wherever the communication points lie. Stepping through the switch instead would cost accuracy of the order of the step size; `step_schedule` meets its exact solution at the accuracy of `RUNGE_KUTTA_4` on smooth pieces.
+- Right before the update, the outputs and local variables are computed for the values before it, so the update may read them. Besides the discrete states and the internals, the event update may change the states, e.g. a quantity that jumps at the event (a reset).
+- A time event at a communication point is processed at the start of the step that begins there, as a sample hit is: the outputs read there show the values before the switch (in `step_schedule`, `u_s` still shows `u_lo` at `t = t_on`), and the update sees the inputs set at that point. A communication point counts as being at a time event if it differs from it by less than `1e-9*max(1, |t|)`, as the clock of an integration tool that adds up its step sizes may.
+- A time that is not after the current one is processed at once, without integrating. If a step starts after a scheduled switch, the switch is caught up at the start of the step, and the FMU asks again until the model returns a later time. A model that keeps returning such a time more than 1000 times at one point in time stops the simulation with an error.
+- If a time event and a sample hit fall on the same point in time, the outputs are computed once, then the event update runs, then the discrete update, so the sample sees the switched values.
+- The update returns `SIM_OK`, `modelError(...)` if the model cannot continue, or `modelDiscard(...)` for a numerical failure, which discards the communication step like a state or a Real discrete state that becomes NaN or infinite.
+
+**Starting later:** if the simulation may start after the first switch, set the position in the schedule from the start time in your initialize function, so that the values read in initialization mode are right. `step_schedule` declares `phase` with `.initial = VAR_APPROX` and sets it from `model->time`; a start exactly at `t_on` keeps `phase` before the switch, which the first step then processes.
+
 #### Resources
 
 A model can carry data files, such as a table or a map. Put them into the folder `src/models/<model>/resources/`: the build packs it into the FMU as `resources/` and repackages the FMU whenever a file in it changes. When the FMU runs, the integration tool tells it where the unzipped `resources/` folder is, and your model finds it as `model->resourcePath`, an absolute path that ends with `/`.
@@ -678,6 +739,7 @@ const modelDefinition MODEL_DEFINITION = {
 | `maxStepSize` | Maximum internal step size: the step of a fixed-step method, the upper bound of the steps of `DORMAND_PRINCE_5` and `ROS34PW2` |
 | `calculateParameters`, `initialize` | Optional: computes the calculated parameters, and prepares the simulation (see [Initialization](#initialization)). `calculateParameters` is required if the model has calculated parameters |
 | `discreteUpdate`, `sampleTime`, `sampleOffset` | Optional: updates the discrete states at the sample hits `sampleOffset + k*sampleTime` (see [Discrete states](#discrete-states-and-sampled-data-update)). A model with an update sets a `sampleTime` greater than 0 and a `sampleOffset` from 0 up to (not including) `sampleTime`; a model without one sets neither |
+| `getNextTimeEvent`, `eventUpdate` | Optional: the time of the next time event, and the update at it (see [Time events](#time-events)). A model sets both or neither |
 | `defaultExperiment` | Optional suggested simulation settings. Only the settings you give are published: the time window if `.stopTime` is greater than `.startTime`, `.tolerance` and `.stepSize` if they are greater than 0. Its `.tolerance` is also the relative tolerance the FMU uses when the integration tool defines none or an invalid one (`1e-6` if not set) |
 
 **Step size of the integrator**: The FMU divides every communication step into steps of the integrator of at most `maxStepSize`. With a fixed-step method (`FORWARD_EULER`, `RUNGE_KUTTA_4`) it is the step itself: choose it small enough for the accuracy and stability you need. The Lorenz attractor uses `DORMAND_PRINCE_5`, which chooses its steps from the tolerance; there `maxStepSize = 0.1` only caps them (they stay below 0.05 at the tolerance 1e-6). See [Choosing the integrator](#choosing-the-integrator).
@@ -865,6 +927,7 @@ Before building your FMU, verify:
 - [ ] `.guid` is a new, unique identifier
 - [ ] Every field of `States` is listed in the variable table
 - [ ] A sampled-data model sets `.discreteUpdate`, `.sampleTime` and `.sampleOffset`, and `.sizeOfDiscreteStates`
+- [ ] A model with time events sets `.getNextTimeEvent` and `.eventUpdate`
 - [ ] All `.start` values make sense for your model
 
 ---

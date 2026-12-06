@@ -203,19 +203,31 @@ typedef simStatus (*initializeFn)(modelInstance* model);
 /**
  * @brief Function pointer type for an update of the discrete states.
  *
- * The discrete update of a sampled-data model (modelDefinition.discreteUpdate)
- * is called at every sample hit t_k = sampleOffset + k * sampleTime, with
- * model->time at the hit (at a communication point: the communication point,
- * which differs from the hit by rounding at most). Right before the call, the
- * outputs and local variables are computed for the values before the update,
- * so the function may read them. It computes the new discrete states (see
- * DISCRETE_STATE()) from the time, the states, the inputs, the parameters and
- * the discrete states before the update, and may update the internals.
+ * A model has two kinds of update, both of this type:
  *
- * A hit at a communication point is processed at the start of the step that
- * begins there, so the update sees the inputs set at that point, and the
- * outputs read there show the values before the update (see simulateTo() in
- * simulation.h).
+ * - The discrete update of a sampled-data model
+ *   (modelDefinition.discreteUpdate) is called at every sample hit
+ *   t_k = sampleOffset + k * sampleTime, with model->time at the hit (at a
+ *   communication point: the communication point, which differs from the hit
+ *   by rounding at most). It computes the new discrete states (see
+ *   DISCRETE_STATE()) from the time, the states, the inputs, the parameters
+ *   and the discrete states before the update, and may update the internals.
+ * - The event update (modelDefinition.eventUpdate) is called at every time
+ *   event (see nextTimeEventFn), with model->time at the event (at a
+ *   communication point or at the start of a simulation step: that point,
+ *   which differs from the event time by at most 1e-9 * max(1, |t|)). It may
+ *   change the discrete states, the internals and also the continuous states
+ *   (a reset, e.g. a state that jumps at the event).
+ *
+ * Right before the call, the outputs and local variables are computed for
+ * the values before the update, so the function may read them. A time event
+ * and a sample hit at the same instant run the event update first, then the
+ * discrete update, after one evaluation of the outputs.
+ *
+ * A hit or an event at a communication point is processed at the start of
+ * the step that begins there, so the update sees the inputs set at that
+ * point, and the outputs read there show the values before the update (see
+ * simulateTo() in simulation.h).
  *
  * @param model Pointer to the model instance
  *
@@ -223,6 +235,41 @@ typedef simStatus (*initializeFn)(modelInstance* model);
  *         step is rolled back), or the result of modelError()
  */
 typedef simStatus (*updateFn)(modelInstance* model);
+
+/**
+ * @brief Function pointer type for the time of the next time event.
+ *
+ * Model-specific implementations return the time of the next time event of
+ * the model: a point in time, known in advance, at which the model switches
+ * (e.g. a schedule that turns a signal on at t_on and off at t_off). At that
+ * time the integration ends exactly, the model's event update
+ * (modelDefinition.eventUpdate) runs, and the integration starts again from
+ * there, so no integration step spans the switch.
+ *
+ * It is called at the start of every simulation step and after every event
+ * update and discrete update, with model->time at that point. It computes
+ * the time from the model data only (the time, the parameters, the discrete
+ * states, the internals) and changes nothing. A model usually keeps the
+ * position in its schedule in a discrete state that the event update
+ * advances, and returns the next time of the schedule from it.
+ *
+ * A time that is not after model->time (or after it by at most
+ * 1e-9 * max(1, |t|)) is processed at once, at model->time: an event the
+ * model scheduled before the start of a step is caught up there, without
+ * integrating. This repeats while the model keeps returning such a time, at
+ * most 1000 times at one point in time.
+ *
+ * Because an event at a communication point is processed at that point,
+ * model->time in the event update may differ from the time returned here
+ * (by at most the tolerance above): don't compare them, advance the
+ * schedule instead.
+ *
+ * @param model Pointer to the model instance
+ *
+ * @return The time of the next time event, or INFINITY if the model has no
+ *         further time event. NaN is an error.
+ */
+typedef double (*nextTimeEventFn)(modelInstance* model);
 
 /**
  * @brief Data type of a model variable.
@@ -383,8 +430,9 @@ typedef struct {
  * getTimeDerivative), as in FMI (fmi2GetDerivatives), here and in the model
  * instance, where the plain name is the quantity itself
  * (model->stateDerivatives, model->outputs, model->jacobian,
- * model->timeDerivative). A function that performs an action is named by
- * the action (calculateParameters, initialize, discreteUpdate).
+ * model->timeDerivative), and getNextTimeEvent. A function that performs an
+ * action is named by the action (calculateParameters, initialize,
+ * discreteUpdate, eventUpdate).
  */
 typedef struct {
     const char* name;         /**< Model name */
@@ -431,6 +479,14 @@ typedef struct {
                                    discreteUpdate, 0 without one */
     double   sampleOffset;    /**< Time of the sample hit with k = 0: at least 0 and less than
                                    sampleTime (the hits lie on this grid whatever the start time) */
+
+    nextTimeEventFn getNextTimeEvent;  /**< Time of the next time event (optional, see
+                                            nextTimeEventFn): simulateTo() ends an integration
+                                            step there and calls eventUpdate. Set together with
+                                            eventUpdate */
+    updateFn        eventUpdate;       /**< Update at the time events (optional, see updateFn):
+                                            may change the discrete states, the internals and the
+                                            states. Set together with getNextTimeEvent */
 
     modelExperiment defaultExperiment;  /**< Suggested simulation settings */
 } modelDefinition;

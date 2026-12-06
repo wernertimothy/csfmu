@@ -4,8 +4,8 @@
  *
  * simulateTo() is what a co-simulation step does inside the FMU: it cuts the
  * interval into integration steps, evaluates the state derivatives, calls
- * the integrator, updates the discrete states at the sample hits, checks the
- * result and evaluates the outputs at the end.
+ * the integrator, updates the discrete states at the sample hits and the
+ * time events, checks the result and evaluates the outputs at the end.
  * The FMI wrapper only validates the arguments of the master and maps the
  * result to an FMI status; a standalone simulation calls simulateTo()
  * directly (see examples/first_order/example_model.c).
@@ -47,6 +47,31 @@ extern "C" {
  *   after newModel() or resetModel() sets it from model->time: a hit at the
  *   start time is processed by that call.
  *
+ * A model with time events (modelDefinition.getNextTimeEvent, see
+ * nextTimeEventFn in model.h) runs its eventUpdate at the times it
+ * schedules:
+ *
+ * - The model is asked for its next time event at the start of the call and
+ *   after every update. The events in [t, tEnd) are processed in this call;
+ *   an event at tEnd is processed at the start of the next call, like a
+ *   sample hit. For this an event counts as being at a point in time (t,
+ *   tEnd, or another event or hit) within 1e-9 * max(1, |t|).
+ * - The integration ends exactly at every event inside the interval and
+ *   starts again from there, so no integration step spans an event.
+ * - An event the model scheduled before t is processed at t, without
+ *   integrating (caught up). The model is asked again after every event
+ *   update, and an event that is still not after the current time is
+ *   processed there too, at most 1000 times at one point in time.
+ * - At an event the outputs and local variables are evaluated first (with
+ *   the values before the update), then the event update runs. It may also
+ *   change the states (a reset). A time event and a sample hit at the same
+ *   point in time evaluate the outputs once, then run the event update, then
+ *   the discrete update.
+ * - Nothing about the time events is kept in the model data: the model
+ *   computes the next one from its data (e.g. a discrete state that tells
+ *   where it is in its schedule), so a restored snapshot continues with the
+ *   same events.
+ *
  * How an interval is cut into integration steps depends on the model's
  * integrator:
  *
@@ -67,7 +92,7 @@ extern "C" {
  *   step, up to rounding (the contract in integrator.h). A first-same-as-last
  *   method (integratorDef.firstSameAsLast) leaves f at the end of its step in
  *   model->stateDerivatives, so only the first step of the call (and the
- *   first step after a sample hit) evaluates it.
+ *   first step after a sample hit or a time event) evaluates it.
  * - At the end model->time is exactly tEnd, and the outputs and local
  *   variables are evaluated there.
  *
@@ -95,8 +120,9 @@ extern "C" {
  * @return
  * - SIM_OK: the model is at tEnd, its outputs and local variables included.
  * - SIM_DISCARD: a state, a Real output, a Real local variable or a Real
- *   discrete state became NaN or infinite, an integration step or a discrete
- *   update reported a numerical failure (e.g. an adaptive method whose step
+ *   discrete state became NaN or infinite (also by a discrete update or an
+ *   event update), an integration step, a discrete update or an event update
+ *   reported a numerical failure (e.g. an adaptive method whose step
  *   size fell below what it can resolve), or an adaptive method did not
  *   reach tEnd within 10^9 steps. The model is restored to its start (time,
  *   states, discrete states, outputs, internals, the state of the integrator,
@@ -105,11 +131,14 @@ extern "C" {
  *   with a shorter step.
  * - SIM_ERROR: the call or the model is invalid (tEnd before the start or
  *   not finite, no integrator, maxStepSize not greater than 0, more than
- *   10^9 integration steps of at most maxStepSize or sample hits, a
- *   discreteUpdate without a sample time greater than 0 and an offset in
- *   [0, sampleTime), a time so large that it no longer resolves the sample
- *   time, an integrator that breaks its contract or reports an error, a
- *   discrete update that reports an error); model->message has the reason.
+ *   10^9 integration steps of at most maxStepSize, sample hits or time
+ *   events, a discreteUpdate without a sample time greater than 0 and an
+ *   offset in [0, sampleTime), a time so large that it no longer resolves
+ *   the sample time, a getNextTimeEvent without an eventUpdate, a time event
+ *   that is NaN, more than 1000 time events at one point in time, an
+ *   integrator that breaks its contract or reports an error, a discrete
+ *   update or an event update that reports an error); model->message has
+ *   the reason.
  *   The model keeps the values it has at that point, for diagnosis: it is
  *   not restored.
  */

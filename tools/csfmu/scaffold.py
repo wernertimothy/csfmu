@@ -533,7 +533,8 @@ typedef struct {
 typedef struct {
 } States;
 
-/* discrete states: changed only by the discrete update at the sample hits (double, int, bool) */
+/* discrete states: changed only by the discrete update at the sample hits and the
+ * event update at the time events (double, int, bool) */
 typedef struct {
 } DiscreteStates;
 
@@ -611,6 +612,11 @@ const modelDefinition MODEL_DEFINITION = {
     .discreteUpdate = NULL,
     .sampleTime     = 0.0,
     .sampleOffset   = 0.0,
+
+    /* update at the time events the model schedules (optional): a model with time
+     * events sets both, getNextTimeEvent returns INFINITY when no event is left */
+    .getNextTimeEvent = NULL,
+    .eventUpdate      = NULL,
 
     /* suggested simulation settings */
     .defaultExperiment = { .startTime = 0.0, .stopTime = 10.0, .tolerance = 1e-6, .stepSize = 0.01 },

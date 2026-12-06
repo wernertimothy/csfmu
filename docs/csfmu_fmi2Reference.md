@@ -42,7 +42,7 @@ All functions follow the same rules:
 - In the Error state every further call fails, except: `fmi2Reset` (start over), `fmi2FreeInstance`, `fmi2SetFMUstate` (go back to a snapshot), `fmi2GetXXX` and `fmi2SetDebugLogging` (diagnosis), and the functions that only handle snapshots (`fmi2FreeFMUstate`, serialization).
 - `fmi2Warning` means the call had its effect, but something is worth reporting. It does not change the state.
 - `fmi2Discard` is returned in two cases:
-  - by `fmi2DoStep` when the integration fails numerically: a state, a Real output, a Real local variable or a Real discrete state becomes NaN or infinite, the model's discrete update reports a numerical failure, Newton's method of `BACKWARD_EULER` does not converge, or the step size of `DORMAND_PRINCE_5` or `ROS34PW2` falls below what the time can resolve. The FMU is rolled back to the communication point and enters the **Step Failed** state (see [`fmi2DoStep`](#fmi2dostep)).
+  - by `fmi2DoStep` when the integration fails numerically: a state, a Real output, a Real local variable or a Real discrete state becomes NaN or infinite, the model's discrete update or event update reports a numerical failure, Newton's method of `BACKWARD_EULER` does not converge, or the step size of `DORMAND_PRINCE_5` or `ROS34PW2` falls below what the time can resolve. The FMU is rolled back to the communication point and enters the **Step Failed** state (see [`fmi2DoStep`](#fmi2dostep)).
   - by the status queries, for a status that is not available. This does not change the state.
 - A NULL component returns `fmi2Error` (there is no instance whose state could change).
 
@@ -1054,8 +1054,8 @@ The heart of co-simulation - advances the FMU's internal state from time `t` to 
 |--------|-----------|
 | `fmi2OK` | Step completed successfully |
 | `fmi2Warning` | Step completed, but `currentCommunicationPoint` differed from the FMU's internal clock by more than rounding (still within the tolerance). The FMU continued from `currentCommunicationPoint` (see [Time Validation](#time-validation)) |
-| `fmi2Discard` | The integration failed numerically (a state, a Real output, a Real local variable or a Real discrete state became NaN or infinite, or the model's discrete update reported a numerical failure; with `DORMAND_PRINCE_5` and `ROS34PW2` also when the step size would have to fall below what the time can resolve, or the derivatives (with `ROS34PW2` also the Jacobian or the time derivative) at the start of a step are not finite; with `BACKWARD_EULER` when Newton's method does not converge). The FMU was rolled back to `currentCommunicationPoint` |
-| `fmi2Error` | Invalid component, wrong state, step size not finite or not positive, time inconsistency, step ends behind the stop time, or the integrator took another step than allowed or left `model->time` at another time than the end of the sub-step (see [Algorithm](#algorithm-sub-stepping-for-numerical-stability)) |
+| `fmi2Discard` | The integration failed numerically (a state, a Real output, a Real local variable or a Real discrete state became NaN or infinite, or the model's discrete update or event update reported a numerical failure; with `DORMAND_PRINCE_5` and `ROS34PW2` also when the step size would have to fall below what the time can resolve, or the derivatives (with `ROS34PW2` also the Jacobian or the time derivative) at the start of a step are not finite; with `BACKWARD_EULER` when Newton's method does not converge). The FMU was rolled back to `currentCommunicationPoint` |
+| `fmi2Error` | Invalid component, wrong state, step size not finite or not positive, time inconsistency, step ends behind the stop time, the integrator took another step than allowed or left `model->time` at another time than the end of the sub-step (see [Algorithm](#algorithm-sub-stepping-for-numerical-stability)), the time of the model's next time event is NaN or more than 1000 time events fall on one point in time, or the model's event update reported an error |
 
 #### FMI State Requirements
 **Can be called in**: **Step Complete** (after `fmi2ExitInitializationMode`, before `fmi2Terminate`)
@@ -1099,6 +1099,14 @@ The step is computed by `simulateTo()` (`include/simulation.h`), the FMI-indepen
    - The index of the next hit is part of the model data, so every hit is processed exactly once, also after `fmi2SetFMUstate`; the first step after `fmi2Instantiate` or `fmi2Reset` processes a hit at the start time
    - If the update reports an error, the function fails with `fmi2Error`; if it reports a numerical failure, or a Real discrete state is NaN or infinite after it, the model data are restored and the function returns `fmi2Discard`
 
+   **With time events** (a model with `getNextTimeEvent` and `eventUpdate`) the interval is also cut at every time event the model schedules before `tEnd`. The model is asked for its next time event at `currentCommunicationPoint` and after every update. At an event the outputs and local variables are computed first, then the model's event update runs, then the integration continues from the event:
+   - Events are processed in `[currentCommunicationPoint, tEnd)`, like sample hits: an event at `currentCommunicationPoint` is processed first, with the inputs the master set there, and an event at `tEnd` is left to the next step. An event counts as being at one of these points (or at another event or hit) within `1e-9 * max(1, |t|)`
+   - An event the model scheduled before `currentCommunicationPoint` is processed there, without integrating; the model is asked again after every event update, at most 1000 times at one point in time (more fail the step with `fmi2Error`)
+   - A time event and a sample hit at the same point in time compute the outputs once, then run the event update, then the discrete update
+   - The event update may also change the states (a reset). If it reports an error, the function fails with `fmi2Error`; if it reports a numerical failure, or a state or a Real discrete state is NaN or infinite after it, the model data are restored and the function returns `fmi2Discard`
+   - The model computes its next time event from its data (e.g. a discrete state that tells where it is in its schedule), so nothing else needs to be saved: after `fmi2SetFMUstate` the same events follow
+   - The master sees the effect of an event at the next communication point: FMI 2.0 has no way to end a step early at an event, and `fmi2Discard` is never used for it
+
 4. **Update time and outputs** (only if all sub-steps succeeded):
    - Set the internal clock (`model->time`) to `tEnd` exactly
    - Compute outputs from final state, so they are evaluated exactly at the communication point
@@ -1110,7 +1118,7 @@ The step is computed by `simulateTo()` (`include/simulation.h`), the FMI-indepen
 
 #### Discarded Steps
 
-FMI 2.0.5 (section 4.2.2) lets a slave report with `fmi2Discard` that it could not compute the whole communication step. This FMU does so on numerical failure only, never to stop at an event. Numerical failure means that a state becomes NaN or infinite during a sub-step, that the model's discrete update reports one or leaves a Real discrete state NaN or infinite, that a Real output or a Real local variable is NaN or infinite at the end of the step, with step-size control, that the step size would have to fall below what the time can resolve, or, with `BACKWARD_EULER`, that Newton's method does not converge. Outputs that are computed between steps (when they are read after a set, or in `fmi2ExitInitializationMode`) are not checked; the next step then discards. The FMU always rolls back to `currentCommunicationPoint`, so the master sees:
+FMI 2.0.5 (section 4.2.2) lets a slave report with `fmi2Discard` that it could not compute the whole communication step. This FMU does so on numerical failure only, never to stop at an event. Numerical failure means that a state becomes NaN or infinite during a sub-step, that the model's discrete update or event update reports one or leaves a Real discrete state (or, after the event update, a state) NaN or infinite, that a Real output or a Real local variable is NaN or infinite at the end of the step, with step-size control, that the step size would have to fall below what the time can resolve, or, with `BACKWARD_EULER`, that Newton's method does not converge. Outputs that are computed between steps (when they are read after a set, or in `fmi2ExitInitializationMode`) are not checked; the next step then discards. The FMU always rolls back to `currentCommunicationPoint`, so the master sees:
 
 | Query | Answer after a discarded step |
 |-------|-------------------------------|
@@ -1684,7 +1692,7 @@ This function is the preferred alternative to destroying and recreating the FMU 
 | Category | Behavior |
 |----------|----------|
 | Experiment | `startTime`, `stopTime`, `time` → `0.0`, no stop time defined |
-| Parameters, inputs, states, discrete states | Back to the start values of the model's variable table; the first step after the new initialization processes a sample hit at the start time again |
+| Parameters, inputs, states, discrete states | Back to the start values of the model's variable table; the first step after the new initialization processes a sample hit or a time event at the start time again |
 | Outputs | All zeroed and marked as stale (computed again when read and in `fmi2ExitInitializationMode`) |
 | State derivatives | All zeroed |
 | Function pointers | Re-bound from the model definition |

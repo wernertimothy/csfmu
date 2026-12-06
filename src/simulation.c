@@ -20,6 +20,18 @@
    call. It absorbs the rounding of masters that add up their step sizes */
 #define SAMPLE_HIT_FRACTION 1e-9
 
+/* A time event within this fraction of max(1, |t|) of a point in time counts
+   as being at that point: at the start of a call or at another event it is
+   processed there, at the end it is left to the next call. It is the
+   tolerance of the clock check of the FMI 2.0 wrapper, and like the one of
+   the sample hits it absorbs the rounding of masters that add up their step
+   sizes */
+#define TIME_EVENT_FRACTION 1e-9
+
+/* Largest number of event updates at one point in time: a model that keeps
+   returning a time event that is not after the current time never gets on */
+#define MAX_EVENT_ITERATIONS 1000
+
 double timeRoundingTolerance(double time)
 {
     return 8.0 * DBL_EPSILON * fmax(1.0, fabs(time));
@@ -200,8 +212,9 @@ static simStatus integrateAdaptive(modelInstance* model, double start, double tE
  * Cuts the interval [start, end] into integration steps as the model's
  * integrator needs them (see simulateTo() in simulation.h): fixed-step
  * methods into N equal steps of at most maxStepSize, adaptive methods as
- * their error estimate allows. Every part between two sample hits is such an
- * interval of its own; without sample hits the whole interval is one
+ * their error estimate allows. Every part between two sample hits or time
+ * events is such an interval of its own; without them the whole interval is
+ * one
  */
 static simStatus integrateInterval(modelInstance* model, double start, double end)
 {
@@ -255,40 +268,137 @@ static int64_t firstSampleIndex(const modelDefinition* def, double time)
 }
 
 /**
- * Processes the sample hit model->nextSampleIndex at model->time: the outputs
- * and locals with the values before the update (which the update may read),
- * then the model's discrete update. A failed update ends the simulation like
- * a failed integration step (SIM_DISCARD rolls back to the start of the call)
+ * Distance within which a time event counts as being at the given time
  */
-static simStatus processSampleHit(modelInstance* model)
+static double timeEventTolerance(double time)
+{
+    return TIME_EVENT_FRACTION * fmax(1.0, fabs(time));
+}
+
+/**
+ * Asks the model for the time of its next time event at model->time and
+ * writes it to *eventTime (INFINITY for a model without time events).
+ * Returns SIM_OK, or the result of modelError() if the time is NaN
+ */
+static simStatus queryNextTimeEvent(modelInstance* model, double* eventTime)
 {
     const modelDefinition* def = model->def;
-    double hitTime = model->time;
 
-    model->getOutputs(model);
+    *eventTime = INFINITY;
+    if (!def->getNextTimeEvent) {
+        return SIM_OK;
+    }
 
-    simStatus status = def->discreteUpdate(model);
+    double time = def->getNextTimeEvent(model);
+    if (isnan(time)) {
+        return modelError(model, "The time of the next time event, asked at t = %.16g, is NaN.", model->time);
+    }
+    *eventTime = time;
+    return SIM_OK;
+}
+
+/**
+ * Runs an update of the model (named kind, for messages) at model->time and
+ * checks its result. A failed update ends the simulation like a failed
+ * integration step (SIM_DISCARD rolls back to the start of the call), and so
+ * does a Real discrete state that is not finite afterwards, or a state, if
+ * the update may change the states (the event update may reset them)
+ */
+static simStatus runUpdate(modelInstance* model, updateFn update, const char* kind, bool mayChangeStates)
+{
+    const modelDefinition* def = model->def;
+    double updateTime = model->time;
+
+    simStatus status = update(model);
     if (status != SIM_OK) {
         if (model->message[0] == '\0') {
-            const char* format = "The discrete update at t = %.16g failed.";
+            const char* format = "The %s at t = %.16g failed.";
             if (status == SIM_DISCARD) {
-                modelDiscard(model, format, hitTime);
+                modelDiscard(model, format, kind, updateTime);
             } else {
-                modelError(model, format, hitTime);
+                modelError(model, format, kind, updateTime);
             }
         }
         return endFailed(model, status);
+    }
+
+    if (mayChangeStates) {
+        size_t failedState = modelFirstNonFiniteState(model);
+        if (failedState < def->numberOfStates) {
+            restoreModelData(model, model->stepStart);
+            return modelDiscard(model, "State '%s' is not finite after the %s at t = %.16g.",
+                                modelStateName(def, failedState), kind, updateTime);
+        }
     }
 
     size_t failed = modelFirstNonFiniteDiscreteState(model);
     if (failed < def->numberOfVariables) {
         restoreModelData(model, model->stepStart);
         return modelDiscard(model, "Discrete state '%s' is not finite at t = %.16g.", def->variables[failed].name,
-                            hitTime);
+                            updateTime);
     }
-
-    model->nextSampleIndex++;
     return SIM_OK;
+}
+
+/**
+ * Implementation notes for processEventInstant():
+ * - Processes what is due at model->time, an instant of the simulation from
+ *   start to tEnd: first the outputs and locals with the values before the
+ *   updates (which the updates may read), then every time event due at this
+ *   time (the event update, again as long as the model returns a time that
+ *   is not after it, at most MAX_EVENT_ITERATIONS times), then the sample
+ *   hit model->nextSampleIndex if it is due at this time (the discrete
+ *   update), then the time events the discrete update may have scheduled for
+ *   this time
+ * - A time event or a hit is due within its tolerance of the instant, but
+ *   only if it is not within its tolerance of tEnd, which leaves it to the
+ *   next call (as simulateTo() does with the ones it does not reach)
+ * - At most one sample hit per instant: a clock that has passed several hits
+ *   processes each at an instant of its own (two hits of one instant would
+ *   be closer than the tolerance, which checkSampling() refuses)
+ * - The model is asked for its next time event after every update; the
+ *   answer is left in *eventTime for the caller
+ */
+static simStatus processEventInstant(modelInstance* model, double tEnd, double* eventTime)
+{
+    const modelDefinition* def = model->def;
+    double instant = model->time;
+    bool sampled = def->discreteUpdate != NULL;
+
+    double latestEvent = fmin(instant + timeEventTolerance(instant), tEnd - timeEventTolerance(tEnd));
+    model->getOutputs(model);
+
+    int eventUpdates = 0;
+    bool hitProcessed = false;
+    for (;;) {
+        simStatus status = SIM_OK;
+        if (*eventTime <= latestEvent) {
+            if (eventUpdates >= MAX_EVENT_ITERATIONS) {
+                return modelError(model, "The model has more than %d time events at t = %.16g: its next time event "
+                                         "(%.16g) is still not after it.", MAX_EVENT_ITERATIONS, instant, *eventTime);
+            }
+            eventUpdates++;
+            if ((status = runUpdate(model, def->eventUpdate, "event update", true)) != SIM_OK) {
+                return status;
+            }
+        } else if (sampled && !hitProcessed) {
+            double hit = sampleHitTime(def, model->nextSampleIndex);
+            if (!(hit <= instant + sampleHitTolerance(def, instant) && hit < tEnd - sampleHitTolerance(def, tEnd))) {
+                return SIM_OK;
+            }
+            if ((status = runUpdate(model, def->discreteUpdate, "discrete update", false)) != SIM_OK) {
+                return status;
+            }
+            model->nextSampleIndex++;
+            hitProcessed = true;
+        } else {
+            return SIM_OK;
+        }
+
+        if ((status = queryNextTimeEvent(model, eventTime)) != SIM_OK) {
+            return status;
+        }
+    }
 }
 
 /**
@@ -337,6 +447,19 @@ static simStatus checkSampling(modelInstance* model, double start, double tEnd)
  *   time). Without a discrete update there is one part from the start to
  *   tEnd, cut into steps with the same arithmetic as before sample hits
  *   existed, so such models give the same results bit for bit
+ * - Time events: the model is asked for its next time event before
+ *   saveModelData() (a NaN refuses the call) and after every update. The
+ *   time events and the sample hits are the breakpoints of the call: the
+ *   earliest one before tEnd (each within its own tolerance) ends the
+ *   current integration interval, unless it is within its tolerance of the
+ *   interval's start, and processEventInstant() processes everything due
+ *   there. A time event the clock has passed is processed at the start of
+ *   the call. Without time events the loop does what it did with sample hits
+ *   only, in the same order, so sampled-data models give the same results
+ *   bit for bit too
+ * - The number of instants of one call is bounded like the integration
+ *   steps: the sample hits are counted in advance, the time events, whose
+ *   times only the model knows, while they are processed
  */
 simStatus simulateTo(modelInstance* model, double tEnd)
 {
@@ -368,6 +491,11 @@ simStatus simulateTo(modelInstance* model, double tEnd)
         }
     }
 
+    if (def->getNextTimeEvent && !def->eventUpdate) {
+        return modelError(model, "The model has a getNextTimeEvent, but no eventUpdate to run at its time "
+                                 "events.");
+    }
+
     bool sampled = def->discreteUpdate != NULL;
     int64_t nextSample = 0;
     if (sampled) {
@@ -387,6 +515,13 @@ simStatus simulateTo(modelInstance* model, double tEnd)
         }
     }
 
+    /* The first time event; asking changes nothing in the model */
+    double eventTime = INFINITY;
+    simStatus status = queryNextTimeEvent(model, &eventTime);
+    if (status != SIM_OK) {
+        return status;
+    }
+
     /* The first call finds the next sample hit from its start time */
     if (sampled && !model->hasSampleIndex) {
         model->nextSampleIndex = nextSample;
@@ -396,24 +531,47 @@ simStatus simulateTo(modelInstance* model, double tEnd)
     /* Remember the start to roll back a failed step */
     saveModelData(model, model->stepStart);
 
-    /* The sample hits before tEnd, each at the end of an integration interval */
+    /* The sample hits and time events before tEnd, each at the end of an
+       integration interval (or at the start of the call) */
     double intervalStart = start;
-    simStatus status = SIM_OK;
-    if (sampled) {
-        double lastHit = tEnd - sampleHitTolerance(def, tEnd);
-        for (double hit = sampleHitTime(def, model->nextSampleIndex); hit < lastHit;
-             hit = sampleHitTime(def, model->nextSampleIndex)) {
-            if (hit > intervalStart + sampleHitTolerance(def, intervalStart)) {
-                if ((status = integrateInterval(model, intervalStart, hit)) != SIM_OK) {
-                    return status;
-                }
-                intervalStart = hit;
-            }
-            model->time = intervalStart;
-            if ((status = processSampleHit(model)) != SIM_OK) {
+    double lastHit = sampled ? tEnd - sampleHitTolerance(def, tEnd) : 0.0;
+    double lastEvent = tEnd - timeEventTolerance(tEnd);
+    double numberOfInstants = 0.0;
+    for (;;) {
+        double hit = sampled ? sampleHitTime(def, model->nextSampleIndex) : INFINITY;
+        bool hitBeforeEnd = sampled && hit < lastHit;
+        bool eventBeforeEnd = eventTime < lastEvent;
+        if (!hitBeforeEnd && !eventBeforeEnd) {
+            break;
+        }
+
+        if (numberOfInstants >= MAX_NUMBER_OF_SUBSTEPS) {
+            return modelError(model, "The step from t = %.16g to t = %.16g has more than %.0f time events and "
+                                     "sample hits.", start, tEnd, MAX_NUMBER_OF_SUBSTEPS);
+        }
+
+        /* The earliest breakpoint ends the interval, unless it is at its start */
+        double next = 0.0;
+        bool afterStart = false;
+        if (hitBeforeEnd && (!eventBeforeEnd || hit <= eventTime)) {
+            next = hit;
+            afterStart = hit > intervalStart + sampleHitTolerance(def, intervalStart);
+        } else {
+            next = eventTime;
+            afterStart = eventTime > intervalStart + timeEventTolerance(intervalStart);
+        }
+        if (afterStart) {
+            if ((status = integrateInterval(model, intervalStart, next)) != SIM_OK) {
                 return status;
             }
+            intervalStart = next;
         }
+
+        model->time = intervalStart;
+        if ((status = processEventInstant(model, tEnd, &eventTime)) != SIM_OK) {
+            return status;
+        }
+        numberOfInstants += 1.0;
     }
 
     if ((status = integrateInterval(model, intervalStart, tEnd)) != SIM_OK) {
