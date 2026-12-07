@@ -144,6 +144,14 @@
         <ScalarVariable name="phase" valueReference="30" causality="local" variability="discrete" initial="exact">
             <Enumeration declaredType="Direction" start="-1"/>
         </ScalarVariable>
+
+        <!-- Algebraic variables -->
+        <ScalarVariable name="node" valueReference="31" description="Solved from the algebraic equations" causality="local" variability="continuous" initial="approx">
+            <Real start="0.5" unit="N/m" min="-10" max="10" nominal="2"/>
+        </ScalarVariable>
+        <ScalarVariable name="branch_value" valueReference="32" causality="local" variability="continuous" initial="approx">
+            <Real start="0"/>
+        </ScalarVariable>
     </ModelVariables>
 
     <ModelStructure>

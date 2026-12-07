@@ -39,6 +39,7 @@ csfmu_unit_test(test_timeEvents)  # simulateTo with time events: event update, c
 csfmu_unit_test(test_stateEvents)  # simulateTo with state events: location, reference between calls, Zeno guard
 csfmu_unit_test(test_linalg)  # luDecompose / luSolve / finiteDifferenceIncrement
 csfmu_unit_test(test_jacobian)  # evaluateJacobian: the model's Jacobian and finite differences
+csfmu_unit_test(test_algebraics)  # evaluateAlgebraics: Newton's method, the entry points that solve first, initialization
 
 # Integrator time contract, checked by fmi2DoStep. The FMI wrapper is linked
 # against a model definition of the test itself (instead of the selected
@@ -55,6 +56,12 @@ target_include_directories(test_fmi2_internals PRIVATE ${CMAKE_SOURCE_DIR}/exter
 # step, and a non-finite Real local discards the step
 csfmu_unit_test(test_fmi2_locals ${CMAKE_SOURCE_DIR}/src/fmi2Functions.c)
 target_include_directories(test_fmi2_locals PRIVATE ${CMAKE_SOURCE_DIR}/external/fmi2/src)
+
+# Algebraic variables: a guess settable only before the initialization, solved
+# when read in Initialization Mode, a failed solution in a getter, the
+# initialization and a step
+csfmu_unit_test(test_fmi2_algebraics ${CMAKE_SOURCE_DIR}/src/fmi2Functions.c)
+target_include_directories(test_fmi2_algebraics PRIVATE ${CMAKE_SOURCE_DIR}/external/fmi2/src)
 
 # Initialization: calculated parameters in every state, the model's
 # initialize function and its errors, states with initial="approx"

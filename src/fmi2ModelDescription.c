@@ -11,7 +11,11 @@
  * - The role of a variable determines causality, variability and initial.
  * - Local variables are published (readable), but are not part of the
  *   ModelStructure. Neither are the discrete states, which are published
- *   like the states (causality local, settable before the simulation).
+ *   like the states (causality local, settable before the simulation), nor
+ *   the algebraic variables, which are published as local continuous
+ *   variables with initial="approx" (FMI 2.0.5, section 2.2.7, initial:
+ *   "The variable is an iteration variable of an algebraic loop and the
+ *   iteration at initialization starts with the start value").
  * - Calculated parameters are initial unknowns of the ModelStructure.
  * - The enumeration types the variables use become TypeDefinitions.
  * - String parameters are published with their start text.
@@ -77,6 +81,7 @@ static size_t sizeOfBlock(const modelDefinition* def, varRole role)
         case VAR_LOCAL:     return def->sizeOfLocals;
         case VAR_CALCULATED_PARAMETER: return def->sizeOfParams;
         case VAR_DISCRETE_STATE: return def->sizeOfDiscreteStates;
+        case VAR_ALGEBRAIC: return def->numberOfAlgebraics * sizeof(double);
     }
     return 0;
 }
@@ -100,11 +105,23 @@ static bool isFirstUseOfType(const modelDefinition* def, size_t k)
 /**
  * Whether variables of the given role publish a start value. Outputs, local
  * variables and calculated parameters are computed by the model
- * (initial="calculated"), so they have none.
+ * (initial="calculated"), so they have none. An algebraic variable has one:
+ * the guess the first solution starts from (initial="approx").
  */
 static bool hasStartValue(varRole role)
 {
-    return role == VAR_PARAMETER || role == VAR_INPUT || role == VAR_STATE || role == VAR_DISCRETE_STATE;
+    return role == VAR_PARAMETER || role == VAR_INPUT || role == VAR_STATE || role == VAR_DISCRETE_STATE ||
+           role == VAR_ALGEBRAIC;
+}
+
+/**
+ * Whether variables of the given role fill a vector of doubles one entry
+ * each (states and algebraic variables), which the build checks like the
+ * states: aligned, distinct, every double of the struct declared once
+ */
+static bool isVectorRole(varRole role)
+{
+    return role == VAR_STATE || role == VAR_ALGEBRAIC;
 }
 
 /**
@@ -373,7 +390,7 @@ static int validateNumbers(const modelVariable* variable)
     if (variable->max.set) {
         problems += validateNumber(variable, "max", variable->max.value);
     }
-    if (variable->type == VAR_REAL && variable->role != VAR_STATE && variable->nominal != 0.0) {
+    if (variable->type == VAR_REAL && !isVectorRole(variable->role) && variable->nominal != 0.0) {
         problems += validateNumber(variable, "the nominal", variable->nominal);
     }
     return problems;
@@ -502,7 +519,9 @@ static int validateString(const modelVariable* variable)
  * - Variable names are present and unique
  * - Every variable lies inside its storage block
  * - The states cover the state vector exactly (every double of the struct
- *   States is published once)
+ *   States is published once), and so do the algebraic variables their
+ *   vector (the struct Algebraics); their nominal values are not negative
+ * - numberOfAlgebraics and getAlgebraicResidual come together
  * - Start values lie within [min, max] (for variables that have one)
  * - The published numbers of Real variables (start, min, max, nominal) are
  *   finite, those of Integer variables whole numbers in the range of int
@@ -511,7 +530,9 @@ static int validateString(const modelVariable* variable)
  * - dependsOn is only used by outputs and names inputs of this model
  * - initial = VAR_APPROX is only used by states and discrete states, and
  *   only if the model has an initialize function that can replace the start
- *   value
+ *   value (an algebraic variable is always published with initial="approx",
+ *   whatever its .initial says: the solution of the algebraic equations
+ *   replaces its start value)
  * - A discreteUpdate comes with a finite sampleTime greater than 0 and a
  *   sampleOffset in [0, sampleTime); a model without one sets neither
  * - getNextTimeEvent comes with an eventUpdate, and so do event indicators:
@@ -603,6 +624,12 @@ static int validateDefinition(const modelDefinition* def, const char* modelIdent
                         "events nor event indicators that run it\n");
         problems++;
     }
+    if ((def->numberOfAlgebraics > 0) != (def->getAlgebraicResidual != NULL)) {
+        fprintf(stderr, "error: the model sets %s, but not %s: a model with algebraic equations sets both\n",
+                def->getAlgebraicResidual ? "getAlgebraicResidual" : "numberOfAlgebraics",
+                def->getAlgebraicResidual ? "numberOfAlgebraics" : "getAlgebraicResidual");
+        problems++;
+    }
     for (size_t k = 0; k < def->numberOfUnits; k++) {
         if (!def->units[k].name) {
             fprintf(stderr, "error: unit %zu has no name\n", k);
@@ -611,6 +638,7 @@ static int validateDefinition(const modelDefinition* def, const char* modelIdent
     }
 
     size_t numberOfStateVariables = 0;
+    size_t numberOfAlgebraicVariables = 0;
     bool hasCalculatedParameters = false;
 
     for (size_t k = 0; k < def->numberOfVariables; k++) {
@@ -627,7 +655,8 @@ static int validateDefinition(const modelDefinition* def, const char* modelIdent
             if (def->variables[j].name && strcmp(def->variables[j].name, variable->name) == 0) {
                 fprintf(stderr, "error: variable name '%s' is used more than once "
                                 "(use PARAM_AS, CALCULATED_PARAM_AS, INPUT_AS, OUTPUT_AS, LOCAL_AS, "
-                                "STATE_AS or DISCRETE_STATE_AS to publish a field under a different name)\n",
+                                "STATE_AS, DISCRETE_STATE_AS or ALGEBRAIC_AS to publish a field under a "
+                                "different name)\n",
                         variable->name);
                 problems++;
             }
@@ -639,31 +668,41 @@ static int validateDefinition(const modelDefinition* def, const char* modelIdent
         if (!isStringOfWrongSize &&
             variable->offset + sizeOfType(variable->type) > sizeOfBlock(def, variable->role)) {
             fprintf(stderr, "error: variable '%s' lies outside its storage block (check sizeOfParams, "
-                            "sizeOfInputs, sizeOfOutputs, sizeOfLocals, numberOfStates, sizeOfDiscreteStates)\n",
+                            "sizeOfInputs, sizeOfOutputs, sizeOfLocals, numberOfStates, sizeOfDiscreteStates, "
+                            "numberOfAlgebraics)\n",
                             variable->name);
             problems++;
         }
 
-        /* States must be distinct entries of the state vector */
-        if (variable->role == VAR_STATE) {
-            numberOfStateVariables++;
+        /* States and algebraic variables must be distinct entries of their vector */
+        if (isVectorRole(variable->role)) {
+            bool isState = variable->role == VAR_STATE;
+            const char* kind = isState ? "state" : "algebraic variable";
+            if (isState) {
+                numberOfStateVariables++;
+            } else {
+                numberOfAlgebraicVariables++;
+            }
             if (variable->offset % sizeof(double) != 0) {
-                fprintf(stderr, "error: state '%s' is not aligned to the state vector "
-                                "(the struct States must contain only doubles)\n", variable->name);
+                fprintf(stderr, "error: %s '%s' is not aligned to its vector (the struct %s must contain only "
+                                "doubles)\n", kind, variable->name, isState ? "States" : "Algebraics");
                 problems++;
             }
             for (size_t j = 0; j < k; j++) {
-                if (def->variables[j].role == VAR_STATE && def->variables[j].offset == variable->offset) {
-                    fprintf(stderr, "error: state '%s' is declared more than once\n", variable->name);
+                if (def->variables[j].role == variable->role && def->variables[j].offset == variable->offset) {
+                    fprintf(stderr, "error: %s '%s' is declared more than once\n", kind, variable->name);
                     problems++;
                 }
             }
 
             /* FMI 2.0.5, section 3.2.2: "it is required that x_nominal[i] > 0.0";
-               0 means not set (nominal 1, see modelStateNominal()) */
+               0 means not set (nominal 1, see modelStateNominal()). The
+               nominal of an algebraic variable scales the Newton iteration
+               the same way (see modelAlgebraicNominal()) */
             if (!(isfinite(variable->nominal) && variable->nominal >= 0.0)) {
-                fprintf(stderr, "error: state '%s' has .nominal = %g, but the nominal of a state must be "
-                                "greater than 0 (or 0 for none, which means 1)\n", variable->name, variable->nominal);
+                fprintf(stderr, "error: %s '%s' has .nominal = %g, but the nominal of a %s must be "
+                                "greater than 0 (or 0 for none, which means 1)\n", kind, variable->name,
+                        variable->nominal, kind);
                 problems++;
             }
         }
@@ -683,8 +722,9 @@ static int validateDefinition(const modelDefinition* def, const char* modelIdent
         snprintf(owner, sizeof(owner), "'%s'", variable->name);
         problems += validateDescription(owner, variable->description);
 
-        /* Only the initialization of a state or a discrete state can replace its start value */
-        if (variable->initial == VAR_APPROX) {
+        /* Only the initialization of a state or a discrete state can replace its start value (an
+           algebraic variable is always a guess, which the solution of the algebraic equations replaces) */
+        if (variable->initial == VAR_APPROX && variable->role != VAR_ALGEBRAIC) {
             if (variable->role != VAR_STATE && variable->role != VAR_DISCRETE_STATE) {
                 fprintf(stderr, "error: '%s' is neither a state nor a discrete state, only these can have "
                                 ".initial = VAR_APPROX\n", variable->name);
@@ -750,6 +790,13 @@ static int validateDefinition(const modelDefinition* def, const char* modelIdent
         fprintf(stderr, "error: the struct States has %zu doubles but %zu states are declared "
                         "(every field of States must be declared with STATE and must be a double)\n",
                         def->numberOfStates, numberOfStateVariables);
+        problems++;
+    }
+
+    if (numberOfAlgebraicVariables != def->numberOfAlgebraics) {
+        fprintf(stderr, "error: the struct Algebraics has %zu doubles but %zu algebraic variables are declared "
+                        "(every field of Algebraics must be declared with ALGEBRAIC and must be a double)\n",
+                        def->numberOfAlgebraics, numberOfAlgebraicVariables);
         problems++;
     }
 
@@ -916,6 +963,7 @@ static const char* roleTitle(varRole role)
         case VAR_LOCAL:     return "Locals";
         case VAR_CALCULATED_PARAMETER: return "Calculated parameters";
         case VAR_DISCRETE_STATE: return "Discrete states";
+        case VAR_ALGEBRAIC: return "Algebraic variables";
     }
     return "";
 }
@@ -935,6 +983,7 @@ static const char* roleTitle(varRole role)
  *   local       local                continuous / discrete calculated    no
  *   discrete    local                discrete              exact/approx  yes
  *   state
+ *   algebraic   local                continuous            approx        yes
  *
  * Strings are parameters only (see validateDefinition()), published as
  * <String start="..."/> with the start text ("" if the model gives none:
@@ -947,7 +996,13 @@ static const char* roleTitle(varRole role)
  * "local"; initial tells a local variable (calculated, computed by the model)
  * apart from a state (exact or approx: it can be set before the simulation,
  * approx only before the initialization, which may replace it), and
- * variability a state (continuous) from a discrete state (discrete).
+ * variability a state (continuous) from a discrete state (discrete). An
+ * algebraic variable looks like a state with initial="approx", and is one
+ * to the master: a guess it can set before the initialization, which
+ * replaces it (FMI 2.0.5, section 2.2.7, initial: "approx: The variable is
+ * an iteration variable of an algebraic loop and the iteration at
+ * initialization starts with the start value"). csfmu publishes no
+ * <Derivatives>, which would tell the two apart.
  */
 static void writeScalarVariable(FILE* file, const modelVariable* variable, size_t valueReference)
 {
@@ -989,6 +1044,10 @@ static void writeScalarVariable(FILE* file, const modelVariable* variable, size_
             causality = "local";
             variability = "discrete";
             initial = (variable->initial == VAR_APPROX) ? "approx" : "exact";
+            break;
+        case VAR_ALGEBRAIC:
+            causality = "local";
+            initial = "approx";
             break;
     }
 

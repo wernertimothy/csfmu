@@ -188,11 +188,14 @@ typedef void (*calculateParametersFn)(modelInstance* model);
 /**
  * @brief Function pointer type for the initialization of a model.
  *
- * Called once per simulation when the initialization is finished
- * (fmi2ExitInitializationMode): after all start values and parameters are
- * set and the calculated parameters are computed, before the outputs are
- * computed for the first communication point. It may set the states that
- * are declared with .initial = VAR_APPROX, and the internals.
+ * Called by every initialization run (see initializeModel()): after all
+ * start values and parameters are set and the calculated parameters are
+ * computed, before the algebraic equations are solved (see
+ * algebraicResidualFn) and before the outputs are computed. It may set the
+ * states and discrete states that are declared with .initial = VAR_APPROX,
+ * and the internals. An initialization that needs the algebraic variables
+ * for the current states solves them itself with evaluateAlgebraics()
+ * (evaluate.h).
  *
  * @param model Pointer to the model instance
  *
@@ -326,6 +329,44 @@ typedef double (*nextTimeEventFn)(modelInstance* model);
 typedef void (*eventIndicatorsFn)(modelInstance* model);
 
 /**
+ * @brief Function pointer type for computing the residuals of the algebraic equations.
+ *
+ * A model may have algebraic equations next to its state equation:
+ *
+ *     dx/dt = f(t, x, w, u)
+ *         0 = g(t, x, w, u)
+ *
+ * The algebraic variables w (see ALGEBRAIC()) are not integrated but solved
+ * from g = 0, given the time, the states and the inputs. Model-specific
+ * implementations compute the residuals g at model->time, the current states,
+ * algebraic variables (model->algebraics) and inputs, and store them in
+ * model->algebraicResiduals (modelDefinition.numberOfAlgebraics values, one
+ * per algebraic variable).
+ *
+ * The simulation solves g = 0 for w by Newton's method whenever it needs the
+ * algebraic variables: before every evaluation of the state equation, of the
+ * event indicators and of the output equation (see evaluateAlgebraics() in
+ * evaluate.h), starting from their last solution. These functions therefore
+ * read model->algebraics as solved values. The Jacobian dg/dw is computed by
+ * finite differences, with increments scaled by the nominal values of the
+ * algebraic variables; it must be nonsingular wherever the model is
+ * simulated (index 1: the algebraic equations determine every algebraic
+ * variable, given t, x and u). A model of higher index is reduced to index 1
+ * before it is written down.
+ *
+ * The function reads the time, the states, the algebraic variables, the
+ * inputs, the parameters, the discrete states and the internals, never the
+ * outputs or the local variables, and changes nothing but
+ * model->algebraicResiduals. It is called many times per integration step
+ * (numberOfAlgebraics + 1 times per Newton iteration, also at values of w the
+ * iteration only tries). The residuals may have any unit: the iteration
+ * measures its convergence in the algebraic variables.
+ *
+ * @param model Pointer to the model instance
+ */
+typedef void (*algebraicResidualFn)(modelInstance* model);
+
+/**
  * @brief Data type of a model variable.
  *
  * Corresponds to the C type of the struct field the variable lives in.
@@ -341,8 +382,8 @@ typedef enum {
  * @brief Role of a model variable.
  *
  * The role also selects the storage block of the model instance the
- * variable lives in (params, inputs, outputs, locals, states or discrete
- * states).
+ * variable lives in (params, inputs, outputs, locals, states, discrete
+ * states or algebraic variables).
  */
 typedef enum {
     VAR_PARAMETER,  /**< Constant during a simulation run, lives in model->params */
@@ -353,8 +394,10 @@ typedef enum {
                          part of the interface (no output), lives in model->locals */
     VAR_CALCULATED_PARAMETER, /**< Computed from the parameters by calculateParameters and
                                    published read-only, lives in model->params */
-    VAR_DISCRETE_STATE        /**< Discrete state: constant between the updates of the model
+    VAR_DISCRETE_STATE,       /**< Discrete state: constant between the updates of the model
                                    (see updateFn), lives in model->discreteStates */
+    VAR_ALGEBRAIC             /**< Algebraic variable: solved from the algebraic equations (see
+                                   algebraicResidualFn), lives in model->algebraics */
 } varRole;
 
 /**
@@ -423,9 +466,9 @@ typedef struct {
 /**
  * @brief Description of one model variable.
  *
- * Declared with the PARAM(), CALCULATED_PARAM(), INPUT(), OUTPUT(), LOCAL(), STATE() and
- * DISCRETE_STATE() macros, which fill in name, type, role, offset and size from the struct
- * field itself.
+ * Declared with the PARAM(), CALCULATED_PARAM(), INPUT(), OUTPUT(), LOCAL(), STATE(),
+ * DISCRETE_STATE() and ALGEBRAIC() macros, which fill in name, type, role, offset and size from
+ * the struct field itself.
  */
 typedef struct {
     const char*             name;         /**< Published name, unique within the model */
@@ -444,7 +487,9 @@ typedef struct {
     optReal                 max;          /**< Upper bound (optional) */
     double                  nominal;      /**< Nominal value, 0 = not set (real variables only) */
     varVariability          variability;  /**< Parameters and calculated parameters only, defaults to VAR_TUNABLE */
-    varInitial              initial;      /**< States and discrete states only, defaults to VAR_EXACT */
+    varInitial              initial;      /**< States and discrete states only, defaults to VAR_EXACT (an
+                                               algebraic variable always starts from a guess and is
+                                               published with initial="approx") */
     const modelEnumeration* declaredType; /**< Integer variables only: the enumeration type of the
                                                variable, NULL (default) = plain Integer */
     const char*             dependsOn;    /**< Outputs only: names of the inputs the output depends on
@@ -481,10 +526,11 @@ typedef struct {
  *
  * Naming of the model's functions: a function that computes a quantity is
  * named get<Quantity> (getStateDerivatives, getOutputs, getJacobian,
- * getTimeDerivative, getEventIndicators), as in FMI (fmi2GetDerivatives),
- * here and in the model instance, where the plain name is the quantity itself
- * (model->stateDerivatives, model->outputs, model->jacobian,
- * model->timeDerivative, model->eventIndicators), and getNextTimeEvent. A
+ * getTimeDerivative, getEventIndicators, getAlgebraicResidual), as in FMI
+ * (fmi2GetDerivatives), here and in the model instance, where the plain name
+ * is the quantity itself (model->stateDerivatives, model->outputs,
+ * model->jacobian, model->timeDerivative, model->eventIndicators,
+ * model->algebraicResiduals), and getNextTimeEvent. A
  * function that performs an action is named by the action
  * (calculateParameters, initialize, discreteUpdate, eventUpdate).
  */
@@ -551,6 +597,15 @@ typedef struct {
                                                      eventUpdate. Set together with
                                                      numberOfEventIndicators and eventUpdate */
 
+    size_t              numberOfAlgebraics;    /**< Number of algebraic variables (nw), 0 if the model has
+                                                    none: the doubles of the struct Algebraics, each
+                                                    declared with ALGEBRAIC() */
+    algebraicResidualFn getAlgebraicResidual;  /**< Residuals g of the algebraic equations 0 = g(t,x,w,u)
+                                                    (optional, see algebraicResidualFn): solved for the
+                                                    algebraic variables before every evaluation of the
+                                                    state equation, the event indicators and the outputs.
+                                                    Set together with numberOfAlgebraics */
+
     modelExperiment defaultExperiment;  /**< Suggested simulation settings */
 } modelDefinition;
 
@@ -569,6 +624,9 @@ typedef struct {
  * - The index of the next sample hit of a sampled-data model
  * - The domains of the event indicators at the last event, and work memory
  *   for locating a state event (see eventIndicatorsFn)
+ * - The algebraic variables, their initial guesses, their nominal values and
+ *   work memory for solving the algebraic equations (see
+ *   algebraicResidualFn), allocated only for a model that has them
  * - The nominal values of the states, taken once from the definition (see
  *   modelStateNominal())
  * - Work memory for the integrator, sized for the definition's integrator
@@ -588,7 +646,9 @@ typedef struct {
  *
  * The states are stored as a contiguous vector of doubles because the
  * integrators treat them as such. A model may view the vector through a
- * struct consisting only of doubles (see STATE()).
+ * struct consisting only of doubles (see STATE()). The same holds for the
+ * algebraic variables, which Newton's method treats as a vector (see
+ * ALGEBRAIC()).
  */
 struct modelInstance {
     const modelDefinition* def;              /**< Definition this instance was created from */
@@ -610,7 +670,8 @@ struct modelInstance {
                                                   initializeModel() after the first sets the states with
                                                   .initial = VAR_APPROX back to these guesses before it
                                                   runs. Part of the model data */
-    bool hasInitialGuess;                    /**< true once initializeModel() has taken initialGuess; false
+    bool hasInitialGuess;                    /**< true once initializeModel() has taken initialGuess (and the
+                                                  guesses of the discrete states and algebraic variables); false
                                                   after newModel(), resetModel() and beginInitialization().
                                                   Part of the model data */
     double* stateNominals;                   /**< The nominal value of every state [nx], modelStateNominal() of the
@@ -705,6 +766,31 @@ struct modelInstance {
                                                   the start of its first call; false after newModel() and
                                                   resetModel(). Part of the model data of a model with event
                                                   indicators */
+    double* algebraics;                      /**< Algebraic variables w [def->numberOfAlgebraics], solved by
+                                                  evaluateAlgebraics() (see algebraicResidualFn); a model views
+                                                  them through a struct of doubles (see ALGEBRAIC()). Part of the
+                                                  model data: the last solution is where the next one starts.
+                                                  NULL without algebraic variables */
+    double* algebraicInitialGuess;           /**< The algebraic variables as the initialization found them [nw]:
+                                                  every initializeModel() after the first sets them back to these
+                                                  guesses before it runs (see hasInitialGuess). Part of the model
+                                                  data */
+    double* algebraicNominals;               /**< The nominal value of every algebraic variable [nw],
+                                                  modelAlgebraicNominal() of the definition, set once by
+                                                  newModel(): the scale of the absolute tolerance and of the
+                                                  finite-difference increments of the Newton iteration. Read-only,
+                                                  like stateNominals */
+    double* algebraicResiduals;              /**< Residuals g of the algebraic equations [nw], written by
+                                                  getAlgebraicResidual. Work memory like scratch: NULL without
+                                                  algebraic variables, neither reset by resetModel() nor part of
+                                                  the model data */
+    double* algebraicJacobian;               /**< The Jacobian dg/dw [nw*nw], row by row, decomposed in place by
+                                                  the Newton iteration. Work memory like algebraicResiduals */
+    size_t* algebraicPivots;                 /**< Row interchanges of the LU decomposition of algebraicJacobian
+                                                  [nw]. Work memory like algebraicResiduals */
+    double* algebraicScratch;                /**< Work memory of evaluateAlgebraics() and of the finite
+                                                  differences through it [ALGEBRAIC_SCRATCH_VECTORS * nw, see
+                                                  evaluate.h]. Work memory like algebraicResiduals */
 };
 
 /**
@@ -736,7 +822,8 @@ modelInstance* newModel(const modelDefinition* def);
  * internals, which have no start values), writes the start value of every
  * variable in the definition's variable table, (re-)binds the function
  * pointers from the definition, forgets the initial guesses (see
- * beginInitialization()), the index of the next sample hit and the
+ * beginInitialization()) of the states, discrete states and algebraic
+ * variables, the index of the next sample hit and the
  * reference domains of the event indicators (see simulateTo()) and clears
  * the message. The resource path
  * (see modelSetResourcePath()) is kept: it belongs to the instance, not to
@@ -769,10 +856,11 @@ void computeCalculatedParameters(modelInstance* model);
 /**
  * @brief Starts a new initialization of a model.
  *
- * The next initializeModel() takes the states and the discrete states as
- * they are then as the initial guesses, which it and every later call start
- * from. The guesses (the start values of the states and discrete states with
- * .initial = VAR_APPROX) can therefore still be set until that call. Call it when a new initialization begins
+ * The next initializeModel() takes the states, the discrete states and the
+ * algebraic variables as they are then as the initial guesses, which it and
+ * every later call start from. The guesses (the start values of the states
+ * and discrete states with .initial = VAR_APPROX, and of the algebraic
+ * variables) can therefore still be set until that call. Call it when a new initialization begins
  * (FMI: fmi2EnterInitializationMode). This function is NULL-safe.
  *
  * @param model Pointer to the model instance. May be NULL.
@@ -785,24 +873,26 @@ void beginInitialization(modelInstance* model);
  * @brief Initializes a model for a simulation.
  *
  * Computes the calculated parameters, then calls def->initialize if the
- * model has one. Call it after the start values and parameters are set and
- * before the outputs are computed for the first time.
+ * model has one, then solves the algebraic equations, if the model has any
+ * (evaluateAlgebraics() in evaluate.h). Call it after the start values and
+ * parameters are set and before the outputs are computed for the first time.
  *
  * It may be called more than once, e.g. whenever the caller has changed a
  * parameter or an input during the initialization: every call initializes
  * the model for the current values. The first call after newModel(),
- * resetModel() or beginInitialization() takes the current states and
- * discrete states as the initial guesses (model->initialGuess,
- * model->discreteInitialGuess). Every later call first sets the states and
- * discrete states with .initial = VAR_APPROX back to these guesses, so its
- * result does not depend on the calls before; the others keep the values the
- * caller set. A single call behaves exactly like an initialization without
- * guesses.
+ * resetModel() or beginInitialization() takes the current states, discrete
+ * states and algebraic variables as the initial guesses (model->initialGuess,
+ * model->discreteInitialGuess, model->algebraicInitialGuess). Every later
+ * call first sets the states and discrete states with .initial = VAR_APPROX
+ * and all algebraic variables back to these guesses, so its result does not
+ * depend on the calls before; the others keep the values the caller set. A
+ * single call behaves exactly like an initialization without guesses.
  *
  * @param model Pointer to the model instance
  *
- * @return SIM_OK, or the status of the model's initialize function (the
- *         reason is in model->message); SIM_ERROR if model is NULL
+ * @return SIM_OK, or the status of the model's initialize function or of the
+ *         solution of the algebraic equations (the reason is in
+ *         model->message); SIM_ERROR if model is NULL
  *
  * @see beginInitialization()
  */
@@ -868,6 +958,24 @@ const char* modelStateName(const modelDefinition* def, size_t index);
  *         otherwise 1 (also if there is no such state or def is NULL)
  */
 double modelStateNominal(const modelDefinition* def, size_t index);
+
+/**
+ * @brief Returns the nominal value of an algebraic variable.
+ *
+ * The counterpart of modelStateNominal() for the algebraic variables (see
+ * ALGEBRAIC()): the scale of the absolute tolerance and of the
+ * finite-difference increments of the Newton iteration that solves the
+ * algebraic equations. newModel() calls it once per algebraic variable and
+ * keeps the results in model->algebraicNominals. The build refuses a
+ * negative nominal, as for the states.
+ *
+ * @param def   The model definition
+ * @param index Index of the algebraic variable in model->algebraics (0 ... nw - 1)
+ *
+ * @return The .nominal of the variable if it is greater than 0, otherwise 1
+ *         (also if there is no such variable or def is NULL)
+ */
+double modelAlgebraicNominal(const modelDefinition* def, size_t index);
 
 /**
  * @brief Finds the first state that is NaN or infinite.
@@ -975,8 +1083,9 @@ void* modelVariableAddress(modelInstance* model, size_t index);
  * beginInitialization()), the state of its integrator
  * (modelInstance.integratorState), its discrete states and their initial
  * guesses, for a sampled-data model (see modelIsSampled()) the index of its
- * next sample hit, and for a model with event indicators the reference
- * domains of the indicators (see eventIndicatorsFn).
+ * next sample hit, for a model with event indicators the reference domains
+ * of the indicators (see eventIndicatorsFn), and for a model with algebraic
+ * variables these and their initial guesses (see algebraicResidualFn).
  *
  * @param def Definition of the model
  *
@@ -992,10 +1101,11 @@ size_t modelDataSize(const modelDefinition* def);
  * places of their model data (see saveModelData()). The hash covers the
  * name, type, role, offset and size of every variable of the table, the
  * sizes of the storage blocks, the number of states, the size of the
- * state of the integrator, whether the model is sampled and the number of
- * its event indicators. The discrete states, the sample index and the
- * reference domains of the event indicators count only if the model has
- * them, so a model without them keeps the hash it had before they existed. Model data saved by a build with another layout
+ * state of the integrator, whether the model is sampled, the number of its
+ * event indicators and the number of its algebraic variables. The discrete
+ * states, the sample index, the reference domains of the event indicators
+ * and the algebraic variables count only if the model has them, so a model
+ * without them keeps the hash it had before they existed. Model data saved by a build with another layout
  * (e.g. an older version of the model whose variables moved, but whose
  * blocks kept their sizes) can be told apart with it before it is restored.
  * The internals are not published, so only their size counts. Start values,
@@ -1018,8 +1128,8 @@ uint32_t modelDataLayoutHash(const modelDefinition* def);
  * and returning to it later. The buffer is a plain copy of the time, the
  * relative tolerance and the storage blocks (including the internals, the
  * initial guesses, the state of the integrator, the discrete states, the
- * index of the next sample hit and the reference domains of the event
- * indicators), so it
+ * index of the next sample hit, the reference domains of the event
+ * indicators and the algebraic variables), so it
  * is only valid for the same model definition on the same platform. For the
  * same reason the internals hold plain values and fixed-size arrays only: a
  * pointer would be copied, not the memory it points to.
@@ -1107,8 +1217,8 @@ extern const modelDefinition MODEL_DEFINITION;
  * @brief Macros for declaring model variables.
  *
  * A model declares its storage as plain structs named Params, Inputs,
- * Outputs, Locals, States and DiscreteStates, and lists the fields it wants
- * to publish:
+ * Outputs, Locals, States, DiscreteStates and Algebraics, and lists the
+ * fields it wants to publish:
  *
  * @code
  * typedef struct { double tau; int mode; } Params;
@@ -1121,7 +1231,8 @@ extern const modelDefinition MODEL_DEFINITION;
  *
  * Each macro derives name, role, offset, size and type from the struct field
  * itself, so these can never disagree with the struct. A field whose type
- * is not double, int or bool (or not double for a state) fails to compile.
+ * is not double, int or bool (or not double for a state or an algebraic
+ * variable) fails to compile.
  * Parameters may also be strings, declared as char name[MODEL_STRING_SIZE]
  * (the start value goes into .startString); the array is seen as char* by
  * _Generic, and the build checks its size.
@@ -1168,6 +1279,13 @@ extern const modelDefinition MODEL_DEFINITION;
     MODEL_VARIABLE(VAR_DISCRETE_STATE, DiscreteStates, field, #field, MODEL_VARIABLE_TYPES)
 
 /**
+ * Declares a field of the struct Algebraics as an algebraic variable (double only, see
+ * algebraicResidualFn). Published as a local variable with initial="approx": its start value is
+ * the guess from which the first solution of the algebraic equations starts.
+ */
+#define ALGEBRAIC(field)       MODEL_VARIABLE(VAR_ALGEBRAIC, Algebraics, field, #field, double: VAR_REAL)
+
+/**
  * Same as above, but published under a name different from the field name.
  * Needed when two structs use the same field name (e.g. States.x and
  * Outputs.x), since published names must be unique within a model.
@@ -1181,6 +1299,7 @@ extern const modelDefinition MODEL_DEFINITION;
 #define STATE_AS(field, name)  MODEL_VARIABLE(VAR_STATE, States, field, name, double: VAR_REAL)
 #define DISCRETE_STATE_AS(field, name) \
     MODEL_VARIABLE(VAR_DISCRETE_STATE, DiscreteStates, field, name, MODEL_VARIABLE_TYPES)
+#define ALGEBRAIC_AS(field, name) MODEL_VARIABLE(VAR_ALGEBRAIC, Algebraics, field, name, double: VAR_REAL)
 
 /** Sets an optional bound: .min = SOME(0.0) */
 #define SOME(realValue) { .set = true, .value = (realValue) }
@@ -1188,7 +1307,7 @@ extern const modelDefinition MODEL_DEFINITION;
 /** Number of elements of an array (not a pointer). */
 #define ARRAY_LEN(array) (sizeof(array) / sizeof((array)[0]))
 
-/** Number of states in a struct consisting only of doubles. */
+/** Number of states (or algebraic variables) in a struct consisting only of doubles. */
 #define NUMBER_OF_DOUBLES(structType) (sizeof(structType) / sizeof(double))
 
 #endif /* !__cplusplus */

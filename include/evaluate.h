@@ -1,7 +1,8 @@
 /**
  * @file evaluate.h
  * @brief The single entry point for the state derivatives dx/dt = f(t, x, u),
- *        their Jacobian df/dx and the event indicators z(t, x, u).
+ *        their Jacobian df/dx, the event indicators z(t, x, u), the outputs
+ *        and the algebraic variables w of 0 = g(t, x, w, u).
  *
  * Every part of the simulation that needs f calls evaluateDerivatives(),
  * never the model's state equation directly. That way the steps that later
@@ -13,8 +14,15 @@
  * differences of evaluateDerivatives(). An integrator that already holds
  * f(t, x, u), as at the start of every step, uses their variants
  * ...WithCurrentDerivatives(), which do not evaluate it again. The event
- * indicators go through evaluateEventIndicators() for the same reason: they
- * depend on the inputs and the algebraic variables like f.
+ * indicators go through evaluateEventIndicators() and the outputs through
+ * evaluateOutputs() for the same reason: they depend on the inputs and the
+ * algebraic variables like f.
+ *
+ * A model with algebraic equations (see algebraicResidualFn in model.h) has
+ * its algebraic variables solved by evaluateAlgebraics() at the start of
+ * each of these functions, so the state equation, the event indicators and
+ * the output equation always see algebraic variables that solve
+ * 0 = g(t, x, w, u) for the current time, states and inputs.
  *
  * FMI-agnostic: the model layer does not include an FMI header.
  */
@@ -29,19 +37,84 @@ extern "C" {
 #endif
 
 /**
- * @brief Computes the state derivatives at the current time, states and inputs.
+ * @brief Vectors of length numberOfAlgebraics in model->algebraicScratch.
  *
- * Writes f(model->time, model->states, model->inputs) into
- * model->stateDerivatives by calling the model's state equation.
+ * The work memory of evaluateAlgebraics() (the residuals at the current
+ * iterate, the Newton increment and the algebraic variables at its start)
+ * and of the finite differences of evaluateJacobian() and
+ * evaluateTimeDerivative(), which keep the algebraic variables of the
+ * unperturbed point there. newModel() allocates it for a model with
+ * algebraic variables.
+ */
+#define ALGEBRAIC_SCRATCH_VECTORS 4
+
+/**
+ * @brief Solves the algebraic equations at the current time, states and inputs.
+ *
+ * For a model with algebraic equations 0 = g(t, x, w, u) (see
+ * algebraicResidualFn in model.h), solves them for the algebraic variables w
+ * (model->algebraics) by Newton's method, starting from their current
+ * values (the last solution, or the guesses after an initialization started):
+ *
+ * - The Jacobian dg/dw is computed by forward differences in every
+ *   iteration, with the increment finiteDifferenceIncrement(w_j, nominal_j)
+ *   (linalg.h), scaled by the nominal of the algebraic variable
+ *   (model->algebraicNominals).
+ * - Every call takes at least one Newton step, also from values that already
+ *   solve the equations, so that a call at a slightly perturbed point (a
+ *   finite difference of evaluateJacobian()) moves the algebraic variables
+ *   with it.
+ * - The iteration has converged when the root mean square of the Newton
+ *   increments, each divided by atol_i + rtol * |w_i|, is at most 1e-3, with
+ *   rtol = model->relTol and atol_i = 0.01 * rtol * nominal_i (the
+ *   tolerances of the integrators). It takes at most 10 iterations.
+ *
+ * A model without algebraic variables has nothing to solve: the function
+ * returns SIM_OK at once and calls nothing. On SIM_OK, model->algebraics
+ * solve the equations and the content of model->algebraicResiduals is
+ * undefined. On failure the algebraic variables keep the values they had.
  *
  * @param model Pointer to the model instance
  *
- * @return SIM_OK. The return value is there for the steps to come, which can
- *         fail: SIM_DISCARD for a numerical failure (e.g. an algebraic
- *         equation that does not converge), SIM_ERROR with the reason in
- *         model->message
+ * @return SIM_OK; SIM_DISCARD with the reason in model->message for a
+ *         numerical failure (a residual that is not finite, a singular or
+ *         non-finite Jacobian dg/dw, an iteration that does not converge);
+ *         SIM_ERROR if the model has algebraic variables but no
+ *         getAlgebraicResidual or the instance has no work memory for them
+ */
+simStatus evaluateAlgebraics(modelInstance* model);
+
+/**
+ * @brief Computes the state derivatives at the current time, states and inputs.
+ *
+ * Solves the algebraic equations, if the model has any
+ * (evaluateAlgebraics()), then writes f(model->time, model->states,
+ * model->inputs) into model->stateDerivatives by calling the model's state
+ * equation.
+ *
+ * @param model Pointer to the model instance
+ *
+ * @return SIM_OK, or the status of evaluateAlgebraics() (the state equation
+ *         is then not called): SIM_DISCARD for a numerical failure,
+ *         SIM_ERROR with the reason in model->message
  */
 simStatus evaluateDerivatives(modelInstance* model);
+
+/**
+ * @brief Computes the outputs and local variables at the current time, states and inputs.
+ *
+ * Solves the algebraic equations, if the model has any
+ * (evaluateAlgebraics()), then calls the model's output equation, which
+ * writes model->outputs and model->locals. This is how the simulation
+ * computes the outputs: an output that reads an algebraic variable then
+ * follows the inputs at once, through the algebraic equations.
+ *
+ * @param model Pointer to the model instance
+ *
+ * @return SIM_OK, or the status of evaluateAlgebraics() (the output
+ *         equation is then not called)
+ */
+simStatus evaluateOutputs(modelInstance* model);
 
 /**
  * @brief Computes the Jacobian df/dx at the current time, states and inputs.
@@ -65,6 +138,13 @@ simStatus evaluateDerivatives(modelInstance* model);
  * f(t, x, u) on return, with either source of the Jacobian. The states and
  * the time are never changed: every perturbed state is set back exactly.
  * A model without states has nothing to compute.
+ *
+ * For a model with algebraic equations, f depends on the states also
+ * through the algebraic variables, which every evaluation solves: the
+ * Jacobian is the total derivative along 0 = g(t, x, w, u), and so must be a
+ * Jacobian the model provides. The finite differences start every perturbed
+ * evaluation from the algebraic variables of the unperturbed point, and set
+ * them back to these on return.
  *
  * The work memory (model->jacobian, ...) is allocated by newModel() only if
  * the model's integrator is marked .needsJacobian; without it the function
@@ -93,13 +173,19 @@ simStatus evaluateJacobian(modelInstance* model);
  *
  *   with the increment delta = timeDifferenceIncrement(t) (linalg.h). This
  *   costs one more evaluation of f; for a model that does not depend on the
- *   time explicitly, the result is exactly 0.
+ *   time explicitly, the result is exactly 0 (with algebraic equations up to
+ *   the rounding of their solution at t + delta, divided by delta: measured
+ *   1e-6 at t = 0 and 4e-9 at t = 1 on a linear resistor network, so such a
+ *   model binds zeroTimeDerivative).
  *
  * Self-contained, like evaluateJacobian(): it evaluates f(t, x, u) itself
  * first, and on SIM_OK model->stateDerivatives holds f(t, x, u) on return,
  * with either source. The states and the time are never changed: the
- * perturbed time is set back exactly. A model without states has nothing to
- * compute. It uses the work memory of the Jacobian (see evaluateJacobian()).
+ * perturbed time is set back exactly. For a model with algebraic equations
+ * it is the total derivative along 0 = g(t, x, w, u), and the algebraic
+ * variables are set back like the time (see evaluateJacobian()). A model
+ * without states has nothing to compute. It uses the work memory of the
+ * Jacobian (see evaluateJacobian()).
  *
  * @param model Pointer to the model instance
  *
@@ -147,17 +233,19 @@ simStatus evaluateTimeDerivativeWithCurrentDerivatives(modelInstance* model);
 /**
  * @brief Computes the event indicators at the current time, states and inputs.
  *
- * Writes z(model->time, model->states, model->inputs) into
- * model->eventIndicators by calling the model's getEventIndicators (see
- * eventIndicatorsFn in model.h), and checks that every indicator is finite.
- * The model must have event indicators (numberOfEventIndicators > 0, and the
- * work memory newModel() allocates for them).
+ * Solves the algebraic equations, if the model has any
+ * (evaluateAlgebraics()), then writes z(model->time, model->states,
+ * model->inputs) into model->eventIndicators by calling the model's
+ * getEventIndicators (see eventIndicatorsFn in model.h), and checks that
+ * every indicator is finite. The model must have event indicators
+ * (numberOfEventIndicators > 0, and the work memory newModel() allocates for
+ * them).
  *
  * @param model Pointer to the model instance
  *
- * @return SIM_OK, or SIM_DISCARD with the reason in model->message if an
- *         indicator is NaN or infinite (a numerical failure; nothing is
- *         restored here, the caller does that)
+ * @return SIM_OK; the status of evaluateAlgebraics(); or SIM_DISCARD with the
+ *         reason in model->message if an indicator is NaN or infinite (a
+ *         numerical failure; nothing is restored here, the caller does that)
  */
 simStatus evaluateEventIndicators(modelInstance* model);
 

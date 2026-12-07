@@ -138,6 +138,41 @@ static const modelDefinition WITH_EVENT_INDICATORS = {
     .getEventIndicators      = eventIndicators,
 };
 
+/* The model with event indicators and two algebraic variables, one with a
+   nominal (their equations are never solved here) */
+typedef struct { double a1; double a2; } Algebraics;
+
+static void algebraicResidual(modelInstance* m) { (void)m; }
+
+static const modelVariable ALGEBRAIC_VARIABLES[] = {
+    { STATE(x1),             .start = 4.0 },
+    { STATE(x2),             .start = -1.0 },
+    { DISCRETE_STATE(held),  .start = 0.5 },
+    { DISCRETE_STATE(count), .start = 7 },
+    { DISCRETE_STATE(armed), .start = 1 },
+    { ALGEBRAIC(a1),         .start = 0.25 },
+    { ALGEBRAIC(a2),         .start = -3.0, .nominal = 100.0 },
+};
+
+static const modelDefinition WITH_ALGEBRAICS = {
+    .name                    = "test_model_with_algebraic_variables",
+    .variables               = ALGEBRAIC_VARIABLES,
+    .numberOfVariables       = ARRAY_LEN(ALGEBRAIC_VARIABLES),
+    .sizeOfDiscreteStates    = sizeof(DiscreteStates),
+    .numberOfStates          = NUMBER_OF_DOUBLES(States),
+    .getStateDerivatives     = stateEquation,
+    .getOutputs              = outputEquation,
+    .integrator              = &FORWARD_EULER,
+    .discreteUpdate          = discreteUpdate,
+    .sampleTime              = 0.1,
+    .sampleOffset            = 0.05,
+    .eventUpdate             = discreteUpdate,
+    .numberOfEventIndicators = 3,
+    .getEventIndicators      = eventIndicators,
+    .numberOfAlgebraics      = NUMBER_OF_DOUBLES(Algebraics),
+    .getAlgebraicResidual    = algebraicResidual,
+};
+
 static modelInstance* model;
 static void* buffer;
 
@@ -623,7 +658,7 @@ void test_modelDataLayoutHash_changesWithEveryPartOfTheLayout(void) {
     size_t mode = variableIndex("mode");
 
     /* each variant changes one part of the layout of DEFINITION */
-    for (int variant = 0; variant < 9; variant++) {
+    for (int variant = 0; variant < 10; variant++) {
         modelVariable variables[ARRAY_LEN(VARIABLES)];
         memcpy(variables, VARIABLES, sizeof(VARIABLES));
         modelDefinition changed = DEFINITION;
@@ -638,6 +673,7 @@ void test_modelDataLayoutHash_changesWithEveryPartOfTheLayout(void) {
             case 6: changed.sizeOfDiscreteStates = sizeof(double); break;
             case 7: changed.discreteUpdate = discreteUpdate; changed.sampleTime = 0.1; break;
             case 8: changed.numberOfEventIndicators = 1; break;
+            case 9: changed.numberOfAlgebraics = 1; break;
         }
         TEST_ASSERT_NOT_EQUAL_UINT32_MESSAGE(original, modelDataLayoutHash(&changed), "a changed layout");
     }
@@ -653,6 +689,100 @@ void test_modelDataLayoutHash_tellsTheNumberOfEventIndicatorsApart(void) {
 
     TEST_ASSERT_NOT_EQUAL_UINT32(modelDataLayoutHash(&WITH_EVENT_INDICATORS), modelDataLayoutHash(&fewer));
     TEST_ASSERT_NOT_EQUAL_UINT32(modelDataLayoutHash(&SAMPLED), modelDataLayoutHash(&WITH_EVENT_INDICATORS));
+}
+
+void test_modelDataSize_includesTheAlgebraicVariablesAndTheirGuesses_onlyForAModelWithThem(void) {
+    /* the algebraic variables and their guesses, behind the event indicator reference */
+    TEST_ASSERT_EQUAL_size_t(modelDataSize(&WITH_EVENT_INDICATORS) + 2 * 2 * sizeof(double),
+                             modelDataSize(&WITH_ALGEBRAICS));
+}
+
+void test_algebraicVariables_arePartOfTheModelData(void) {
+    modelInstance* m = newModel(&WITH_ALGEBRAICS);
+    void* data = malloc(modelDataSize(&WITH_ALGEBRAICS));
+
+    m->algebraics[0] = 11.0;
+    m->algebraics[1] = 12.0;
+    m->algebraicInitialGuess[0] = 13.0;
+    m->algebraicInitialGuess[1] = 14.0;
+    m->eventIndicatorReference[2] = true;
+    m->hasEventIndicatorReference = true;
+    saveModelData(m, data);
+    resetModel(m);
+    restoreModelData(m, data);
+
+    TEST_ASSERT_EQUAL_DOUBLE(11.0, m->algebraics[0]);
+    TEST_ASSERT_EQUAL_DOUBLE(12.0, m->algebraics[1]);
+    TEST_ASSERT_EQUAL_DOUBLE(13.0, m->algebraicInitialGuess[0]);
+    TEST_ASSERT_EQUAL_DOUBLE(14.0, m->algebraicInitialGuess[1]);
+    TEST_ASSERT_TRUE(m->eventIndicatorReference[2]);
+    TEST_ASSERT_TRUE(m->hasEventIndicatorReference);
+
+    free(data);
+    freeModel(m);
+}
+
+void test_resetModel_startsTheAlgebraicVariables_andForgetsTheirGuesses(void) {
+    modelInstance* m = newModel(&WITH_ALGEBRAICS);
+
+    m->algebraics[0] = 11.0;
+    m->algebraicInitialGuess[1] = 14.0;
+    resetModel(m);
+
+    TEST_ASSERT_EQUAL_DOUBLE(0.25, m->algebraics[0]);
+    TEST_ASSERT_EQUAL_DOUBLE(-3.0, m->algebraics[1]);
+    TEST_ASSERT_EQUAL_DOUBLE(0.0, m->algebraicInitialGuess[0]);
+    TEST_ASSERT_EQUAL_DOUBLE(0.0, m->algebraicInitialGuess[1]);
+
+    freeModel(m);
+}
+
+void test_newModel_allocatesTheMemoryOfTheAlgebraicVariables_onlyForAModelWithThem(void) {
+    modelInstance* m = newModel(&WITH_ALGEBRAICS);
+
+    TEST_ASSERT_NOT_NULL(m->algebraics);
+    TEST_ASSERT_NOT_NULL(m->algebraicInitialGuess);
+    TEST_ASSERT_NOT_NULL(m->algebraicNominals);
+    TEST_ASSERT_NOT_NULL(m->algebraicResiduals);
+    TEST_ASSERT_NOT_NULL(m->algebraicJacobian);
+    TEST_ASSERT_NOT_NULL(m->algebraicPivots);
+    TEST_ASSERT_NOT_NULL(m->algebraicScratch);
+    TEST_ASSERT_NULL(model->algebraics);
+    TEST_ASSERT_NULL(model->algebraicInitialGuess);
+    TEST_ASSERT_NULL(model->algebraicNominals);
+    TEST_ASSERT_NULL(model->algebraicResiduals);
+    TEST_ASSERT_NULL(model->algebraicJacobian);
+    TEST_ASSERT_NULL(model->algebraicPivots);
+    TEST_ASSERT_NULL(model->algebraicScratch);
+
+    freeModel(m);
+}
+
+void test_newModel_takesTheNominalOfEveryAlgebraicVariable(void) {
+    modelInstance* m = newModel(&WITH_ALGEBRAICS);
+
+    TEST_ASSERT_EQUAL_DOUBLE(1.0, m->algebraicNominals[0]);    /* none: 1 */
+    TEST_ASSERT_EQUAL_DOUBLE(100.0, m->algebraicNominals[1]);
+    TEST_ASSERT_EQUAL_DOUBLE(100.0, modelAlgebraicNominal(&WITH_ALGEBRAICS, 1));
+    TEST_ASSERT_EQUAL_DOUBLE(1.0, modelAlgebraicNominal(&WITH_ALGEBRAICS, 2));  /* no such variable */
+    TEST_ASSERT_EQUAL_DOUBLE(1.0, modelAlgebraicNominal(NULL, 0));
+
+    freeModel(m);
+}
+
+void test_modelVariableAddress_findsTheAlgebraicVariables(void) {
+    modelInstance* m = newModel(&WITH_ALGEBRAICS);
+
+    TEST_ASSERT_EQUAL_PTR(&m->algebraics[1], modelVariableAddress(m, 6));
+
+    freeModel(m);
+}
+
+void test_modelDataLayoutHash_tellsTheNumberOfAlgebraicVariablesApart(void) {
+    modelDefinition fewer = WITH_ALGEBRAICS;
+    fewer.numberOfAlgebraics = 1;
+
+    TEST_ASSERT_NOT_EQUAL_UINT32(modelDataLayoutHash(&WITH_ALGEBRAICS), modelDataLayoutHash(&fewer));
 }
 
 int main(void) {
@@ -689,6 +819,13 @@ int main(void) {
     RUN_TEST(test_modelDataLayoutHash_changesWithEveryPartOfTheLayout);
     RUN_TEST(test_modelDataLayoutHash_handlesNull);
     RUN_TEST(test_modelDataLayoutHash_tellsTheNumberOfEventIndicatorsApart);
+    RUN_TEST(test_modelDataSize_includesTheAlgebraicVariablesAndTheirGuesses_onlyForAModelWithThem);
+    RUN_TEST(test_algebraicVariables_arePartOfTheModelData);
+    RUN_TEST(test_resetModel_startsTheAlgebraicVariables_andForgetsTheirGuesses);
+    RUN_TEST(test_newModel_allocatesTheMemoryOfTheAlgebraicVariables_onlyForAModelWithThem);
+    RUN_TEST(test_newModel_takesTheNominalOfEveryAlgebraicVariable);
+    RUN_TEST(test_modelVariableAddress_findsTheAlgebraicVariables);
+    RUN_TEST(test_modelDataLayoutHash_tellsTheNumberOfAlgebraicVariablesApart);
 
     return UNITY_END();
 }

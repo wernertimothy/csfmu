@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include "model.h"
+#include "evaluate.h"
 #include "simulation.h"
 #include "first_order/variables.h"
 
@@ -46,7 +47,14 @@ int main(void) {
         freeModel(model);
         return 1;
     }
-    model->getOutputs(model);
+
+    /* compute the outputs at the start (evaluateOutputs() also solves the
+       algebraic equations of a model that has any) */
+    if (evaluateOutputs(model) != SIM_OK) {
+        fprintf(stderr, "The outputs could not be computed: %s\n", model->message);
+        freeModel(model);
+        return 1;
+    }
     
     /* begin  simulation */
 

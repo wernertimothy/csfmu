@@ -6,6 +6,7 @@
 #include <string.h>
 #include "fmi2Functions.h"
 #include "model.h"
+#include "evaluate.h"
 #include "simulation.h"
 
 /* Relative tolerance for comparing points in time */
@@ -416,8 +417,15 @@ static fmi2Status initializeForCurrentValues(myFMU2* fmu)
  * starts from the same guesses, so it only depends on the current values,
  * however often the master sets and reads.
  *
- * Returns fmi2Error if that initialization fails (the FMU is then in the
- * error state), fmi2OK otherwise.
+ * The algebraic equations of a model are solved before the outputs are
+ * computed (evaluateOutputs()), except in the instantiated state: the model
+ * is not initialized there, and its algebraic variables hold their guesses
+ * (their start values or the values the master set), like the states with
+ * initial="approx".
+ *
+ * Returns fmi2Error if that initialization or the solution of the algebraic
+ * equations fails (the FMU is then in the error state, with the reason in
+ * the log), fmi2OK otherwise.
  */
 static fmi2Status refreshOutputs(myFMU2* fmu)
 {
@@ -425,15 +433,24 @@ static fmi2Status refreshOutputs(myFMU2* fmu)
         return fmi2OK;
     }
 
+    modelInstance* model = fmu->model;
+
     if (fmu->state == stateInitializationMode) {
         if (initializeForCurrentValues(fmu) != fmi2OK) {
             return fmi2Error;
         }
     } else {
-        computeCalculatedParameters(fmu->model);
+        computeCalculatedParameters(model);
     }
 
-    fmu->model->getOutputs(fmu->model);
+    if (fmu->state == stateInstantiated) {
+        model->getOutputs(model);
+    } else {
+        model->message[0] = '\0';
+        if (evaluateOutputs(model) != SIM_OK) {
+            return enterErrorState(fmu, "The outputs could not be computed: %s", model->message);
+        }
+    }
     fmu->outputsAreStale = fmi2False;
     return fmi2OK;
 }
@@ -952,7 +969,8 @@ fmi2Status fmi2EnterInitializationMode(fmi2Component c)
  * - Initializes the model for the current values (see refreshOutputs() and
  *   initializeForCurrentValues()): computes the calculated parameters, then
  *   calls the model's initialize function, which may set the states with
- *   initial="approx" (e.g. to a steady state). If a read in Initialization
+ *   initial="approx" (e.g. to a steady state), then solves the algebraic
+ *   equations of a model that has them. If a read in Initialization
  *   Mode has already done so and nothing was set since, that initialization
  *   stands: it started from the same guesses, so it would give the same result
  * - If the model cannot start, the function fails with fmi2Error and logs
@@ -960,7 +978,8 @@ fmi2Status fmi2EnterInitializationMode(fmi2Component c)
  *   has no way to repeat fmi2ExitInitializationMode
  * - A state that is not finite after the initialization is an error as well,
  *   since every step would be discarded
- * - Computes the outputs from the initial states, inputs and parameters,
+ * - Computes the outputs from the initial states, inputs and parameters
+ *   (after solving the algebraic equations, whose failure is an error too),
  *   so that outputs are valid at the first communication point. A Real
  *   output or local variable that is not finite is an error too: the master
  *   starts from these values, and fmi2DoStep would discard every step (a
@@ -1060,7 +1079,9 @@ static myFMU2* enterVariableAccess(
  * expected type and, for write access, that the variable may be set in the
  * current FMU state:
  * - Outputs, local variables and calculated parameters can never be set
- * - States with initial="approx" can only be set before the initialization
+ * - States with initial="approx" and algebraic variables (initial="approx":
+ *   their start value is the guess of the first solution) can only be set
+ *   before the initialization
  * - States and fixed parameters can only be set before the simulation
  *   starts (until fmi2ExitInitializationMode)
  * - Inputs and tunable parameters can be set whenever setting is allowed
@@ -1096,6 +1117,13 @@ static void* resolveVariable(myFMU2* fmu, fmi2ValueReference vr, varType expecte
         }
         if (variable->role == VAR_CALCULATED_PARAMETER) {
             enterErrorState(fmu, "Variable '%s' is a calculated parameter and cannot be set.", variable->name);
+            return NULL;
+        }
+
+        if (variable->role == VAR_ALGEBRAIC && !(fmu->state & STATE_setBeforeInitialization)) {
+            enterErrorState(fmu, "Variable '%s' is an algebraic variable: its start value is a guess "
+                                 "(initial=\"approx\") and can only be set before fmi2EnterInitializationMode.",
+                            variable->name);
             return NULL;
         }
 
@@ -1264,14 +1292,16 @@ fmi2Status fmi2SetString(fmi2Component c, const fmi2ValueReference vr[], size_t 
  * Implementation notes:
  * - Looks up each value reference in the model's variable table
  * - Every variable (parameter, calculated parameter, input, output, local,
- *   state) can be read
- * - Calculated parameters, outputs and local variables are recomputed first
- *   if a variable was set since the last computation
+ *   state, algebraic variable) can be read
+ * - Calculated parameters, outputs and local variables (and the algebraic
+ *   variables, outside the instantiated state) are recomputed first if a
+ *   variable was set since the last computation
  * - In Initialization Mode the model is initialized for the current values
  *   first (see refreshOutputs()). If that fails, so does this call, with
  *   fmi2Error and the model's reason: the same error that
- *   fmi2ExitInitializationMode would report. The same holds for
- *   fmi2GetInteger, fmi2GetBoolean and fmi2GetString
+ *   fmi2ExitInitializationMode would report. So does a solution of the
+ *   algebraic equations that fails while the outputs are recomputed. The
+ *   same holds for fmi2GetInteger, fmi2GetBoolean and fmi2GetString
  */
 fmi2Status fmi2GetReal(fmi2Component c, const fmi2ValueReference vr[], size_t nvr, fmi2Real value[])
 {
@@ -1438,9 +1468,10 @@ fmi2Status fmi2GetString(fmi2Component c, const fmi2ValueReference vr[], size_t 
  * - SIM_DISCARD, a numerical failure (FMI 2.0.5, section 4.2.2: "fmi2Discard
  *   ... the slave computed successfully only a subinterval of the
  *   communication step"): a state, a Real output, a Real local variable or a
- *   Real discrete state or an event indicator became NaN or infinite, or the
+ *   Real discrete state or an event indicator became NaN or infinite, the
  *   integrator, the discrete update or the event update reported a numerical
- *   failure. The model is back at currentCommunicationPoint
+ *   failure, or Newton's method for the algebraic equations did not converge.
+ *   The model is back at currentCommunicationPoint
  *   (not at the last good sub-step), the function returns fmi2Discard and the
  *   FMU enters stateStepFailed. From there the master can read variables and
  *   the status, go back with fmi2SetFMUstate, terminate or reset; fmi2DoStep

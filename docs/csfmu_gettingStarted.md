@@ -89,6 +89,7 @@ This header declares the storage of your model as plain structs. The struct name
 | `Outputs` | Output signals | `double`, `int`, `bool` |
 | `Locals` | Computed values that can be read from outside, but are no outputs (see [Local variables](#local-variables)) | `double`, `int`, `bool` |
 | `States` | Continuous states | `double` only |
+| `Algebraics` | Algebraic variables, solved from algebraic equations (see [Algebraic equations](#algebraic-equations)) | `double` only |
 | `DiscreteStates` | Values that change only at the sample hits of a sampled-data model (see [Discrete states](#discrete-states-and-sampled-data-update)) or at the events of the model (see [Time events](#time-events) and [State events](#state-events)) | `double`, `int`, `bool` |
 | `Internals` | Memory of the model that is not published (see [below](#internals)) | Plain values and fixed-size arrays |
 
@@ -248,6 +249,8 @@ void vanDerPolJacobian(modelInstance* model) {
 
 Bind it with `.getJacobian` in the [model definition](#the-model-definition). It must be the derivative of your state equation, so change the two together.
 
+For a model with [algebraic equations](#algebraic-equations), the Jacobian is the total derivative along the algebraic equations, which the finite differences give by themselves.
+
 **Without a Jacobian of your own**, as in the **autocatalytic_reaction** model, it is computed by finite differences of the state equation: once more per state, with that state moved by the increment `sqrt(eps) * max(|x_i|, nominal_i)`, where `eps` is the machine precision (about 2.2e-16). The result is accurate to about `1e-8` relative to its largest entry. The **nominal** of a state is its typical magnitude, `.nominal` in the [variable table](#the-variable-table), and 1 if you set none. Set it for a state whose size is far from 1, e.g. `.nominal = 300.0` for a temperature in kelvin. A nominal must be greater than 0; the build refuses a negative one.
 
 #### Time derivative (optional)
@@ -273,7 +276,7 @@ void protheroRobinsonTimeDerivative(modelInstance* model) {
 
 Bind it with `.getTimeDerivative` in the [model definition](#the-model-definition). It must be the derivative of your state equation, so change the two together. If your equations do not depend on the time, bind the ready-made `zeroTimeDerivative` (`include/evaluate.h`), as **van_der_pol** and **robertson** do: `.getTimeDerivative = zeroTimeDerivative`. A function that writes 0 is only right then.
 
-**Without a time derivative of your own**, it is computed by a finite difference in time: the state equation is evaluated once more per step, at the time moved by `sqrt(eps * max(|t|, 1e-5))`. For the integrator this is as good as the exact derivative (on `prothero_robinson` both give the same accuracy and the same steps); your own saves the evaluation. For a model that does not depend on the time, the result is exactly 0, which `zeroTimeDerivative` gives without the evaluation.
+**Without a time derivative of your own**, it is computed by a finite difference in time: the state equation is evaluated once more per step, at the time moved by `sqrt(eps * max(|t|, 1e-5))`. For the integrator this is as good as the exact derivative (on `prothero_robinson` both give the same accuracy and the same steps); your own saves the evaluation. For a model that does not depend on the time, the result is exactly 0, which `zeroTimeDerivative` gives without the evaluation (with [algebraic equations](#algebraic-equations) it is 0 up to the rounding of their solution, so bind `zeroTimeDerivative` there).
 
 #### Output Equation
 
@@ -578,6 +581,85 @@ The state equation stops the ball while `resting` is set (both derivatives 0). T
 
 The FMU finds and processes the events inside its communication steps; the integration tool sees their effect at the next communication point. `bouncing_ball` finds all 24 impacts within 1.5e-9 s of their exact times, whether the communication steps are 1 ms or one step of 3 s covers them all.
 
+#### Algebraic equations
+
+Some models are not only differential equations: part of their variables follow from equations without derivatives, such as the currents of a circuit, which add up to 0 at every node, or a force that keeps two bodies together. csfmu lets you write such a model as it is, a state equation next to **algebraic equations**:
+
+```
+dx/dt = f(t, x, w, u)
+    0 = g(t, x, w, u)
+```
+
+The **algebraic variables** `w` are not integrated: given the time, the states and the inputs, the FMU solves `g = 0` for them by Newton's method, before every evaluation of the state equation, of the event indicators and of the output equation. Your equations simply read them as known values. Every integrator works on such a model, because it only ever sees `f`. The `rc_network_dae` model (`src/models/rc_network_dae/`) is the worked example: a capacitor charged through a network of three resistors, whose node voltage `v_n` is an algebraic variable.
+
+```
+u --R1--+--R2--+
+        |      |
+       R3      C  (v_C)
+        |      |
+```
+
+Declare the algebraic variables in a struct `Algebraics` of doubles, like the states, and list each in the [variable table](#the-variable-table) with `ALGEBRAIC()`:
+
+```c
+/* variables.h */
+typedef struct {
+    double v_n;  /* voltage of the node */
+} Algebraics;
+
+/* variables.c */
+    { ALGEBRAIC(v_n), .start = 0.0, .unit = "V",
+      .description = "Voltage of the node, solved from the current balance at the node" },
+```
+
+Write a function that computes the **residuals** `g` into `model->algebraicResiduals`, one per algebraic variable. For the network, the currents into the node add up to 0:
+
+```c
+/* equations.c */
+void rcNetworkDaeResidual(modelInstance* model)
+{
+    const Params*     p  = model->params;
+    const Inputs*     in = model->inputs;
+    const States*     x  = (const States*)model->states;
+    const Algebraics* w  = (const Algebraics*)model->algebraics;
+
+    model->algebraicResiduals[0] = (in->u - w->v_n) / p->R1 - (w->v_n - x->v_C) / p->R2 - w->v_n / p->R3;
+}
+
+void rcNetworkDaeSystem(modelInstance* model)
+{
+    const Params*     p  = model->params;
+    const States*     x  = (const States*)model->states;
+    const Algebraics* w  = (const Algebraics*)model->algebraics;  /* solved */
+    States*           dx = (States*)model->stateDerivatives;
+
+    dx->v_C = (w->v_n - x->v_C) / (p->R2 * p->C);
+}
+```
+
+The model definition gives the number of algebraic variables and names the function:
+
+```c
+    .numberOfAlgebraics   = NUMBER_OF_DOUBLES(Algebraics),
+    .getAlgebraicResidual = rcNetworkDaeResidual,
+```
+
+**What the model must provide:**
+
+- **Every algebraic variable is determined by the equations.** Given `t`, `x` and `u`, the Jacobian `∂g/∂w` must be nonsingular (an equation system of *index 1*). For the network, `∂g/∂v_n = -(1/R1 + 1/R2 + 1/R3)` is never 0. A model of higher index, e.g. with an algebraic constraint on the states themselves, must be reduced to index 1 before you write it down: that is a step of the modelling, not of the FMU.
+- **The residual reads only what the state equation reads**: the time, the states, the algebraic variables, the inputs, the parameters, the discrete states and the internals. It is called many times per step, also at values that Newton's method only tries, and must change nothing but the residuals. The residuals may have any unit.
+- **An output that reads an algebraic variable declares the inputs that reach it through the equations.** `node_voltage = v_n` does not read `u` itself, but `v_n` depends on `u` through `g`, so it declares `.dependsOn = "u"` (see [Direct feedthrough](#direct-feedthrough)). The test suite checks the declaration against the FMU.
+- **A Jacobian or time derivative of your own is the total derivative.** For a model with algebraic equations, `f` depends on the states also through `w`: the [Jacobian](#jacobian-optional) is `∂f/∂x + ∂f/∂w * dw/dx`, along `g = 0`. Without one, the finite differences solve `g` for every perturbed state and so give the total derivative by themselves.
+
+**How the FMU solves the equations:**
+
+- Newton's method starts from the last solution, which is part of the FMU state, and takes at least one step in every call. `∂g/∂w` comes from finite differences of your residual, with increments scaled by the nominal of each algebraic variable (`.nominal`, 1 if unset). The iteration has converged when its last correction is below `1e-3` of the tolerances of the integrators (the relative tolerance of the experiment, and `0.01 * tolerance * nominal` absolute), at most after 10 iterations.
+- If the equations cannot be solved there (a residual that is NaN or infinite, a singular `∂g/∂w`, no convergence), the communication step is discarded and the FMU rolls back, as for any numerical failure.
+- The start value of an algebraic variable is the **guess** from which the first solution starts. It is published with `initial="approx"` and can be set before the initialization starts. Every initialization starts from the same guesses: the calculated parameters, then your initialize function, then the solution of `g` for the states it leaves. An initialize function that needs the algebraic variables for its own work calls `evaluateAlgebraics(model)` (`include/evaluate.h`) itself.
+- Before the initialization the algebraic variables hold their guesses, like the states with `initial="approx"`. From initialization mode on, the outputs that read them follow every input that is set: `rc_network_dae` shows the node voltage of a new source voltage at once.
+
+`rc_network_dae` matches the analytic solution of the network at the accuracy of `RUNGE_KUTTA_4`, also after the source voltage steps, and its current balance holds to within `1e-18` A at every communication point.
+
 #### Resources
 
 A model can carry data files, such as a table or a map. Put them into the folder `src/models/<model>/resources/`: the build packs it into the FMU as `resources/` and repackages the FMU whenever a file in it changes. When the FMU runs, the integration tool tells it where the unzipped `resources/` folder is, and your model finds it as `model->resourcePath`, an absolute path that ends with `/`.
@@ -798,6 +880,7 @@ const modelDefinition MODEL_DEFINITION = {
 | `units`, `numberOfUnits` | Optional table that defines your units in SI base units (see below) |
 | `sizeOfParams`, `sizeOfInputs`, `sizeOfOutputs`, `sizeOfLocals`, `sizeOfInternals`, `sizeOfDiscreteStates` | `sizeof` of the respective struct. Leave out what your model does not have |
 | `numberOfStates` | Number of states, `NUMBER_OF_DOUBLES(States)` |
+| `numberOfAlgebraics`, `getAlgebraicResidual` | Optional: the number of algebraic variables, `NUMBER_OF_DOUBLES(Algebraics)`, and the function that computes the residuals of the algebraic equations (see [Algebraic equations](#algebraic-equations)). A model with algebraic equations sets both |
 | `getStateDerivatives`, `getOutputs` | Your two equations |
 | `getJacobian` | Optional: the Jacobian of the state equation (see [Jacobian](#jacobian-optional)). Without it, it is computed by finite differences |
 | `getTimeDerivative` | Optional: the time derivative of the state equation (see [Time derivative](#time-derivative-optional)). Without it, it is computed by a finite difference in time. `zeroTimeDerivative` if your equations do not depend on the time |
@@ -960,7 +1043,7 @@ result = simulate_fmu(
 )
 ```
 
-Since the states are published, initial conditions can be set from outside like any other start value. Parameters marked `VAR_FIXED`, states and discrete states can be set until the initialization is finished; inputs and tunable parameters also between steps. A state or discrete state declared with `.initial = VAR_APPROX` can only be set before the initialization starts. Outputs, local variables and calculated parameters are computed by the model and can never be set. States, discrete states and local variables share the causality `local`; `initial` tells the local variables apart, and `variability` the states from the discrete states.
+Since the states are published, initial conditions can be set from outside like any other start value. Parameters marked `VAR_FIXED`, states and discrete states can be set until the initialization is finished; inputs and tunable parameters also between steps. A state or discrete state declared with `.initial = VAR_APPROX` can only be set before the initialization starts, and so can an [algebraic variable](#algebraic-equations), whose start value is always a guess (`initial="approx"`). Outputs, local variables and calculated parameters are computed by the model and can never be set. States, discrete states and local variables share the causality `local`; `initial` tells the local variables apart, and `variability` the states from the discrete states.
 
 #### Direct feedthrough
 
@@ -975,7 +1058,7 @@ Only you know what your output equation does, so you declare it with `.dependsOn
     { OUTPUT(v) },                       /* not declared : assumed to be all    */
 ```
 
-If you declare nothing, the `modelDescription.xml` says that the output depends on **all** inputs. That is always safe, but tools may then report algebraic loops that do not exist. Most models compute their outputs from the states only, so `.dependsOn = ""` is the common case.
+If you declare nothing, the `modelDescription.xml` says that the output depends on **all** inputs. That is always safe, but tools may then report algebraic loops that do not exist. Most models compute their outputs from the states only, so `.dependsOn = ""` is the common case. An output that reads an [algebraic variable](#algebraic-equations) declares the inputs that reach that variable through the algebraic equations, although the output equation does not read them itself.
 
 The build checks that the names are inputs of your model, and the test suite (`tests/integration/test_feedthrough.py`) checks your declaration against the FMU in both directions:
 
@@ -996,6 +1079,7 @@ Before building your FMU, verify:
 - [ ] A sampled-data model sets `.discreteUpdate`, `.sampleTime` and `.sampleOffset`, and `.sizeOfDiscreteStates`
 - [ ] A model with time events sets `.getNextTimeEvent` and `.eventUpdate`
 - [ ] A model with state events sets `.numberOfEventIndicators`, `.getEventIndicators` and `.eventUpdate`
+- [ ] A model with algebraic equations lists every field of `Algebraics` with `ALGEBRAIC()` and sets `.numberOfAlgebraics` and `.getAlgebraicResidual`
 - [ ] All `.start` values make sense for your model
 
 ---

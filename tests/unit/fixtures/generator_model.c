@@ -17,12 +17,14 @@ typedef struct { double y; double e; double z; int count; bool active; int state
 typedef struct { double rate; int level; bool saturated; double ratio; int direction; } Locals;
 typedef struct { double x1; double x2; } States;
 typedef struct { double held; int counter; bool armed; int phase; } DiscreteStates;
+typedef struct { double node; double branch; } Algebraics;
 
 static void stateEquation(modelInstance* m) { (void)m; }
 static void outputEquation(modelInstance* m) { (void)m; }
 static void calculateParameters(modelInstance* m) { (void)m; }
 static simStatus initialize(modelInstance* m) { (void)m; return SIM_OK; }
 static simStatus discreteUpdate(modelInstance* m) { (void)m; return SIM_OK; }
+static void algebraicResidual(modelInstance* m) { (void)m; }
 
 /* enumerations: a gap in the values, descriptions that need escaping, a
  * type used by several variables (written once), negative values */
@@ -99,6 +101,11 @@ static const modelVariable VARIABLES[] = {
     { DISCRETE_STATE_AS(counter, "sample_count"), .start = 2, .initial = VAR_APPROX },
     { DISCRETE_STATE(armed), .start = 1 },
     { DISCRETE_STATE(phase), .declaredType = &DIRECTION, .start = -1 },
+
+    /* algebraic variables: unit, bounds, nominal, description, renamed (always initial="approx") */
+    { ALGEBRAIC(node), .start = 0.5, .unit = "N/m", .min = SOME(-10.0), .max = SOME(10.0), .nominal = 2.0,
+      .description = "Solved from the algebraic equations" },
+    { ALGEBRAIC_AS(branch, "branch_value") },
 };
 
 static const modelUnit UNITS[] = {
@@ -125,6 +132,7 @@ const modelDefinition MODEL_DEFINITION = {
     .sizeOfLocals   = sizeof(Locals),
     .sizeOfDiscreteStates = sizeof(DiscreteStates),
     .numberOfStates = NUMBER_OF_DOUBLES(States),
+    .numberOfAlgebraics = NUMBER_OF_DOUBLES(Algebraics),
 
     .getStateDerivatives = stateEquation,
     .getOutputs          = outputEquation,
@@ -138,6 +146,9 @@ const modelDefinition MODEL_DEFINITION = {
     .discreteUpdate = discreteUpdate,
     .sampleTime     = 0.1,
     .sampleOffset   = 0.05,
+
+    /* algebraic equations (not published: they are internal to the FMU) */
+    .getAlgebraicResidual = algebraicResidual,
 
     .defaultExperiment = { .startTime = 0.5, .stopTime = 10.0, .tolerance = 1e-8, .stepSize = 0.01 },
 };

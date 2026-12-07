@@ -678,7 +678,8 @@ static simStatus runUpdate(modelInstance* model, updateFn update, const char* ki
  * Implementation notes for processEventInstant():
  * - Processes what is due at model->time, an instant of the simulation from
  *   start to tEnd: first the outputs and locals with the values before the
- *   updates (which the updates may read), then the state event, if one is
+ *   updates (which the updates may read; evaluateOutputs(), which solves the
+ *   algebraic equations first), then the state event, if one is
  *   due (stateEventDue), and every time event due at this time (the event
  *   update, once for both, and again as long as the model returns a time
  *   that is not after it, at most MAX_EVENT_ITERATIONS times), then the
@@ -704,7 +705,10 @@ static simStatus processEventInstant(modelInstance* model, double tEnd, double* 
     bool sampled = def->discreteUpdate != NULL;
 
     double latestEvent = fmin(instant + timeEventTolerance(instant), tEnd - timeEventTolerance(tEnd));
-    model->getOutputs(model);
+    simStatus outputStatus = evaluateOutputs(model);
+    if (outputStatus != SIM_OK) {
+        return endFailed(model, outputStatus);
+    }
 
     int eventUpdates = 0;
     bool hitProcessed = false;
@@ -802,7 +806,9 @@ static simStatus checkSampling(modelInstance* model, double start, double tEnd)
  *   steps: the sample hits are counted in advance, the time events, whose
  *   times only the model knows, while they are processed
  * - State events: the event indicators are evaluated at the start, before
- *   saveModelData() (a non-finite one refuses the call, nothing changed).
+ *   saveModelData() (a non-finite one refuses the call, nothing changed; a
+ *   model with algebraic variables has them solved for the start, the only
+ *   model data this changes, and a failed solution refuses the call too).
  *   The first call after newModel() or resetModel() takes their domains as
  *   the reference (set before saveModelData(), so a rollback keeps it, like
  *   the sample index); a later call whose domains at the start differ from
@@ -817,6 +823,11 @@ static simStatus checkSampling(modelInstance* model, double start, double tEnd)
  *   without them give the same results bit for bit
  * - Zeno guard: more than MAX_EVENT_ITERATIONS state events in a row, each
  *   within the tolerance of the time events of the one before, is an error
+ * - Algebraic equations: every evaluation of the state equation, the event
+ *   indicators and the outputs solves them first (evaluate.h); a solution
+ *   that fails is a numerical failure like a state that is not finite
+ *   (SIM_DISCARD, rolled back to the start). Without algebraic variables
+ *   nothing changes
  */
 simStatus simulateTo(modelInstance* model, double tEnd)
 {
@@ -895,7 +906,8 @@ simStatus simulateTo(modelInstance* model, double tEnd)
     }
 
     /* The event indicators at the start; evaluating them changes nothing in
-       the model data */
+       the model data but the algebraic variables, which it solves for the
+       values at the start (and leaves as they were if that fails) */
     if (numberOfIndicators > 0 && (status = evaluateEventIndicators(model)) != SIM_OK) {
         return status;
     }
@@ -988,9 +1000,12 @@ simStatus simulateTo(modelInstance* model, double tEnd)
         numberOfInstants += 1.0;
     }
 
-    /* The end, exactly; the outputs and locals are evaluated there */
+    /* The end, exactly; the outputs and locals are evaluated there (after
+       the algebraic equations are solved there) */
     model->time = tEnd;
-    model->getOutputs(model);
+    if ((status = evaluateOutputs(model)) != SIM_OK) {
+        return endFailed(model, status);
+    }
 
     size_t failedResult = modelFirstNonFiniteResult(model);
     if (failedResult < def->numberOfVariables) {

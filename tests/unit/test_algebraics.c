@@ -1,0 +1,709 @@
+/**
+ * Test of the algebraic equations 0 = g(t, x, w, u) (evaluateAlgebraics(),
+ * see include/evaluate.h): Newton's method and its failures, the entry
+ * points that solve them first (evaluateDerivatives, evaluateOutputs,
+ * evaluateEventIndicators), the finite-difference Jacobian through the
+ * solution, the initialization and simulateTo().
+ *
+ * The models are copies of the resistor network of src/models/rc_network_dae
+ * (unit tests use definitions of their own): the source u feeds the node v_n
+ * through R1, R3 connects the node to ground, R2 and the capacitor C (v_C)
+ * in series too.
+ *
+ *     C*dv_C/dt = (v_n - v_C)/R2
+ *             0 = (u - v_n)/R1 - (v_n - v_C)/R2 - i3(v_n)
+ *
+ * with i3 = v_n/R3 (linear) or I_s*(exp(v_n/V_T) - 1) (a diode). The linear
+ * network has v_n = (u/R1 + v_C/R2)/(1/R1 + 1/R2 + 1/R3); for the diode,
+ * dv_n/dv_C = (1/R2)/(1/R1 + 1/R2 + g_d), g_d = I_s/V_T*exp(v_n/V_T).
+ */
+
+#include <math.h>
+#include <string.h>
+#include "unity.h"
+#include "model.h"
+#include "integrator.h"
+#include "evaluate.h"
+#include "simulation.h"
+
+#define R 1000.0  /* R1 = R2 = R3 */
+#define CAPACITANCE 1e-3
+#define SATURATION_CURRENT 1e-12
+#define THERMAL_VOLTAGE 0.025
+
+/* Agreement of finite differences and the analytic Jacobian, relative to
+ * the largest entry, as in test_jacobian.c: through the solution of
+ * the diode equation measured 2e-9 ... 9e-9 in Python */
+#define JACOBIAN_TOLERANCE 1e-6
+
+typedef struct { double R1; double R2; double R3; double C; bool diode; } Params;
+typedef struct { double u; } Inputs;
+typedef struct { double node; } Outputs;
+typedef struct { double v_C; } States;
+typedef struct { double v_n; } Algebraics;
+
+/***************************************************
+ * The network, with counters
+ ***************************************************/
+
+static int residualCalls;   /* calls of the residual since the last reset of the counter */
+static double seenByDerivatives, seenByOutputs, seenByIndicators, seenByInitialize;
+
+static void networkResidual(modelInstance* m)
+{
+    const Params*     p  = m->params;
+    const Inputs*     in = m->inputs;
+    const States*     x  = (const States*)m->states;
+    const Algebraics* w  = (const Algebraics*)m->algebraics;
+
+    residualCalls++;
+    double i3 = p->diode ? SATURATION_CURRENT * (exp(w->v_n / THERMAL_VOLTAGE) - 1.0) : w->v_n / p->R3;
+    m->algebraicResiduals[0] = (in->u - w->v_n) / p->R1 - (w->v_n - x->v_C) / p->R2 - i3;
+}
+
+static void networkSystem(modelInstance* m)
+{
+    const Params*     p  = m->params;
+    const States*     x  = (const States*)m->states;
+    const Algebraics* w  = (const Algebraics*)m->algebraics;
+
+    seenByDerivatives = w->v_n;
+    ((States*)m->stateDerivatives)->v_C = (w->v_n - x->v_C) / (p->R2 * p->C);
+}
+
+static void networkOutputs(modelInstance* m)
+{
+    seenByOutputs = ((const Algebraics*)m->algebraics)->v_n;
+    ((Outputs*)m->outputs)->node = seenByOutputs;
+}
+
+static void networkIndicators(modelInstance* m)
+{
+    seenByIndicators = ((const Algebraics*)m->algebraics)->v_n;
+    m->eventIndicators[0] = seenByIndicators - 10.0;  /* never crosses */
+}
+
+static simStatus nothingToUpdate(modelInstance* m)
+{
+    (void)m;
+    return SIM_OK;
+}
+
+static simStatus recordingInitialize(modelInstance* m)
+{
+    seenByInitialize = ((const Algebraics*)m->algebraics)->v_n;
+    return SIM_OK;
+}
+
+static simStatus failingInitialize(modelInstance* m)
+{
+    return modelError(m, "initialize refuses.");
+}
+
+/* An integrator that asks for the work memory of the Jacobian
+   (.needsJacobian), for the tests that never take a step */
+static simStatus noStep(modelInstance* m, double hMax, double* hTaken)
+{
+    (void)m;
+    *hTaken = hMax;
+    return SIM_ERROR;
+}
+
+static const integratorDef WITH_JACOBIAN = {
+    .name          = "with Jacobian",
+    .step          = noStep,
+    .needsJacobian = true,
+};
+
+static const modelVariable NETWORK_VARIABLES[] = {
+    { PARAM(R1),       .start = R },
+    { PARAM(R2),       .start = R },
+    { PARAM(R3),       .start = R },
+    { PARAM(C),        .start = CAPACITANCE },
+    { PARAM(diode),    .start = 0 },
+    { INPUT(u),        .start = 1.0 },
+    { OUTPUT(node) },
+    { STATE(v_C),      .start = 0.0 },
+    { ALGEBRAIC(v_n),  .start = 0.0 },
+};
+
+#define NETWORK_FIELDS                                          \
+    .variables            = NETWORK_VARIABLES,                  \
+    .numberOfVariables    = ARRAY_LEN(NETWORK_VARIABLES),       \
+    .sizeOfParams         = sizeof(Params),                     \
+    .sizeOfInputs         = sizeof(Inputs),                     \
+    .sizeOfOutputs        = sizeof(Outputs),                    \
+    .numberOfStates       = NUMBER_OF_DOUBLES(States),          \
+    .numberOfAlgebraics   = NUMBER_OF_DOUBLES(Algebraics),      \
+    .getStateDerivatives  = networkSystem,                      \
+    .getOutputs           = networkOutputs,                     \
+    .getAlgebraicResidual = networkResidual
+
+/* For the evaluations: never stepped, with the Jacobian memory */
+static const modelDefinition NETWORK = {
+    .name        = "network",
+    NETWORK_FIELDS,
+    .integrator  = &WITH_JACOBIAN,
+    .maxStepSize = 0.1,
+};
+
+/* With an event indicator that reads the algebraic variable */
+static const modelDefinition NETWORK_WITH_INDICATOR = {
+    .name                    = "network_with_indicator",
+    NETWORK_FIELDS,
+    .integrator              = &WITH_JACOBIAN,
+    .maxStepSize             = 0.1,
+    .eventUpdate             = nothingToUpdate,
+    .numberOfEventIndicators = 1,
+    .getEventIndicators      = networkIndicators,
+};
+
+/* With an initialization that records what it sees, and one that fails */
+static const modelDefinition NETWORK_WITH_INITIALIZE = {
+    .name        = "network_with_initialize",
+    NETWORK_FIELDS,
+    .integrator  = &WITH_JACOBIAN,
+    .maxStepSize = 0.1,
+    .initialize  = recordingInitialize,
+};
+
+static const modelDefinition NETWORK_WITH_FAILING_INITIALIZE = {
+    .name        = "network_with_failing_initialize",
+    NETWORK_FIELDS,
+    .integrator  = &WITH_JACOBIAN,
+    .maxStepSize = 0.1,
+    .initialize  = failingInitialize,
+};
+
+/* Stepped by ROS34PW2 without a Jacobian of its own: finite differences of f,
+   every one through the solution of the algebraic equation */
+static const modelDefinition NETWORK_ROS34PW2 = {
+    .name        = "network_ros34pw2",
+    NETWORK_FIELDS,
+    .integrator  = &ROS34PW2,
+    .maxStepSize = 1.0,
+};
+
+/* Algebraic variables, but no residual (the build refuses it) */
+static const modelDefinition WITHOUT_RESIDUAL = {
+    .name                = "without_residual",
+    .variables           = NETWORK_VARIABLES,
+    .numberOfVariables   = ARRAY_LEN(NETWORK_VARIABLES),
+    .sizeOfParams        = sizeof(Params),
+    .sizeOfInputs        = sizeof(Inputs),
+    .sizeOfOutputs       = sizeof(Outputs),
+    .numberOfStates      = NUMBER_OF_DOUBLES(States),
+    .numberOfAlgebraics  = NUMBER_OF_DOUBLES(Algebraics),
+    .getStateDerivatives = networkSystem,
+    .getOutputs          = networkOutputs,
+    .integrator          = &WITH_JACOBIAN,
+    .maxStepSize         = 0.1,
+};
+
+/***************************************************
+ * Residuals that cannot be solved
+ ***************************************************/
+
+/* g does not depend on w: dg/dw = 0 */
+static void residualWithoutAlgebraic(modelInstance* m)
+{
+    residualCalls++;
+    m->algebraicResiduals[0] = ((const Inputs*)m->inputs)->u - 2.0;
+}
+
+/* g = w^2 + 1 has no real root */
+static void residualWithoutRoot(modelInstance* m)
+{
+    double w = m->algebraics[0];
+    residualCalls++;
+    m->algebraicResiduals[0] = w * w + 1.0;
+}
+
+#define BROKEN_FIELDS                                           \
+    .variables            = NETWORK_VARIABLES,                  \
+    .numberOfVariables    = ARRAY_LEN(NETWORK_VARIABLES),       \
+    .sizeOfParams         = sizeof(Params),                     \
+    .sizeOfInputs         = sizeof(Inputs),                     \
+    .sizeOfOutputs        = sizeof(Outputs),                    \
+    .numberOfStates       = NUMBER_OF_DOUBLES(States),          \
+    .numberOfAlgebraics   = NUMBER_OF_DOUBLES(Algebraics),      \
+    .getStateDerivatives  = networkSystem,                      \
+    .getOutputs           = networkOutputs,                     \
+    .integrator           = &WITH_JACOBIAN,                     \
+    .maxStepSize          = 0.1
+
+static const modelDefinition SINGULAR = { .name = "singular", BROKEN_FIELDS,
+                                          .getAlgebraicResidual = residualWithoutAlgebraic };
+static const modelDefinition WITHOUT_ROOT = { .name = "without_root", BROKEN_FIELDS,
+                                              .getAlgebraicResidual = residualWithoutRoot };
+
+/* A model without algebraic variables (dv_C/dt = -v_C) */
+static int plainCalls;
+static void plainSystem(modelInstance* m)
+{
+    plainCalls++;
+    m->stateDerivatives[0] = -m->states[0];
+}
+static void nothing(modelInstance* m) { (void)m; }
+static const modelVariable PLAIN_VARIABLES[] = { { STATE(v_C), .start = 1.0 } };
+static const modelDefinition PLAIN = {
+    .name                = "plain",
+    .variables           = PLAIN_VARIABLES,
+    .numberOfVariables   = ARRAY_LEN(PLAIN_VARIABLES),
+    .numberOfStates      = 1,
+    .getStateDerivatives = plainSystem,
+    .getOutputs          = nothing,
+    .integrator          = &RUNGE_KUTTA_4,
+    .maxStepSize         = 0.1,
+};
+
+/***************************************************
+ * Oracles
+ ***************************************************/
+
+static double linearNodeVoltage(double u, double vC)
+{
+    return (u / R + vC / R) / (3.0 / R);
+}
+
+/* The node voltage of the diode network, by bisection (g decreases in v_n) */
+static double diodeNodeVoltage(double u, double vC)
+{
+    double low = -1.0, high = 1.0;
+    for (int k = 0; k < 200; k++) {
+        double middle = 0.5 * (low + high);
+        double g = (u - middle) / R - (middle - vC) / R - SATURATION_CURRENT * (exp(middle / THERMAL_VOLTAGE) - 1.0);
+        if (g > 0.0) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    return 0.5 * (low + high);
+}
+
+/* df/dv_C of the diode network along the algebraic equation */
+static double diodeReducedJacobian(double vN)
+{
+    double gd = SATURATION_CURRENT / THERMAL_VOLTAGE * exp(vN / THERMAL_VOLTAGE);
+    double dvNdvC = (1.0 / R) / (2.0 / R + gd);
+    return (dvNdvC - 1.0) / (R * CAPACITANCE);
+}
+
+/***************************************************
+ * Fixtures
+ ***************************************************/
+
+static modelInstance* model;
+
+/* The bits of a double, to compare two values bit for bit */
+static uint64_t bitsOf(double value)
+{
+    uint64_t bits;
+    memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
+
+static void setValues(modelInstance* m, double u, double vC, double vN)
+{
+    ((Inputs*)m->inputs)->u = u;
+    m->states[0] = vC;
+    m->algebraics[0] = vN;
+}
+
+void setUp(void)
+{
+    model = newModel(&NETWORK);
+    residualCalls = 0;
+    seenByDerivatives = seenByOutputs = seenByIndicators = seenByInitialize = NAN;
+}
+
+void tearDown(void)
+{
+    freeModel(model);
+}
+
+/***************************************************
+ * Newton's method
+ ***************************************************/
+
+void test_solve_findsTheNodeVoltage_fromAnyGuess(void)
+{
+    /* The finite-difference dg/dw is exact to about 1e-9 relative, the
+       stopping bound is 1e-3 * (atol + rtol * |w|) = 3.4e-10 V: three
+       iterations (measured), each with g and one finite difference */
+    double guesses[] = { 0.0, 100.0, -5.0 };
+    for (size_t k = 0; k < ARRAY_LEN(guesses); k++) {
+        setValues(model, 1.0, 0.0, guesses[k]);
+        residualCalls = 0;
+
+        TEST_ASSERT_EQUAL(SIM_OK, evaluateAlgebraics(model));
+
+        TEST_ASSERT_DOUBLE_WITHIN(1e-15, linearNodeVoltage(1.0, 0.0), model->algebraics[0]);
+        TEST_ASSERT_EQUAL_INT(3 * 2, residualCalls);
+    }
+}
+
+void test_solve_takesOneStep_fromTheSolution(void)
+{
+    /* At least one Newton step, also from values that solve the equation
+       (see evaluateAlgebraics()): one iteration, with g and one finite
+       difference */
+    double solution = linearNodeVoltage(1.0, 0.6);
+    setValues(model, 1.0, 0.6, solution);
+
+    TEST_ASSERT_EQUAL(SIM_OK, evaluateAlgebraics(model));
+
+    TEST_ASSERT_EQUAL_INT(2, residualCalls);
+    TEST_ASSERT_DOUBLE_WITHIN(4.0 * 2.2e-16, solution, model->algebraics[0]);
+}
+
+void test_solve_movesWithAPerturbedState(void)
+{
+    /* Started at the solution for v_C, at v_C + 1e-8 the one step moves v_n
+       by dv_n/dv_C * 1e-8 = 1e-8/3: a test of the residual before the step
+       would have accepted the start (|g| ~ 3e-12 A) */
+    setValues(model, 1.0, 0.6, linearNodeVoltage(1.0, 0.6));
+    model->states[0] = 0.6 + 1e-8;
+
+    TEST_ASSERT_EQUAL(SIM_OK, evaluateAlgebraics(model));
+
+    TEST_ASSERT_DOUBLE_WITHIN(1e-15, linearNodeVoltage(1.0, 0.6 + 1e-8), model->algebraics[0]);
+}
+
+void test_modelWithoutAlgebraicVariables_hasNothingToSolve(void)
+{
+    modelInstance* plain = newModel(&PLAIN);
+    TEST_ASSERT_NULL(plain->algebraics);
+    TEST_ASSERT_NULL(plain->algebraicScratch);
+
+    plainCalls = 0;
+    TEST_ASSERT_EQUAL(SIM_OK, evaluateAlgebraics(plain));
+    TEST_ASSERT_EQUAL(SIM_OK, evaluateDerivatives(plain));
+    TEST_ASSERT_EQUAL_INT(1, plainCalls);
+    TEST_ASSERT_EQUAL_DOUBLE(-1.0, plain->stateDerivatives[0]);
+
+    freeModel(plain);
+}
+
+/***************************************************
+ * Failures
+ ***************************************************/
+
+void test_solve_discardsASingularJacobian_andKeepsTheAlgebraicVariables(void)
+{
+    modelInstance* m = newModel(&SINGULAR);
+    m->algebraics[0] = 0.75;
+
+    TEST_ASSERT_EQUAL(SIM_DISCARD, evaluateAlgebraics(m));
+
+    TEST_ASSERT_NOT_NULL(strstr(m->message, "singular"));
+    TEST_ASSERT_NOT_NULL(strstr(m->message, "index 1"));
+    TEST_ASSERT_EQUAL_DOUBLE(0.75, m->algebraics[0]);
+    freeModel(m);
+}
+
+void test_solve_discardsAResidualThatIsNotFinite(void)
+{
+    setValues(model, NAN, 0.0, 0.2);
+
+    TEST_ASSERT_EQUAL(SIM_DISCARD, evaluateAlgebraics(model));
+
+    TEST_ASSERT_NOT_NULL(strstr(model->message, "Residual 0"));
+    TEST_ASSERT_NOT_NULL(strstr(model->message, "not finite"));
+    TEST_ASSERT_EQUAL_DOUBLE(0.2, model->algebraics[0]);
+}
+
+void test_solve_discardsAnIterationThatDoesNotConverge(void)
+{
+    modelInstance* m = newModel(&WITHOUT_ROOT);
+    m->algebraics[0] = 0.5;
+    residualCalls = 0;
+
+    TEST_ASSERT_EQUAL(SIM_DISCARD, evaluateAlgebraics(m));
+
+    TEST_ASSERT_NOT_NULL(strstr(m->message, "did not converge in 10 iterations"));
+    TEST_ASSERT_EQUAL_INT(10 * 2, residualCalls);
+    TEST_ASSERT_EQUAL_DOUBLE(0.5, m->algebraics[0]);
+    freeModel(m);
+}
+
+void test_solve_refusesAModelWithoutResidual(void)
+{
+    modelInstance* m = newModel(&WITHOUT_RESIDUAL);
+
+    TEST_ASSERT_EQUAL(SIM_ERROR, evaluateAlgebraics(m));
+
+    TEST_ASSERT_NOT_NULL(strstr(m->message, "no getAlgebraicResidual"));
+    freeModel(m);
+}
+
+void test_solve_refusesAnInstanceWithoutItsMemory(void)
+{
+    modelInstance* m = newModel(&PLAIN);
+    m->def = &NETWORK;  /* an instance of another definition */
+
+    TEST_ASSERT_EQUAL(SIM_ERROR, evaluateAlgebraics(m));
+
+    TEST_ASSERT_NOT_NULL(strstr(m->message, "no memory for the algebraic variables"));
+    m->def = &PLAIN;
+    freeModel(m);
+}
+
+void test_evaluateDerivatives_passesAFailedSolutionOn_withoutCallingF(void)
+{
+    setValues(model, NAN, 0.0, 0.2);
+
+    TEST_ASSERT_EQUAL(SIM_DISCARD, evaluateDerivatives(model));
+    TEST_ASSERT_TRUE(isnan(seenByDerivatives));
+    TEST_ASSERT_EQUAL(SIM_DISCARD, evaluateOutputs(model));
+    TEST_ASSERT_TRUE(isnan(seenByOutputs));
+}
+
+/***************************************************
+ * The entry points solve first
+ ***************************************************/
+
+void test_evaluateDerivatives_seesTheSolvedAlgebraicVariables(void)
+{
+    double expected = linearNodeVoltage(1.0, 0.6);
+    setValues(model, 1.0, 0.6, 0.0);
+
+    TEST_ASSERT_EQUAL(SIM_OK, evaluateDerivatives(model));
+
+    TEST_ASSERT_DOUBLE_WITHIN(1e-15, expected, seenByDerivatives);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-12, (expected - 0.6) / (R * CAPACITANCE), model->stateDerivatives[0]);
+}
+
+void test_evaluateOutputs_seesTheSolvedAlgebraicVariables(void)
+{
+    setValues(model, 3.0, 0.6, 0.0);
+
+    TEST_ASSERT_EQUAL(SIM_OK, evaluateOutputs(model));
+
+    TEST_ASSERT_DOUBLE_WITHIN(1e-15, linearNodeVoltage(3.0, 0.6), seenByOutputs);
+    TEST_ASSERT_EQUAL_DOUBLE(seenByOutputs, ((Outputs*)model->outputs)->node);
+}
+
+void test_evaluateEventIndicators_seesTheSolvedAlgebraicVariables(void)
+{
+    modelInstance* m = newModel(&NETWORK_WITH_INDICATOR);
+    setValues(m, -2.0, 0.6, 0.0);
+
+    TEST_ASSERT_EQUAL(SIM_OK, evaluateEventIndicators(m));
+
+    TEST_ASSERT_DOUBLE_WITHIN(1e-15, linearNodeVoltage(-2.0, 0.6), seenByIndicators);
+    freeModel(m);
+}
+
+/***************************************************
+ * Finite differences through the solution
+ ***************************************************/
+
+void test_finiteDifferences_throughTheDiodeEquation_matchTheReducedJacobian(void)
+{
+    ((Params*)model->params)->diode = true;
+    double inputs[] = { 1.0, 5.0 };
+    double capacitorVoltages[] = { 0.0, 0.3, 0.5 };
+
+    for (size_t i = 0; i < ARRAY_LEN(inputs); i++) {
+        for (size_t j = 0; j < ARRAY_LEN(capacitorVoltages); j++) {
+            double u = inputs[i];
+            double vC = capacitorVoltages[j];
+            double vN = diodeNodeVoltage(u, vC);
+            setValues(model, u, vC, vN);  /* a warm start, as in a simulation */
+
+            TEST_ASSERT_EQUAL(SIM_OK, evaluateJacobian(model));
+
+            double expected = diodeReducedJacobian(vN);
+            TEST_ASSERT_DOUBLE_WITHIN(JACOBIAN_TOLERANCE * fabs(expected), expected, model->jacobian[0]);
+        }
+    }
+}
+
+void test_finiteDifferences_leaveTheAlgebraicVariablesOfTheUnperturbedPoint(void)
+{
+    /* evaluateJacobian() and evaluateTimeDerivative() leave the algebraic
+       variables bit for bit where a plain evaluation from the same start
+       leaves them */
+    ((Params*)model->params)->diode = true;
+    double start = diodeNodeVoltage(5.0, 0.3) + 1e-6;
+
+    setValues(model, 5.0, 0.3, start);
+    TEST_ASSERT_EQUAL(SIM_OK, evaluateDerivatives(model));
+    double plain = model->algebraics[0];
+
+    setValues(model, 5.0, 0.3, start);
+    TEST_ASSERT_EQUAL(SIM_OK, evaluateJacobian(model));
+    TEST_ASSERT_EQUAL_UINT64(bitsOf(plain), bitsOf(model->algebraics[0]));
+
+    setValues(model, 5.0, 0.3, start);
+    model->time = 1.0;
+    TEST_ASSERT_EQUAL(SIM_OK, evaluateTimeDerivative(model));
+    TEST_ASSERT_EQUAL_UINT64(bitsOf(plain), bitsOf(model->algebraics[0]));
+    TEST_ASSERT_EQUAL_DOUBLE(1.0, model->time);
+}
+
+void test_finiteDifferenceInTime_ofATimeIndependentNetwork_isRounding(void)
+{
+    /* With algebraic equations the difference in time is not exactly 0: the
+       solution at t + delta differs from the one at t by rounding, divided by
+       delta (measured 1.2e-6 at t = 0, 3.7e-9 at t = 1) */
+    setValues(model, 1.0, 0.0, 0.0);
+
+    model->time = 1.0;
+    TEST_ASSERT_EQUAL(SIM_OK, evaluateTimeDerivative(model));
+    TEST_ASSERT_DOUBLE_WITHIN(1e-7, 0.0, model->timeDerivative[0]);
+}
+
+/***************************************************
+ * Initialization
+ ***************************************************/
+
+void test_initializeModel_solvesAfterInitialize(void)
+{
+    /* initialize sees the guess, the solution comes after it */
+    modelInstance* m = newModel(&NETWORK_WITH_INITIALIZE);
+    setValues(m, 1.0, 0.6, 0.7);
+
+    TEST_ASSERT_EQUAL(SIM_OK, initializeModel(m));
+
+    TEST_ASSERT_EQUAL_DOUBLE(0.7, seenByInitialize);
+    TEST_ASSERT_EQUAL_DOUBLE(0.7, m->algebraicInitialGuess[0]);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-15, linearNodeVoltage(1.0, 0.6), m->algebraics[0]);
+    freeModel(m);
+}
+
+void test_initializeModel_startsEveryRunFromTheSameGuess(void)
+{
+    modelInstance* m = newModel(&NETWORK_WITH_INITIALIZE);
+    setValues(m, 1.0, 0.6, 0.7);
+
+    TEST_ASSERT_EQUAL(SIM_OK, initializeModel(m));
+    double first = m->algebraics[0];
+
+    m->algebraics[0] = 42.0;  /* disturbed between the runs */
+    TEST_ASSERT_EQUAL(SIM_OK, initializeModel(m));
+
+    TEST_ASSERT_EQUAL_DOUBLE(0.7, seenByInitialize);
+    TEST_ASSERT_EQUAL_UINT64(bitsOf(first), bitsOf(m->algebraics[0]));
+    freeModel(m);
+}
+
+void test_initializeModel_takesNewGuessesAfterBeginInitialization(void)
+{
+    modelInstance* m = newModel(&NETWORK_WITH_INITIALIZE);
+    TEST_ASSERT_EQUAL(SIM_OK, initializeModel(m));
+
+    beginInitialization(m);
+    m->algebraics[0] = 0.9;
+    TEST_ASSERT_EQUAL(SIM_OK, initializeModel(m));
+
+    TEST_ASSERT_EQUAL_DOUBLE(0.9, seenByInitialize);
+    TEST_ASSERT_EQUAL_DOUBLE(0.9, m->algebraicInitialGuess[0]);
+    freeModel(m);
+}
+
+void test_initializeModel_doesNotSolveAfterAFailedInitialize(void)
+{
+    modelInstance* m = newModel(&NETWORK_WITH_FAILING_INITIALIZE);
+    setValues(m, 1.0, 0.6, 0.7);
+
+    TEST_ASSERT_EQUAL(SIM_ERROR, initializeModel(m));
+
+    TEST_ASSERT_EQUAL_STRING("initialize refuses.", m->message);
+    TEST_ASSERT_EQUAL_INT(0, residualCalls);
+    TEST_ASSERT_EQUAL_DOUBLE(0.7, m->algebraics[0]);
+    freeModel(m);
+}
+
+void test_initializeModel_reportsAFailedSolution_andKeepsTheGuess(void)
+{
+    setValues(model, NAN, 0.6, 0.7);
+
+    TEST_ASSERT_EQUAL(SIM_DISCARD, initializeModel(model));
+
+    TEST_ASSERT_NOT_NULL(strstr(model->message, "not finite"));
+    TEST_ASSERT_EQUAL_DOUBLE(0.7, model->algebraics[0]);
+}
+
+/***************************************************
+ * simulateTo
+ ***************************************************/
+
+void test_simulateTo_withFiniteDifferencesThroughTheSolution_followsTheAnalyticSolution(void)
+{
+    /* ROS34PW2 without a Jacobian of its own differentiates f through the
+       solution of the algebraic equation in every step. The input steps from
+       1 to 3 V at t = 3 (between two calls). Measured errors at the model's
+       tolerance 1e-6: 1.4e-7 (t = 3) and 4.7e-7 (t = 6) */
+    modelInstance* m = newModel(&NETWORK_ROS34PW2);
+    double tau = 1.5 * R * CAPACITANCE;  /* (R2 + R1*R3/(R1 + R3))*C */
+    TEST_ASSERT_EQUAL(SIM_OK, initializeModel(m));
+
+    TEST_ASSERT_EQUAL(SIM_OK, simulateTo(m, 3.0));
+    double atSwitch = 0.5 * (1.0 - exp(-3.0 / tau));
+    TEST_ASSERT_DOUBLE_WITHIN(1e-6, atSwitch, m->states[0]);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-15, linearNodeVoltage(1.0, m->states[0]), m->algebraics[0]);
+
+    ((Inputs*)m->inputs)->u = 3.0;
+    TEST_ASSERT_EQUAL(SIM_OK, simulateTo(m, 6.0));
+    double atEnd = 1.5 + (atSwitch - 1.5) * exp(-3.0 / tau);
+    TEST_ASSERT_DOUBLE_WITHIN(2e-6, atEnd, m->states[0]);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-15, linearNodeVoltage(3.0, m->states[0]), ((Outputs*)m->outputs)->node);
+    freeModel(m);
+}
+
+void test_simulateTo_discardsAFailedSolution_andRollsBack(void)
+{
+    modelInstance* m = newModel(&NETWORK_ROS34PW2);
+    TEST_ASSERT_EQUAL(SIM_OK, initializeModel(m));
+    TEST_ASSERT_EQUAL(SIM_OK, simulateTo(m, 1.0));
+    double vC = m->states[0];
+    double vN = m->algebraics[0];
+
+    ((Params*)m->params)->R1 = 0.0;  /* (u - v_n)/0: the residual is not finite */
+    TEST_ASSERT_EQUAL(SIM_DISCARD, simulateTo(m, 2.0));
+
+    TEST_ASSERT_NOT_NULL(strstr(m->message, "not finite"));
+    TEST_ASSERT_EQUAL_DOUBLE(1.0, m->time);
+    TEST_ASSERT_EQUAL_DOUBLE(vC, m->states[0]);
+    TEST_ASSERT_EQUAL_DOUBLE(vN, m->algebraics[0]);
+    freeModel(m);
+}
+
+int main(void)
+{
+    UNITY_BEGIN();
+
+    RUN_TEST(test_solve_findsTheNodeVoltage_fromAnyGuess);
+    RUN_TEST(test_solve_takesOneStep_fromTheSolution);
+    RUN_TEST(test_solve_movesWithAPerturbedState);
+    RUN_TEST(test_modelWithoutAlgebraicVariables_hasNothingToSolve);
+
+    RUN_TEST(test_solve_discardsASingularJacobian_andKeepsTheAlgebraicVariables);
+    RUN_TEST(test_solve_discardsAResidualThatIsNotFinite);
+    RUN_TEST(test_solve_discardsAnIterationThatDoesNotConverge);
+    RUN_TEST(test_solve_refusesAModelWithoutResidual);
+    RUN_TEST(test_solve_refusesAnInstanceWithoutItsMemory);
+    RUN_TEST(test_evaluateDerivatives_passesAFailedSolutionOn_withoutCallingF);
+
+    RUN_TEST(test_evaluateDerivatives_seesTheSolvedAlgebraicVariables);
+    RUN_TEST(test_evaluateOutputs_seesTheSolvedAlgebraicVariables);
+    RUN_TEST(test_evaluateEventIndicators_seesTheSolvedAlgebraicVariables);
+
+    RUN_TEST(test_finiteDifferences_throughTheDiodeEquation_matchTheReducedJacobian);
+    RUN_TEST(test_finiteDifferences_leaveTheAlgebraicVariablesOfTheUnperturbedPoint);
+    RUN_TEST(test_finiteDifferenceInTime_ofATimeIndependentNetwork_isRounding);
+
+    RUN_TEST(test_initializeModel_solvesAfterInitialize);
+    RUN_TEST(test_initializeModel_startsEveryRunFromTheSameGuess);
+    RUN_TEST(test_initializeModel_takesNewGuessesAfterBeginInitialization);
+    RUN_TEST(test_initializeModel_doesNotSolveAfterAFailedInitialize);
+    RUN_TEST(test_initializeModel_reportsAFailedSolution_andKeepsTheGuess);
+
+    RUN_TEST(test_simulateTo_withFiniteDifferencesThroughTheSolution_followsTheAnalyticSolution);
+    RUN_TEST(test_simulateTo_discardsAFailedSolution_andRollsBack);
+
+    return UNITY_END();
+}

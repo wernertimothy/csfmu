@@ -28,6 +28,7 @@ typedef struct { double y; } Outputs;
 typedef struct { double ratio; int level; } Locals;
 typedef struct { double x1; double x2; } States;
 typedef struct { double held; bool armed; } DiscreteStates;
+typedef struct { double node; double branch; } Algebraics;
 
 static void stateEquation(modelInstance* m) { (void)m; }
 static void outputEquation(modelInstance* m) { (void)m; }
@@ -37,6 +38,7 @@ static simStatus discreteUpdate(modelInstance* m) { (void)m; return SIM_OK; }
 static double nextTimeEvent(modelInstance* m) { (void)m; return INFINITY; }
 static simStatus eventUpdate(modelInstance* m) { (void)m; return SIM_OK; }
 static void eventIndicators(modelInstance* m) { (void)m; }
+static void algebraicResidual(modelInstance* m) { (void)m; }
 
 /* Enumeration type of the parameter choice (items with a gap) */
 static const modelEnumerationItem CHOICE_ITEMS[] = {
@@ -48,7 +50,8 @@ static const modelEnumeration CHOICE = {
 };
 
 /* Indices into the variable table; X2 is last, so it can be left out */
-enum { GAIN, MODE, CHOICE_VAR, NAME, SCALED, U, W, Y, RATIO, LEVEL, HELD, ARMED, X1, X2, NUMBER_OF_VARIABLES };
+enum { GAIN, MODE, CHOICE_VAR, NAME, SCALED, U, W, Y, RATIO, LEVEL, HELD, ARMED, NODE, BRANCH, X1, X2,
+       NUMBER_OF_VARIABLES };
 
 static const modelVariable VARIABLES[NUMBER_OF_VARIABLES] = {
     [GAIN]   = { PARAM(gain), .start = 1.0, .min = SOME(0.0), .max = SOME(10.0) },
@@ -63,6 +66,8 @@ static const modelVariable VARIABLES[NUMBER_OF_VARIABLES] = {
     [LEVEL]  = { LOCAL(level) },
     [HELD]   = { DISCRETE_STATE(held), .start = 0.5 },
     [ARMED]  = { DISCRETE_STATE(armed) },
+    [NODE]   = { ALGEBRAIC(node), .start = 0.5 },
+    [BRANCH] = { ALGEBRAIC(branch) },
     [X1]     = { STATE(x1), .initial = VAR_APPROX },
     [X2]     = { STATE(x2) },
 };
@@ -98,6 +103,8 @@ const modelDefinition MODEL_DEFINITION = {
     .eventUpdate         = eventUpdate,
     .numberOfEventIndicators = 2,
     .getEventIndicators  = eventIndicators,
+    .numberOfAlgebraics  = NUMBER_OF_DOUBLES(Algebraics),
+    .getAlgebraicResidual = algebraicResidual,
 };
 
 /* Mutable copies of the definition and its tables */
@@ -575,6 +582,87 @@ void test_rejectsAnEventIndicatorFunctionWithoutTheirNumber(void)
 }
 
 /***************************************************
+ * Algebraic variables
+ ***************************************************/
+
+void test_rejectsANumberOfAlgebraicsWithoutTheirResidual(void)
+{
+    def.getAlgebraicResidual = NULL;
+    TEST_ASSERT_EQUAL_INT(1, problems());
+}
+
+void test_rejectsAnAlgebraicResidualWithoutTheirNumber(void)
+{
+    /* the table without algebraic variables: they become local variables
+       (doubles at the offsets 0 and 8, which lie inside the struct Locals) */
+    variables[NODE].role = VAR_LOCAL;
+    variables[BRANCH].role = VAR_LOCAL;
+    def.numberOfAlgebraics = 0;
+    TEST_ASSERT_EQUAL_INT(1, problems());
+}
+
+void test_rejectsAlgebraicNotAlignedToItsVector(void)
+{
+    variables[BRANCH].offset = sizeof(double) / 2;
+    TEST_ASSERT_EQUAL_INT(1, problems());
+}
+
+void test_rejectsAlgebraicDeclaredTwice(void)
+{
+    variables[BRANCH].offset = variables[NODE].offset;
+    TEST_ASSERT_EQUAL_INT(1, problems());
+}
+
+void test_rejectsAlgebraicOutsideItsVector(void)
+{
+    variables[BRANCH].offset = 2 * sizeof(double);
+    TEST_ASSERT_EQUAL_INT(1, problems());
+}
+
+void test_rejectsNumberOfAlgebraicsThatDiffersFromTheTable(void)
+{
+    def.numberOfAlgebraics = 3;
+    TEST_ASSERT_EQUAL_INT(1, problems());
+}
+
+void test_rejectsNominalOfAnAlgebraicThatIsNotPositive(void)
+{
+    variables[BRANCH].nominal = -1.0;
+    TEST_ASSERT_EQUAL_INT(1, problems());
+    setUp();
+    variables[BRANCH].nominal = NAN;
+    TEST_ASSERT_EQUAL_INT(1, problems());
+    setUp();
+    variables[BRANCH].nominal = INFINITY;
+    TEST_ASSERT_EQUAL_INT(1, problems());
+}
+
+void test_acceptsPositiveOrNoNominalOfAnAlgebraic(void)
+{
+    variables[BRANCH].nominal = 0.0;  /* not set: nominal 1 */
+    TEST_ASSERT_EQUAL_INT(0, problems());
+    variables[BRANCH].nominal = 1e-3;
+    TEST_ASSERT_EQUAL_INT(0, problems());
+}
+
+void test_acceptsAlgebraicsWithoutInitialize_whateverTheirInitial(void)
+{
+    /* an algebraic variable is always published with initial="approx": the
+       solution of the algebraic equations replaces its start value, no
+       initialize function is needed */
+    variables[X1].initial = VAR_EXACT;
+    def.initialize = NULL;
+    variables[NODE].initial = VAR_APPROX;
+    TEST_ASSERT_EQUAL_INT(0, problems());
+}
+
+void test_rejectsAlgebraicStartValueOutsideItsBounds(void)
+{
+    variables[NODE].max = (optReal)SOME(0.25);
+    TEST_ASSERT_EQUAL_INT(1, problems());
+}
+
+/***************************************************
  * Enumerations
  ***************************************************/
 
@@ -902,6 +990,16 @@ int main(void)
     RUN_TEST(test_rejectsEventIndicatorsWithoutEventUpdate);
     RUN_TEST(test_rejectsANumberOfEventIndicatorsWithoutTheirFunction);
     RUN_TEST(test_rejectsAnEventIndicatorFunctionWithoutTheirNumber);
+    RUN_TEST(test_rejectsANumberOfAlgebraicsWithoutTheirResidual);
+    RUN_TEST(test_rejectsAnAlgebraicResidualWithoutTheirNumber);
+    RUN_TEST(test_rejectsAlgebraicNotAlignedToItsVector);
+    RUN_TEST(test_rejectsAlgebraicDeclaredTwice);
+    RUN_TEST(test_rejectsAlgebraicOutsideItsVector);
+    RUN_TEST(test_rejectsNumberOfAlgebraicsThatDiffersFromTheTable);
+    RUN_TEST(test_rejectsNominalOfAnAlgebraicThatIsNotPositive);
+    RUN_TEST(test_acceptsPositiveOrNoNominalOfAnAlgebraic);
+    RUN_TEST(test_acceptsAlgebraicsWithoutInitialize_whateverTheirInitial);
+    RUN_TEST(test_rejectsAlgebraicStartValueOutsideItsBounds);
 
     RUN_TEST(test_rejectsDeclaredTypeOnAVariableThatIsNoInteger);
     RUN_TEST(test_rejectsEnumerationWithoutName);

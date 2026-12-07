@@ -129,7 +129,11 @@ extern "C" {
  *   model->stateDerivatives, so only the first step of the call (and the
  *   first step after a sample hit or an event) evaluates it.
  * - At the end model->time is exactly tEnd, and the outputs and local
- *   variables are evaluated there.
+ *   variables are evaluated there (evaluateOutputs()).
+ * - A model with algebraic equations (see algebraicResidualFn in model.h)
+ *   has them solved before every evaluation of the state equation, the
+ *   event indicators and the outputs (evaluate.h), so every stage of the
+ *   integrator sees algebraic variables that solve them.
  *
  * The model data at the start are saved to model->stepStart, which was
  * allocated with the instance, so nothing is allocated here.
@@ -159,11 +163,12 @@ extern "C" {
  *   discrete update or an event update), an integration step, a discrete
  *   update or an event update
  *   reported a numerical failure (e.g. an adaptive method whose step
- *   size fell below what it can resolve), or an adaptive method did not
+ *   size fell below what it can resolve), the algebraic equations could not
+ *   be solved (see evaluateAlgebraics()), or an adaptive method did not
  *   reach tEnd within 10^9 steps. The model is restored to its start (time,
  *   states, discrete states, outputs, internals, the state of the integrator,
  *   the index of the next sample hit, the reference domains of the event
- *   indicators, ...: all model data, bit for bit), and
+ *   indicators, the algebraic variables, ...: all model data, bit for bit), and
  *   model->message says what failed and when. The caller may retry, e.g.
  *   with a shorter step.
  * - SIM_ERROR: the call or the model is invalid (tEnd before the start or
@@ -177,7 +182,9 @@ extern "C" {
  *   other way round), an instance created for a definition without them,
  *   more than 1000 state events in a row each within 1e-9 * max(1, |t|) of
  *   the one before, an integrator that breaks its contract or reports an
- *   error, a discrete update or an event update that reports an error);
+ *   error, a discrete update or an event update that reports an error,
+ *   algebraic variables without getAlgebraicResidual or an instance created
+ *   for a definition without them);
  *   model->message has the reason.
  *   The model keeps the values it has at that point, for diagnosis: it is
  *   not restored.

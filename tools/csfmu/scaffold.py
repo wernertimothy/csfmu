@@ -533,6 +533,10 @@ typedef struct {
 typedef struct {
 } States;
 
+/* algebraic variables: solved from the algebraic equations 0 = g(t, x, w, u) (doubles only) */
+typedef struct {
+} Algebraics;
+
 /* discrete states: changed only by the discrete update at the sample hits and the
  * event update at the time events and state events (double, int, bool) */
 typedef struct {
@@ -623,6 +627,12 @@ const modelDefinition MODEL_DEFINITION = {
      * .eventUpdate */
     .numberOfEventIndicators = 0,
     .getEventIndicators      = NULL,
+
+    /* algebraic equations 0 = g(t, x, w, u) (optional): solved for the algebraic
+     * variables before every evaluation of the equations; a model with algebraic
+     * variables writes the function that computes the residuals g and sets it here */
+    .numberOfAlgebraics   = NUMBER_OF_DOUBLES(Algebraics),
+    .getAlgebraicResidual = NULL,
 
     /* suggested simulation settings */
     .defaultExperiment = { .startTime = 0.0, .stopTime = 10.0, .tolerance = 1e-6, .stepSize = 0.01 },

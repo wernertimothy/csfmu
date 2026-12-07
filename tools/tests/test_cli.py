@@ -45,6 +45,7 @@ STORAGE_STRUCTS = [
     "Outputs",
     "Locals",
     "States",
+    "Algebraics",
     "DiscreteStates",
     "Internals",
 ]

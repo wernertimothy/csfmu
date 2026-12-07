@@ -1,21 +1,269 @@
+#include <float.h>
 #include <math.h>
 #include <string.h>
 #include "evaluate.h"
 #include "linalg.h"
 
+/* Newton's method for the algebraic equations: the rules of the implicit
+   integrators (integrator.c), which measure the increment in the same
+   scaled norm and stop at the same bound */
+#define ALGEBRAIC_NEWTON_MAX_ITERATIONS 10
+#define ALGEBRAIC_NEWTON_TOLERANCE      1e-3
+
+/* atol_i = ABSOLUTE_TOLERANCE_FRACTION * rtol * nominal_i (FMI 2.0.5,
+   nominal, "absoluteTolerance = nominal*tolerance*0.01"), with rtol not
+   below MIN_RELATIVE_TOLERANCE, as in integrator.c */
+#define ABSOLUTE_TOLERANCE_FRACTION 0.01
+#define MIN_RELATIVE_TOLERANCE      (100.0 * DBL_EPSILON)
+
+/* The vectors of model->algebraicScratch (ALGEBRAIC_SCRATCH_VECTORS) */
+enum {
+    ALGEBRAIC_BASE_RESIDUALS,  /* evaluateAlgebraics(): the residuals at the current iterate */
+    ALGEBRAIC_INCREMENT,       /* evaluateAlgebraics(): the Newton increment */
+    ALGEBRAIC_START,           /* evaluateAlgebraics(): the algebraic variables at its start */
+    ALGEBRAIC_UNPERTURBED      /* finite differences of f: the algebraic variables at the unperturbed point */
+};
+
+/* Vector k of model->algebraicScratch */
+static double* algebraicVector(modelInstance* model, size_t k)
+{
+    return model->algebraicScratch + k * model->def->numberOfAlgebraics;
+}
+
+/* An evaluation that the finite differences repeat at perturbed values; it
+   writes its result (e.g. the state derivatives) and returns its status */
+typedef simStatus (*perturbedEvaluation)(modelInstance* model);
+
+/**
+ * Implementation notes for forwardDifferenceColumns():
+ * - Forward differences of an evaluation with respect to the n entries of a
+ *   vector: column j of the m x n matrix (row by row) is
+ *       (result(v + delta_j * e_j) - base) / delta_j
+ *   with delta_j = finiteDifferenceIncrement(v_j, nominals[j]), the increment
+ *   actually taken. base holds the result at the unperturbed vector
+ * - A perturbed entry is set back to the value it had, not by subtracting
+ *   the increment, so the vector is unchanged bit for bit; also after an
+ *   evaluation that failed
+ * - Shared by the Jacobian df/dx of the states (evaluateJacobian()) and the
+ *   Jacobian dg/dw of the algebraic equations (evaluateAlgebraics())
+ */
+static simStatus forwardDifferenceColumns(modelInstance* model, perturbedEvaluation evaluate, double* vector,
+                                          const double* nominals, size_t n, const double* result,
+                                          const double* base, size_t m, double* matrix)
+{
+    for (size_t j = 0; j < n; j++) {
+        double value = vector[j];
+        double increment = finiteDifferenceIncrement(value, nominals[j]);
+
+        vector[j] = value + increment;
+        simStatus status = evaluate(model);
+        vector[j] = value;
+        if (status != SIM_OK) {
+            return status;
+        }
+
+        for (size_t i = 0; i < m; i++) {
+            matrix[i * n + j] = (result[i] - base[i]) / increment;
+        }
+    }
+    return SIM_OK;
+}
+
+/***************************************************
+ * Algebraic equations
+ ***************************************************/
+
+/**
+ * Refuses a model with algebraic variables but without the function or the
+ * work memory to solve for them
+ */
+static simStatus checkAlgebraicSetup(modelInstance* model)
+{
+    if (!model->def->getAlgebraicResidual) {
+        return modelError(model, "The model has %zu algebraic variables, but no getAlgebraicResidual.",
+                          model->def->numberOfAlgebraics);
+    }
+    if (!model->algebraics || !model->algebraicInitialGuess || !model->algebraicNominals ||
+        !model->algebraicResiduals || !model->algebraicJacobian || !model->algebraicPivots ||
+        !model->algebraicScratch) {
+        return modelError(model, "The instance has no memory for the algebraic variables: create it with "
+                                 "newModel() from the definition it simulates.");
+    }
+    return SIM_OK;
+}
+
+/**
+ * Computes the residuals of the algebraic equations at the current values and
+ * checks that they are finite
+ */
+static simStatus evaluateResiduals(modelInstance* model)
+{
+    size_t nw = model->def->numberOfAlgebraics;
+
+    model->def->getAlgebraicResidual(model);
+    for (size_t i = 0; i < nw; i++) {
+        if (!isfinite(model->algebraicResiduals[i])) {
+            return modelDiscard(model, "Residual %zu (counted from 0) of the algebraic equations is not finite at "
+                                       "t = %.16g.", i, model->time);
+        }
+    }
+    return SIM_OK;
+}
+
+/**
+ * Implementation notes for evaluateAlgebraics():
+ * - Calls def->getAlgebraicResidual: the algebraic equations belong to the
+ *   definition, like the event indicators, and are not bound on the instance
+ * - Newton's method, every iteration with a new Jacobian dg/dw by forward
+ *   differences (the full Newton method, like the implicit integrators):
+ *   residuals g(w), the columns of dg/dw, LU, the increment dw = -J^-1 g(w),
+ *   w += dw. The convergence test comes after the increment is applied, so
+ *   every call takes at least one step: a test of the residual before the
+ *   first step would accept the start of a call at a slightly perturbed
+ *   point (a finite difference of f) as converged, and the difference would
+ *   not see the algebraic variables move (an error of percent instead of
+ *   about 1e-8 in a Jacobian, measured on a diode network)
+ * - The increment is measured in the scaled root mean square norm of the
+ *   integrators: dw_i / (atol_i + rtol * |w_i|) at the new iterate. With the
+ *   finite-difference dg/dw (exact to about 1e-9 relative) every iteration
+ *   reduces the error by about that factor, so the error left after the
+ *   last increment is far below the bound; it is also why a linear equation
+ *   takes three iterations from a far guess (the bound of about 3e-10 at
+ *   rtol 1e-6 is below the error of the first step)
+ * - On failure the algebraic variables are set back to the values they had
+ *   at the start of the call, so a failure changes nothing a caller could
+ *   later read or start from
+ */
+simStatus evaluateAlgebraics(modelInstance* model)
+{
+    const modelDefinition* def = model->def;
+    size_t nw = def->numberOfAlgebraics;
+    if (nw == 0) {
+        return SIM_OK;
+    }
+
+    simStatus status = checkAlgebraicSetup(model);
+    if (status != SIM_OK) {
+        return status;
+    }
+
+    double rtol = fmax(model->relTol, MIN_RELATIVE_TOLERANCE);
+    double* w = model->algebraics;
+    double* base = algebraicVector(model, ALGEBRAIC_BASE_RESIDUALS);
+    double* increment = algebraicVector(model, ALGEBRAIC_INCREMENT);
+    double* start = algebraicVector(model, ALGEBRAIC_START);
+    memcpy(start, w, nw * sizeof(double));
+
+    for (int iteration = 1; iteration <= ALGEBRAIC_NEWTON_MAX_ITERATIONS; iteration++) {
+        if ((status = evaluateResiduals(model)) != SIM_OK) {
+            break;
+        }
+        memcpy(base, model->algebraicResiduals, nw * sizeof(double));
+        status = forwardDifferenceColumns(model, evaluateResiduals, w, model->algebraicNominals, nw,
+                                          model->algebraicResiduals, base, nw, model->algebraicJacobian);
+        if (status != SIM_OK) {
+            break;
+        }
+        if (luDecompose(nw, model->algebraicJacobian, model->algebraicPivots) < nw) {
+            status = modelDiscard(model, "The Jacobian dg/dw of the algebraic equations is singular or not finite "
+                                         "at t = %.16g: the algebraic equations must determine every algebraic "
+                                         "variable (index 1).", model->time);
+            break;
+        }
+
+        for (size_t i = 0; i < nw; i++) {
+            increment[i] = -base[i];
+        }
+        luSolve(nw, model->algebraicJacobian, model->algebraicPivots, increment);
+
+        double sum = 0.0;
+        for (size_t i = 0; i < nw; i++) {
+            w[i] += increment[i];
+            double scale = ABSOLUTE_TOLERANCE_FRACTION * rtol * model->algebraicNominals[i] + rtol * fabs(w[i]);
+            double scaled = increment[i] / scale;
+            sum += scaled * scaled;
+        }
+        double norm = sqrt(sum / (double)nw);
+        if (!isfinite(norm)) {
+            status = modelDiscard(model, "The Newton iteration of the algebraic equations is not finite at "
+                                         "t = %.16g.", model->time);
+            break;
+        }
+        if (norm <= ALGEBRAIC_NEWTON_TOLERANCE) {
+            return SIM_OK;
+        }
+        if (iteration == ALGEBRAIC_NEWTON_MAX_ITERATIONS) {
+            status = modelDiscard(model, "The Newton iteration of the algebraic equations did not converge in %d "
+                                         "iterations at t = %.16g.", ALGEBRAIC_NEWTON_MAX_ITERATIONS, model->time);
+        }
+    }
+
+    memcpy(w, start, nw * sizeof(double));
+    return status;
+}
+
 /**
  * Implementation notes for evaluateDerivatives():
- * - Today it only calls the state equation. Later steps plug in here, in
- *   this order: the input provider (inputs at the current time), the
- *   solution of the algebraic equations, the state equation, the solution
- *   with the mass matrix
+ * - Later steps plug in here, in this order: the input provider (inputs at
+ *   the current time), the solution of the algebraic equations (there since
+ *   the algebraic equations), the state equation, the solution with the mass
+ *   matrix
+ * - A model without algebraic variables calls the state equation only
+ *   (evaluateAlgebraics() returns at once), as before they existed
  * - Calls model->getStateDerivatives (not def->getStateDerivatives), so
  *   that a caller may replace the state equation of an instance
  */
 simStatus evaluateDerivatives(modelInstance* model)
 {
+    simStatus status = evaluateAlgebraics(model);
+    if (status != SIM_OK) {
+        return status;
+    }
     model->getStateDerivatives(model);
     return SIM_OK;
+}
+
+/**
+ * Implementation notes for evaluateOutputs():
+ * - Calls model->getOutputs, bound from the definition like the state
+ *   equation
+ */
+simStatus evaluateOutputs(modelInstance* model)
+{
+    simStatus status = evaluateAlgebraics(model);
+    if (status != SIM_OK) {
+        return status;
+    }
+    model->getOutputs(model);
+    return SIM_OK;
+}
+
+/* Keeps the algebraic variables of the unperturbed point for the finite
+   differences of f (nothing to keep without algebraic variables) */
+static void keepUnperturbedAlgebraics(modelInstance* model)
+{
+    size_t nw = model->def->numberOfAlgebraics;
+    if (nw > 0) {
+        memcpy(algebraicVector(model, ALGEBRAIC_UNPERTURBED), model->algebraics, nw * sizeof(double));
+    }
+}
+
+/* Sets the algebraic variables back to those of the unperturbed point */
+static void restoreUnperturbedAlgebraics(modelInstance* model)
+{
+    size_t nw = model->def->numberOfAlgebraics;
+    if (nw > 0) {
+        memcpy(model->algebraics, algebraicVector(model, ALGEBRAIC_UNPERTURBED), nw * sizeof(double));
+    }
+}
+
+/* f at a perturbed point, solved from the algebraic variables of the
+   unperturbed point, so that every column of a finite difference starts the
+   same way and does not depend on the columns before */
+static simStatus derivativesFromUnperturbedAlgebraics(modelInstance* model)
+{
+    restoreUnperturbedAlgebraics(model);
+    return evaluateDerivatives(model);
 }
 
 /**
@@ -35,6 +283,10 @@ simStatus evaluateDerivatives(modelInstance* model)
  * - Column j divides by the increment x_j + delta_j actually takes (see
  *   finiteDifferenceIncrement()), scaled by the nominal of state j that
  *   newModel() took from the definition (model->stateNominals)
+ * - The algebraic variables of the unperturbed point are kept, every column
+ *   starts its solution from them, and they are set back at the end, also
+ *   after a failure; without algebraic variables the columns are computed
+ *   as before they existed
  */
 /**
  * Refuses an instance without the work memory of the Jacobian: newModel()
@@ -71,20 +323,13 @@ static simStatus jacobianFromCurrentDerivatives(modelInstance* model)
     double* unperturbed = model->jacobianScratch;
     memcpy(unperturbed, model->stateDerivatives, nx * sizeof(double));
 
-    for (size_t j = 0; j < nx; j++) {
-        double state = model->states[j];
-        double increment = finiteDifferenceIncrement(state, model->stateNominals[j]);
-
-        model->states[j] = state + increment;
-        simStatus status = evaluateDerivatives(model);
-        model->states[j] = state;
-        if (status != SIM_OK) {
-            return status;
-        }
-
-        for (size_t i = 0; i < nx; i++) {
-            model->jacobian[i * nx + j] = (model->stateDerivatives[i] - unperturbed[i]) / increment;
-        }
+    keepUnperturbedAlgebraics(model);
+    simStatus status = forwardDifferenceColumns(model, derivativesFromUnperturbedAlgebraics, model->states,
+                                                model->stateNominals, nx, model->stateDerivatives, unperturbed, nx,
+                                                model->jacobian);
+    restoreUnperturbedAlgebraics(model);
+    if (status != SIM_OK) {
+        return status;
     }
 
     memcpy(model->stateDerivatives, unperturbed, nx * sizeof(double));
@@ -135,7 +380,8 @@ simStatus evaluateJacobianWithCurrentDerivatives(modelInstance* model)
  *   interpolated over the step) is part of the derivative
  * - The time is set back to the value it had, not by subtracting the
  *   increment, so it is unchanged bit for bit; also after an evaluation that
- *   failed
+ *   failed. So are the algebraic variables, whose solution at the perturbed
+ *   time starts from those of the unperturbed point
  */
 static simStatus timeDerivativeFromCurrentDerivatives(modelInstance* model)
 {
@@ -151,9 +397,11 @@ static simStatus timeDerivativeFromCurrentDerivatives(modelInstance* model)
 
     double time = model->time;
     double increment = timeDifferenceIncrement(time);
+    keepUnperturbedAlgebraics(model);
     model->time = time + increment;
     simStatus status = evaluateDerivatives(model);
     model->time = time;
+    restoreUnperturbedAlgebraics(model);
     if (status != SIM_OK) {
         return status;
     }
@@ -205,13 +453,17 @@ void zeroTimeDerivative(modelInstance* model)
  *   belong to the event logic of the definition and are not bound on the
  *   instance
  * - Later steps plug in here as in evaluateDerivatives() (the input provider,
- *   the solution of the algebraic equations), so the indicators see the same
- *   inputs and algebraic variables as f
+ *   and since the algebraic equations their solution), so the indicators see
+ *   the same inputs and algebraic variables as f
  */
 simStatus evaluateEventIndicators(modelInstance* model)
 {
     const modelDefinition* def = model->def;
 
+    simStatus status = evaluateAlgebraics(model);
+    if (status != SIM_OK) {
+        return status;
+    }
     def->getEventIndicators(model);
     for (size_t j = 0; j < def->numberOfEventIndicators; j++) {
         if (!isfinite(model->eventIndicators[j])) {

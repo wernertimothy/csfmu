@@ -128,6 +128,12 @@ def states(model_description) -> list:
     initial tells the states ("exact" or "approx") from the local variables
     ("calculated"), variability the states ("continuous") from the discrete
     states ("discrete").
+
+    The algebraic variables of a model with algebraic equations are among
+    them: csfmu publishes them as continuous local variables with
+    initial="approx", and lists no <Derivatives> that would tell them from
+    the states. To the master they are states with initial="approx": guesses
+    that can be set before the initialization, which replaces them.
     """
     return [
         v

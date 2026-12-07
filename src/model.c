@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "model.h"
+#include "evaluate.h"
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -58,6 +59,15 @@ static size_t eventReferenceSize(const modelDefinition* def)
 }
 
 /**
+ * Size in bytes of the algebraic variables and their initial guesses in the
+ * model data, 0 for a model without algebraic variables
+ */
+static size_t algebraicDataSize(const modelDefinition* def)
+{
+    return 2 * def->numberOfAlgebraics * sizeof(double);
+}
+
+/**
  * Implementation notes for newModel():
  * - Uses calloc() for the instance so that freeModel() can clean up a
  *   partially allocated instance (unallocated blocks are NULL)
@@ -75,8 +85,13 @@ static size_t eventReferenceSize(const modelDefinition* def)
  *   location of a state event (the indicators at both ends of the bracket and
  *   three copies of the model data) and the reference domains; a model
  *   without them gets none of it
- * - The nominal values of the states are looked up in the variable table once
- *   here (modelStateNominal() searches it), so that an error norm or a finite
+ * - A model with algebraic variables gets them, their initial guesses, their
+ *   nominal values and the work memory of their Newton iteration (residuals,
+ *   Jacobian, pivots, ALGEBRAIC_SCRATCH_VECTORS vectors); a model without
+ *   them gets none of it
+ * - The nominal values of the states and the algebraic variables are looked
+ *   up in the variable table once here (modelStateNominal() and
+ *   modelAlgebraicNominal() search it), so that an error norm or a finite
  *   difference reads them in constant time. They follow from the definition
  *   alone, so resetModel() leaves them as they are
  * - Start values and function pointers are set by resetModel()
@@ -106,6 +121,8 @@ modelInstance* newModel(const modelDefinition* def)
     size_t numberOfIndicators = def->numberOfEventIndicators;
     size_t sizeOfIndicators = numberOfIndicators * sizeof(double);
     size_t sizeOfEventData = numberOfIndicators > 0 ? modelDataSize(def) : 0;
+    size_t numberOfAlgebraics = def->numberOfAlgebraics;
+    size_t sizeOfAlgebraics = numberOfAlgebraics * sizeof(double);
     if (!allocateBlock(&model->params, def->sizeOfParams) ||
         !allocateBlock(&model->inputs, def->sizeOfInputs) ||
         !allocateBlock(&model->outputs, def->sizeOfOutputs) ||
@@ -131,13 +148,23 @@ modelInstance* newModel(const modelDefinition* def)
         !allocateBlock(&model->eventStepStart, sizeOfEventData) ||
         !allocateBlock(&model->eventStepEnd, sizeOfEventData) ||
         !allocateBlock(&model->eventBracketEnd, sizeOfEventData) ||
-        !allocateBlock((void**)&model->eventIndicatorReference, numberOfIndicators * sizeof(bool))) {
+        !allocateBlock((void**)&model->eventIndicatorReference, numberOfIndicators * sizeof(bool)) ||
+        !allocateBlock((void**)&model->algebraics, sizeOfAlgebraics) ||
+        !allocateBlock((void**)&model->algebraicInitialGuess, sizeOfAlgebraics) ||
+        !allocateBlock((void**)&model->algebraicNominals, sizeOfAlgebraics) ||
+        !allocateBlock((void**)&model->algebraicResiduals, sizeOfAlgebraics) ||
+        !allocateBlock((void**)&model->algebraicJacobian, numberOfAlgebraics * sizeOfAlgebraics) ||
+        !allocateBlock((void**)&model->algebraicPivots, numberOfAlgebraics * sizeof(size_t)) ||
+        !allocateBlock((void**)&model->algebraicScratch, ALGEBRAIC_SCRATCH_VECTORS * sizeOfAlgebraics)) {
         freeModel(model);
         return NULL;
     }
 
     for (size_t i = 0; i < def->numberOfStates; i++) {
         model->stateNominals[i] = modelStateNominal(def, i);
+    }
+    for (size_t i = 0; i < numberOfAlgebraics; i++) {
+        model->algebraicNominals[i] = modelAlgebraicNominal(def, i);
     }
 
     /* Apply start values and bind function pointers */
@@ -195,6 +222,10 @@ void resetModel(modelInstance* model)
     if (def->sizeOfDiscreteStates > 0) {
         memset(model->discreteStates, 0, def->sizeOfDiscreteStates);
         memset(model->discreteInitialGuess, 0, def->sizeOfDiscreteStates);
+    }
+    if (def->numberOfAlgebraics > 0) {
+        memset(model->algebraics, 0, def->numberOfAlgebraics * sizeof(double));
+        memset(model->algebraicInitialGuess, 0, def->numberOfAlgebraics * sizeof(double));
     }
 
     /* The integrator starts without memory of earlier steps (e.g. no
@@ -339,9 +370,16 @@ void beginInitialization(modelInstance* model)
  *   states, whose fields are set back one by one (offset and size from the
  *   variable table), because they may have different types
  * - A call that fails keeps the guesses, so the next call starts from them
+ * - The algebraic variables are always guesses (they are published with
+ *   initial="approx"), so a later call sets all of them back
  * - The calculated parameters are computed after the guesses are set back
  *   and before initialize, so that the model's initialize function can use
  *   them
+ * - The algebraic equations are solved last, for the states initialize has
+ *   left, so that they are consistent with the values the simulation starts
+ *   from. An initialize that needs them for its own work calls
+ *   evaluateAlgebraics() itself, and it validates the parameters before a
+ *   solution could fail on them
  */
 simStatus initializeModel(modelInstance* model)
 {
@@ -358,6 +396,9 @@ simStatus initializeModel(modelInstance* model)
         if (def->sizeOfDiscreteStates > 0) {
             memcpy(model->discreteInitialGuess, model->discreteStates, def->sizeOfDiscreteStates);
         }
+        if (def->numberOfAlgebraics > 0) {
+            memcpy(model->algebraicInitialGuess, model->algebraics, def->numberOfAlgebraics * sizeof(double));
+        }
         model->hasInitialGuess = true;
     } else {
         for (size_t k = 0; k < def->numberOfVariables; k++) {
@@ -373,14 +414,20 @@ simStatus initializeModel(modelInstance* model)
                        (const char*)model->discreteInitialGuess + variable->offset, variable->size);
             }
         }
+        if (def->numberOfAlgebraics > 0) {
+            memcpy(model->algebraics, model->algebraicInitialGuess, def->numberOfAlgebraics * sizeof(double));
+        }
     }
 
     computeCalculatedParameters(model);
 
-    if (!model->def->initialize) {
-        return SIM_OK;
+    if (def->initialize) {
+        simStatus status = def->initialize(model);
+        if (status != SIM_OK) {
+            return status;
+        }
     }
-    return model->def->initialize(model);
+    return evaluateAlgebraics(model);
 }
 
 /**
@@ -414,17 +461,18 @@ simStatus modelDiscard(modelInstance* model, const char* format, ...)
 }
 
 /**
- * Finds the variable of a state, shared by modelStateName() and
- * modelStateNominal(). A state is identified by its offset in the state
- * vector, which the STATE() macros fill in from the struct field. Returns
- * NULL if there is none (or def is NULL).
+ * Finds the variable of a state or an algebraic variable (role), shared by
+ * modelStateName(), modelStateNominal() and modelAlgebraicNominal(). Such a
+ * variable is identified by its offset in its vector of doubles, which the
+ * STATE() and ALGEBRAIC() macros fill in from the struct field. Returns NULL
+ * if there is none (or def is NULL).
  */
-static const modelVariable* stateVariable(const modelDefinition* def, size_t index)
+static const modelVariable* vectorVariable(const modelDefinition* def, varRole role, size_t index)
 {
     if (def) {
         for (size_t k = 0; k < def->numberOfVariables; k++) {
             const modelVariable* variable = &def->variables[k];
-            if (variable->role == VAR_STATE && variable->offset == index * sizeof(double)) {
+            if (variable->role == role && variable->offset == index * sizeof(double)) {
                 return variable;
             }
         }
@@ -434,7 +482,7 @@ static const modelVariable* stateVariable(const modelDefinition* def, size_t ind
 
 const char* modelStateName(const modelDefinition* def, size_t index)
 {
-    const modelVariable* variable = stateVariable(def, index);
+    const modelVariable* variable = vectorVariable(def, VAR_STATE, index);
     return variable ? variable->name : "?";
 }
 
@@ -445,7 +493,13 @@ const char* modelStateName(const modelDefinition* def, size_t index)
  */
 double modelStateNominal(const modelDefinition* def, size_t index)
 {
-    const modelVariable* variable = stateVariable(def, index);
+    const modelVariable* variable = vectorVariable(def, VAR_STATE, index);
+    return (variable && variable->nominal > 0.0) ? variable->nominal : 1.0;
+}
+
+double modelAlgebraicNominal(const modelDefinition* def, size_t index)
+{
+    const modelVariable* variable = vectorVariable(def, VAR_ALGEBRAIC, index);
     return (variable && variable->nominal > 0.0) ? variable->nominal : 1.0;
 }
 
@@ -538,6 +592,9 @@ void* modelVariableAddress(modelInstance* model, size_t index)
         case VAR_DISCRETE_STATE:
             block = model->discreteStates;
             break;
+        case VAR_ALGEBRAIC:
+            block = (char*)model->algebraics;
+            break;
     }
 
     return block + variable->offset;
@@ -595,7 +652,12 @@ static void copyModelData(modelInstance* model, char* buffer, bool save)
     if (eventReferenceSize(def) > 0) {
         position = copyBlock(position, model->eventIndicatorReference, def->numberOfEventIndicators * sizeof(bool),
                              save);
-        copyBlock(position, &model->hasEventIndicatorReference, sizeof(bool), save);
+        position = copyBlock(position, &model->hasEventIndicatorReference, sizeof(bool), save);
+    }
+    if (algebraicDataSize(def) > 0) {
+        size_t sizeOfAlgebraics = def->numberOfAlgebraics * sizeof(double);
+        position = copyBlock(position, model->algebraics, sizeOfAlgebraics, save);
+        copyBlock(position, model->algebraicInitialGuess, sizeOfAlgebraics, save);
     }
 }
 
@@ -610,7 +672,7 @@ size_t modelDataSize(const modelDefinition* def)
     return 2 * sizeof(double) + def->sizeOfParams + def->sizeOfInputs + def->sizeOfOutputs +
            3 * def->numberOfStates * sizeof(double) + def->sizeOfInternals + def->sizeOfLocals + sizeof(bool) +
            integratorStateSize(def) + 2 * def->sizeOfDiscreteStates + sampleClockSize(def) +
-           eventReferenceSize(def);
+           eventReferenceSize(def) + algebraicDataSize(def);
 }
 
 /* 32-bit FNV-1a, the hash of modelDataLayoutHash() */
@@ -655,9 +717,11 @@ static uint32_t hashText(uint32_t hash, const char* text)
  *   another block changes the hash, a new start value does not
  * - The blocks that came with the discrete states (the discrete states, their
  *   guesses and the sample clock) and with the event indicators (their
- *   reference domains) are hashed only if the model has them, like
- *   copyModelData() appends them only then: a model without them keeps its
- *   hash, and FMU states it serialized before stay valid
+ *   reference domains) and with the algebraic variables are hashed only if
+ *   the model has them, like copyModelData() appends them only then: a model
+ *   without them keeps its hash, and FMU states it serialized before stay
+ *   valid. VAR_ALGEBRAIC is the last role, so the roles of the other
+ *   variables keep their numbers
  */
 uint32_t modelDataLayoutHash(const modelDefinition* def)
 {
@@ -681,6 +745,9 @@ uint32_t modelDataLayoutHash(const modelDefinition* def)
     }
     if (eventReferenceSize(def) > 0) {
         hash = hashNumber(hash, def->numberOfEventIndicators);
+    }
+    if (algebraicDataSize(def) > 0) {
+        hash = hashNumber(hash, def->numberOfAlgebraics);
     }
 
     hash = hashNumber(hash, def->numberOfVariables);
@@ -844,6 +911,13 @@ void freeModel(modelInstance* model)
     free(model->eventStepEnd);
     free(model->eventBracketEnd);
     free(model->eventIndicatorReference);
+    free(model->algebraics);
+    free(model->algebraicInitialGuess);
+    free(model->algebraicNominals);
+    free(model->algebraicResiduals);
+    free(model->algebraicJacobian);
+    free(model->algebraicPivots);
+    free(model->algebraicScratch);
     free(model->resourcePath);
 
     /* Free the model instance itself */
