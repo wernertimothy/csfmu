@@ -40,6 +40,7 @@ csfmu_unit_test(test_stateEvents)  # simulateTo with state events: location, ref
 csfmu_unit_test(test_linalg)  # luDecompose / luSolve / finiteDifferenceIncrement
 csfmu_unit_test(test_jacobian)  # evaluateJacobian: the model's Jacobian and finite differences
 csfmu_unit_test(test_algebraics)  # evaluateAlgebraics: Newton's method, the entry points that solve first, initialization
+csfmu_unit_test(test_massMatrix)  # evaluateDerivatives with a mass matrix: the solve, FD Jacobian through it, failures
 
 # Integrator time contract, checked by fmi2DoStep. The FMI wrapper is linked
 # against a model definition of the test itself (instead of the selected

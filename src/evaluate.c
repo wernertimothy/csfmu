@@ -288,16 +288,61 @@ simStatus evaluateAlgebraics(modelInstance* model)
     return status;
 }
 
+/***************************************************
+ * Mass matrix
+ ***************************************************/
+
+/**
+ * Implementation notes for solveMassMatrix():
+ * - Calls def->getMassMatrix: like the algebraic equations, the mass matrix
+ *   belongs to the definition and is not bound on the instance
+ * - The state equation has written the right-hand side f into
+ *   model->stateDerivatives; M * dx/dt = f is solved there in place, so the
+ *   vector holds dx/dt on return
+ * - LU with partial pivoting (luDecompose()), decomposed again at every call:
+ *   M depends on the states, which change at every stage. A pivot that is
+ *   exactly 0 or not finite (also a NaN or an infinite entry of M, which
+ *   always reaches a pivot) is a numerical failure: SIM_DISCARD, and the
+ *   caller rolls back. A matrix that is only close to singular is solved, as
+ *   luDecompose() leaves the judgment to the caller; the integrator's error
+ *   estimate or the check of the states sees what follows from it
+ * - The work memory is checked, so an instance created from another
+ *   definition gets an error instead of a write through NULL
+ */
+static simStatus solveMassMatrix(modelInstance* model)
+{
+    const modelDefinition* def = model->def;
+    size_t nx = def->numberOfStates;
+
+    if (nx > 0 && (!model->massMatrix || !model->massMatrixPivots)) {
+        return modelError(model, "The instance has no memory for the mass matrix: create it with newModel() from "
+                                 "the definition it simulates.");
+    }
+
+    def->getMassMatrix(model);
+    size_t pivot = luDecompose(nx, model->massMatrix, model->massMatrixPivots);
+    if (pivot < nx) {
+        return modelDiscard(model, "The mass matrix is singular or not finite at t = %.16g (pivot %zu, counted from "
+                                   "0): it must be nonsingular wherever the model is simulated.", model->time, pivot);
+    }
+    luSolve(nx, model->massMatrix, model->massMatrixPivots, model->stateDerivatives);
+    return SIM_OK;
+}
+
 /**
  * Implementation notes for evaluateDerivatives():
  * - Later steps plug in here, in this order: the input provider (inputs at
  *   the current time), the solution of the algebraic equations (there since
  *   the algebraic equations), the state equation, the solution with the mass
- *   matrix
+ *   matrix (there since the mass matrix)
  * - A model without algebraic variables calls the state equation only
- *   (evaluateAlgebraics() returns at once), as before they existed
+ *   (evaluateAlgebraics() returns at once), as before they existed; a model
+ *   without a mass matrix takes its state equation's result as it is, as
+ *   before the mass matrix existed
  * - Calls model->getStateDerivatives (not def->getStateDerivatives), so
  *   that a caller may replace the state equation of an instance
+ * - The mass matrix comes after the algebraic solve, so it may read the
+ *   solved algebraic variables, as the state equation does
  */
 simStatus evaluateDerivatives(modelInstance* model)
 {
@@ -306,6 +351,9 @@ simStatus evaluateDerivatives(modelInstance* model)
         return status;
     }
     model->getStateDerivatives(model);
+    if (model->def->getMassMatrix) {
+        return solveMassMatrix(model);
+    }
     return SIM_OK;
 }
 
@@ -356,7 +404,8 @@ static simStatus derivativesFromUnperturbedAlgebraics(modelInstance* model)
  * Implementation notes for evaluateJacobian():
  * - f is evaluated through evaluateDerivatives(), so the finite differences
  *   see everything that later steps add to f (input provider, algebraic
- *   equations, mass matrix)
+ *   equations, mass matrix): with a mass matrix they give the Jacobian of the
+ *   solved dx/dt = M^-1 * f
  * - The model's Jacobian is called through model->getJacobian, like f
  *   through model->getStateDerivatives: a caller that replaces the state
  *   equation of an instance can replace or clear the Jacobian with it, so

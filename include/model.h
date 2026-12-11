@@ -97,7 +97,9 @@ typedef void (*stateDerivativesFn)(modelInstance* model);
  *
  * where nx is the number of states. It must be the derivative of the state
  * equation the model uses. A model without one gets the Jacobian by finite
- * differences (see evaluateJacobian() in evaluate.h).
+ * differences (see evaluateJacobian() in evaluate.h). For a model with a mass
+ * matrix (see massMatrixFn), f is the solved dx/dt = M^-1 * f_rhs, so the
+ * Jacobian is that of M^-1 * f_rhs, not of the right-hand side alone.
  *
  * @param model Pointer to the model instance containing current states and inputs
  */
@@ -116,7 +118,9 @@ typedef void (*jacobianFn)(modelInstance* model);
  * It is 0 for a model whose equations do not depend on the time explicitly.
  * It must be the derivative of the state equation the model uses. A model
  * without one gets it by finite differences in time (see
- * evaluateTimeDerivative() in evaluate.h).
+ * evaluateTimeDerivative() in evaluate.h). For a model with a mass matrix
+ * (see massMatrixFn), it is the time derivative of the solved
+ * dx/dt = M^-1 * f_rhs.
  *
  * @param model Pointer to the model instance containing current states and inputs
  */
@@ -367,6 +371,45 @@ typedef void (*eventIndicatorsFn)(modelInstance* model);
 typedef void (*algebraicResidualFn)(modelInstance* model);
 
 /**
+ * @brief Function pointer type for computing the mass matrix.
+ *
+ * A model may write its state equation with a mass matrix:
+ *
+ *     M(t, x) * dx/dt = f(t, x, u)
+ *
+ * as the equations of motion of a mechanism come out of Lagrange's equations,
+ * M(q) * q'' = f(q, q', u), without inverting M by hand. The state equation
+ * (stateDerivativesFn) then writes the right-hand side f into
+ * model->stateDerivatives, and this function writes the nx x nx matrix M into
+ * model->massMatrix, row by row:
+ *
+ *     model->massMatrix[i*nx + j] = M_ij
+ *
+ * The simulation solves M * dx/dt = f by an LU decomposition with partial
+ * pivoting after every evaluation of the state equation (see
+ * evaluateDerivatives() in evaluate.h), so everything that uses the state
+ * derivatives (the integrators, the Jacobian, the event location) sees the
+ * solved dx/dt = M^-1 * f. A state whose derivative the state equation gives
+ * directly, such as a position whose derivative is its velocity, has the unit
+ * row: M_ii = 1 and 0 elsewhere in row i.
+ *
+ * M must be nonsingular wherever the model is simulated, as the mass matrix
+ * of a mechanism is (its kinetic energy is positive for every motion). A
+ * matrix that is singular or not finite is a numerical failure: the step is
+ * discarded and rolled back.
+ *
+ * The function is called once per evaluation of the state equation, right
+ * after it. It reads what the state equation reads (the time, the states, the
+ * algebraic variables, the inputs, the parameters, the discrete states and the
+ * internals), never the outputs or the local variables, and changes nothing
+ * but model->massMatrix. A Jacobian or time derivative the model provides
+ * (jacobianFn, timeDerivativeFn) is that of the solved dx/dt = M^-1 * f.
+ *
+ * @param model Pointer to the model instance
+ */
+typedef void (*massMatrixFn)(modelInstance* model);
+
+/**
  * @brief Data type of a model variable.
  *
  * Corresponds to the C type of the struct field the variable lives in.
@@ -526,11 +569,12 @@ typedef struct {
  *
  * Naming of the model's functions: a function that computes a quantity is
  * named get<Quantity> (getStateDerivatives, getOutputs, getJacobian,
- * getTimeDerivative, getEventIndicators, getAlgebraicResidual), as in FMI
- * (fmi2GetDerivatives), here and in the model instance, where the plain name
- * is the quantity itself (model->stateDerivatives, model->outputs,
- * model->jacobian, model->timeDerivative, model->eventIndicators,
- * model->algebraicResiduals), and getNextTimeEvent. A
+ * getTimeDerivative, getEventIndicators, getAlgebraicResidual,
+ * getMassMatrix), as in FMI (fmi2GetDerivatives), here and in the model
+ * instance, where the plain name is the quantity itself
+ * (model->stateDerivatives, model->outputs, model->jacobian,
+ * model->timeDerivative, model->eventIndicators, model->algebraicResiduals,
+ * model->massMatrix), and getNextTimeEvent. A
  * function that performs an action is named by the action
  * (calculateParameters, initialize, discreteUpdate, eventUpdate).
  */
@@ -606,6 +650,11 @@ typedef struct {
                                                     state equation, the event indicators and the outputs.
                                                     Set together with numberOfAlgebraics */
 
+    massMatrixFn getMassMatrix;  /**< Mass matrix M of M(t,x)*dx/dt = f(t,x,u) (optional, see
+                                      massMatrixFn): the state equation then computes the
+                                      right-hand side f, and the simulation solves for dx/dt.
+                                      NULL = no mass matrix (M = I) */
+
     modelExperiment defaultExperiment;  /**< Suggested simulation settings */
 } modelDefinition;
 
@@ -627,6 +676,8 @@ typedef struct {
  * - The algebraic variables, their initial guesses, their nominal values and
  *   work memory for solving the algebraic equations (see
  *   algebraicResidualFn), allocated only for a model that has them
+ * - Work memory for the mass matrix and its LU decomposition (see
+ *   massMatrixFn), allocated only for a model that has one
  * - The nominal values of the states, taken once from the definition (see
  *   modelStateNominal())
  * - Work memory for the integrator, sized for the definition's integrator
@@ -791,6 +842,13 @@ struct modelInstance {
     double* algebraicScratch;                /**< Work memory of evaluateAlgebraics() and of the finite
                                                   differences through it [ALGEBRAIC_SCRATCH_VECTORS * nw, see
                                                   evaluate.h]. Work memory like algebraicResiduals */
+    double* massMatrix;                      /**< Mass matrix M [nx*nx], row by row (massMatrix[i*nx + j] = M_ij),
+                                                  written by getMassMatrix (see massMatrixFn) and decomposed in
+                                                  place by evaluateDerivatives(). Work memory like scratch: NULL
+                                                  if the model has no mass matrix, neither reset by resetModel()
+                                                  nor part of the model data */
+    size_t* massMatrixPivots;                /**< Row interchanges of the LU decomposition of massMatrix [nx].
+                                                  Work memory like massMatrix */
 };
 
 /**

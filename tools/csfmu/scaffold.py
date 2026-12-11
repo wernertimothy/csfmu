@@ -634,6 +634,11 @@ const modelDefinition MODEL_DEFINITION = {
     .numberOfAlgebraics   = NUMBER_OF_DOUBLES(Algebraics),
     .getAlgebraicResidual = NULL,
 
+    /* mass matrix M(t, x)*dx/dt = f(t, x, u) (optional): a model whose state equation
+     * computes the right-hand side f writes the function that computes M and sets it
+     * here; dx/dt is then solved from them */
+    .getMassMatrix = NULL,
+
     /* suggested simulation settings */
     .defaultExperiment = { .startTime = 0.0, .stopTime = 10.0, .tolerance = 1e-6, .stepSize = 0.01 },
 };

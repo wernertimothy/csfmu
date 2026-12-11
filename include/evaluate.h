@@ -24,6 +24,12 @@
  * the output equation always see algebraic variables that solve
  * 0 = g(t, x, w, u) for the current time, states and inputs.
  *
+ * A model with a mass matrix (see massMatrixFn in model.h) has
+ * M(t, x) * dx/dt = f solved for dx/dt by evaluateDerivatives(), right after
+ * its state equation computed the right-hand side f. So the state derivatives
+ * that every integrator, the Jacobian and the time derivative see are the
+ * solved dx/dt = M^-1 * f.
+ *
  * FMI-agnostic: the model layer does not include an FMI header.
  */
 
@@ -100,11 +106,20 @@ simStatus evaluateAlgebraics(modelInstance* model);
  * model->inputs) into model->stateDerivatives by calling the model's state
  * equation.
  *
+ * For a model with a mass matrix (see massMatrixFn in model.h), the state
+ * equation writes the right-hand side f, and the function then solves
+ * M * dx/dt = f: it calls the model's getMassMatrix, decomposes M by LU with
+ * partial pivoting (luDecompose() in linalg.h) and overwrites
+ * model->stateDerivatives with dx/dt = M^-1 * f.
+ *
  * @param model Pointer to the model instance
  *
  * @return SIM_OK, or the status of evaluateAlgebraics() (the state equation
  *         is then not called): SIM_DISCARD for a numerical failure,
- *         SIM_ERROR with the reason in model->message
+ *         SIM_ERROR with the reason in model->message. With a mass matrix
+ *         also SIM_DISCARD with the reason in model->message if M is singular
+ *         or not finite (model->stateDerivatives then holds f, not dx/dt),
+ *         and SIM_ERROR if the instance has no work memory for M
  */
 simStatus evaluateDerivatives(modelInstance* model);
 
@@ -152,7 +167,8 @@ simStatus evaluateOutputs(modelInstance* model);
  * Jacobian is the total derivative along 0 = g(t, x, w, u), and so must be a
  * Jacobian the model provides. The finite differences start every perturbed
  * evaluation from the algebraic variables of the unperturbed point, and set
- * them back to these on return.
+ * them back to these on return. For a model with a mass matrix, f is the
+ * solved dx/dt = M^-1 * f_rhs, and so is the Jacobian, by either source.
  *
  * The work memory (model->jacobian, ...) is allocated by newModel() only if
  * the model's integrator is marked .needsJacobian; without it the function
@@ -191,7 +207,8 @@ simStatus evaluateJacobian(modelInstance* model);
  * with either source. The states and the time are never changed: the
  * perturbed time is set back exactly. For a model with algebraic equations
  * it is the total derivative along 0 = g(t, x, w, u), and the algebraic
- * variables are set back like the time (see evaluateJacobian()). A model
+ * variables are set back like the time (see evaluateJacobian()); for a model
+ * with a mass matrix it is that of the solved dx/dt = M^-1 * f_rhs. A model
  * without states has nothing to compute. It uses the work memory of the
  * Jacobian (see evaluateJacobian()).
  *

@@ -249,7 +249,7 @@ void vanDerPolJacobian(modelInstance* model) {
 
 Bind it with `.getJacobian` in the [model definition](#the-model-definition). It must be the derivative of your state equation, so change the two together.
 
-For a model with [algebraic equations](#algebraic-equations), the Jacobian is the total derivative along the algebraic equations, which the finite differences give by themselves.
+For a model with [algebraic equations](#algebraic-equations), the Jacobian is the total derivative along the algebraic equations, which the finite differences give by themselves. For a model with a [mass matrix](#mass-matrix), it is the Jacobian of the solved `dx/dt = M⁻¹·f`, which the finite differences give as well.
 
 **Without a Jacobian of your own**, as in the **autocatalytic_reaction** model, it is computed by finite differences of the state equation: once more per state, with that state moved by the increment `sqrt(eps) * max(|x_i|, nominal_i)`, where `eps` is the machine precision (about 2.2e-16). The result is accurate to about `1e-8` relative to its largest entry. The **nominal** of a state is its typical magnitude, `.nominal` in the [variable table](#the-variable-table), and 1 if you set none. Set it for a state whose size is far from 1, e.g. `.nominal = 300.0` for a temperature in kelvin. A nominal must be greater than 0; the build refuses a negative one.
 
@@ -276,7 +276,7 @@ void protheroRobinsonTimeDerivative(modelInstance* model) {
 
 Bind it with `.getTimeDerivative` in the [model definition](#the-model-definition). It must be the derivative of your state equation, so change the two together. If your equations do not depend on the time, bind the ready-made `zeroTimeDerivative` (`include/evaluate.h`), as **van_der_pol** and **robertson** do: `.getTimeDerivative = zeroTimeDerivative`. A function that writes 0 is only right then.
 
-**Without a time derivative of your own**, it is computed by a finite difference in time: the state equation is evaluated once more per step, at the time moved by `sqrt(eps * max(|t|, 1e-5))`. For the integrator this is as good as the exact derivative (on `prothero_robinson` both give the same accuracy and the same steps); your own saves the evaluation. For a model that does not depend on the time, the result is exactly 0, which `zeroTimeDerivative` gives without the evaluation (with [algebraic equations](#algebraic-equations) it is 0 up to the rounding of their solution, so bind `zeroTimeDerivative` there).
+**Without a time derivative of your own**, it is computed by a finite difference in time: the state equation is evaluated once more per step, at the time moved by `sqrt(eps * max(|t|, 1e-5))`. For the integrator this is as good as the exact derivative (on `prothero_robinson` both give the same accuracy and the same steps); your own saves the evaluation. For a model that does not depend on the time, the result is exactly 0, which `zeroTimeDerivative` gives without the evaluation (with [algebraic equations](#algebraic-equations) it is 0 up to the rounding of their solution, so bind `zeroTimeDerivative` there). For a model with a [mass matrix](#mass-matrix), it is the time derivative of the solved `dx/dt = M⁻¹·f`.
 
 #### Output Equation
 
@@ -661,6 +661,110 @@ The model definition gives the number of algebraic variables and names the funct
 
 `rc_network_dae` matches the analytic solution of the network at the accuracy of `RUNGE_KUTTA_4`, also after the source voltage steps, and its current balance holds to within `1e-18` A at every communication point. With `use_diode` a diode replaces `R3`, `i3 = I_s*(exp(v_n/V_T) - 1)`, and holds the node near its forward voltage of about 0.5 V: the residual becomes nonlinear, and a step of the source from 1 to 5 V needs the damping (undamped, Newton's method would take 32 iterations with the capacitor discharged, 12 to 17 with it charged to 0.2 to 0.4 V, instead of the 10 allowed). The capacitor voltage still converges with the order of the integrator, 4.
 
+#### Mass matrix
+
+The equations of motion of a mechanism come out of Lagrange's equations in the form **M(q)·q'' = f(q, q', u)**: a mass matrix times the accelerations equals the forces. Solved for the accelerations by hand, they become long formulas already for two bodies. csfmu lets you write such a model as it is derived:
+
+```
+M(t, x) * dx/dt = f(t, x, u)
+```
+
+Your state equation computes the **right-hand side** `f` into `model->stateDerivatives`, a second function computes the **mass matrix** `M`, and the FMU solves for `dx/dt` before anything else sees it. Every integrator works on such a model. The `double_pendulum_on_cart` model (`src/models/double_pendulum_on_cart/`) is the worked example: a cart that carries two point masses on massless rods, with the positions `q = (x, theta1, theta2)`.
+
+Order the states as the positions first and their velocities after them. The first-order system then has the mass matrix `blockdiag(I, M(q))`: a position changes with its velocity (a unit row of the mass matrix), and the velocities follow `M(q)·q'' = f`.
+
+```c
+/* variables.h */
+typedef struct {
+    double x;       /* cart position */
+    double theta1;  /* angle of the first rod from the downward vertical */
+    double theta2;  /* angle of the second rod from the downward vertical */
+    double v;       /* cart velocity */
+    double omega1;  /* angular velocity of the first rod */
+    double omega2;  /* angular velocity of the second rod */
+} States;
+```
+
+The state equation writes the right-hand side, the mass matrix function writes `M` into `model->massMatrix`, row by row: `model->massMatrix[i*nx + j]` is **M_ij**, where `nx` is the number of states.
+
+```c
+/* equations.c */
+void doublePendulumOnCartSystem(modelInstance* model)
+{
+    const Params* p  = model->params;
+    const Inputs* in = model->inputs;
+    const States* x  = (const States*)model->states;
+    States*       f  = (States*)model->stateDerivatives;
+
+    double s1 = sin(x->theta1);
+    double s2 = sin(x->theta2);
+    double s12 = sin(x->theta1 - x->theta2);
+    double m12 = p->m1 + p->m2;
+
+    f->x      = x->v;
+    f->theta1 = x->omega1;
+    f->theta2 = x->omega2;
+    f->v      = in->F + m12 * p->l1 * s1 * x->omega1 * x->omega1 + p->m2 * p->l2 * s2 * x->omega2 * x->omega2;
+    f->omega1 = -p->m2 * p->l1 * p->l2 * s12 * x->omega2 * x->omega2 - m12 * p->g * p->l1 * s1;
+    f->omega2 = p->m2 * p->l1 * p->l2 * s12 * x->omega1 * x->omega1 - p->m2 * p->g * p->l2 * s2;
+}
+
+void doublePendulumOnCartMassMatrix(modelInstance* model)
+{
+    enum { N = 6 };  /* number of states */
+    const Params* p = model->params;
+    const States* x = (const States*)model->states;
+    double*       M = model->massMatrix;
+
+    double c1 = cos(x->theta1);
+    double c2 = cos(x->theta2);
+    double c12 = cos(x->theta1 - x->theta2);
+    double m12 = p->m1 + p->m2;
+
+    for (int k = 0; k < N * N; k++) {
+        M[k] = 0.0;
+    }
+
+    /* positions: dq/dt = q' */
+    M[0 * N + 0] = 1.0;
+    M[1 * N + 1] = 1.0;
+    M[2 * N + 2] = 1.0;
+
+    /* velocities: M(q) * q'' = f */
+    M[3 * N + 3] = p->M + m12;
+    M[3 * N + 4] = m12 * p->l1 * c1;
+    M[3 * N + 5] = p->m2 * p->l2 * c2;
+    M[4 * N + 3] = M[3 * N + 4];
+    M[4 * N + 4] = m12 * p->l1 * p->l1;
+    M[4 * N + 5] = p->m2 * p->l1 * p->l2 * c12;
+    M[5 * N + 3] = M[3 * N + 5];
+    M[5 * N + 4] = M[4 * N + 5];
+    M[5 * N + 5] = p->m2 * p->l2 * p->l2;
+}
+```
+
+The model definition names the mass matrix function:
+
+```c
+    .getStateDerivatives = doublePendulumOnCartSystem,
+    .getMassMatrix       = doublePendulumOnCartMassMatrix,
+```
+
+**What the model must provide:**
+
+- **`M` is nonsingular wherever the model runs.** The mass matrix of a mechanism is, as long as every mass and length is positive: its kinetic energy `½·q'ᵀ·M(q)·q'` is positive for every motion. The `min` bounds of the masses and lengths of `double_pendulum_on_cart` keep them positive.
+- **Every entry is written.** The FMU decomposes `model->massMatrix` in place, so it holds no matrix from the call before: write all `nx·nx` entries, zeros included.
+- **The mass matrix reads only what the state equation reads**: the time, the states, the algebraic variables, the inputs, the parameters, the discrete states and the internals. It is called once per evaluation of the state equation, right after it, and must change nothing but the matrix.
+- **A Jacobian or time derivative of your own is that of the solved `dx/dt = M⁻¹·f`**, not of `f` alone. Without one, the finite differences give it by themselves.
+
+**How the FMU solves the equations:**
+
+- After every evaluation of the state equation, the FMU decomposes `M` by LU with partial pivoting and solves `M·dx/dt = f`. The integrators, the [Jacobian](#jacobian-optional), the [time derivative](#time-derivative-optional) and the location of [state events](#state-events) all see the solved derivatives. That costs one decomposition of an `nx × nx` matrix per evaluation, little for the few states of a mechanism.
+- If `M` is singular or not finite there, the communication step is discarded and the FMU rolls back, as for any numerical failure.
+- A model with [algebraic equations](#algebraic-equations) has them solved first, so its mass matrix may read the algebraic variables.
+
+`double_pendulum_on_cart` keeps its energy and its horizontal momentum, computed from the positions and velocities of the two masses and not from `M(q)`, to within `3e-7` J and `5e-8` N·s over 10 s of chaotic motion at the step `1e-3`, and both drifts shrink with the order of the integrator, 4.
+
 #### Resources
 
 A model can carry data files, such as a table or a map. Put them into the folder `src/models/<model>/resources/`: the build packs it into the FMU as `resources/` and repackages the FMU whenever a file in it changes. When the FMU runs, the integration tool tells it where the unzipped `resources/` folder is, and your model finds it as `model->resourcePath`, an absolute path that ends with `/`.
@@ -885,6 +989,7 @@ const modelDefinition MODEL_DEFINITION = {
 | `getStateDerivatives`, `getOutputs` | Your two equations |
 | `getJacobian` | Optional: the Jacobian of the state equation (see [Jacobian](#jacobian-optional)). Without it, it is computed by finite differences |
 | `getTimeDerivative` | Optional: the time derivative of the state equation (see [Time derivative](#time-derivative-optional)). Without it, it is computed by a finite difference in time. `zeroTimeDerivative` if your equations do not depend on the time |
+| `getMassMatrix` | Optional: the function that computes the mass matrix `M` of `M*dx/dt = f` (see [Mass matrix](#mass-matrix)). The state equation then computes the right-hand side `f`, and the FMU solves for `dx/dt` |
 | `integrator` | Numerical integration method: `&FORWARD_EULER` or `&RUNGE_KUTTA_4` with a fixed step, `&DORMAND_PRINCE_5`, which chooses its step size from the tolerance, and for stiff models `&ROS34PW2` (step size from the tolerance) or `&BACKWARD_EULER` (fixed step); see `include/integrator.h` and [Choosing the integrator](#choosing-the-integrator). Or one of your own (see [How to add your own Integrator](#how-to-add-your-own-integrator)) |
 | `maxStepSize` | Maximum internal step size: the step of a fixed-step method, the upper bound of the steps of `DORMAND_PRINCE_5` and `ROS34PW2` |
 | `calculateParameters`, `initialize` | Optional: computes the calculated parameters, and prepares the simulation (see [Initialization](#initialization)). `calculateParameters` is required if the model has calculated parameters |
@@ -1081,6 +1186,7 @@ Before building your FMU, verify:
 - [ ] A model with time events sets `.getNextTimeEvent` and `.eventUpdate`
 - [ ] A model with state events sets `.numberOfEventIndicators`, `.getEventIndicators` and `.eventUpdate`
 - [ ] A model with algebraic equations lists every field of `Algebraics` with `ALGEBRAIC()` and sets `.numberOfAlgebraics` and `.getAlgebraicResidual`
+- [ ] A model with a mass matrix sets `.getMassMatrix`, its state equation computes the right-hand side, and its mass matrix function writes every entry
 - [ ] All `.start` values make sense for your model
 
 ---

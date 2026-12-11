@@ -89,6 +89,11 @@ static size_t algebraicDataSize(const modelDefinition* def)
  *   nominal values and the work memory of their Newton iteration (residuals,
  *   Jacobian, pivots, ALGEBRAIC_SCRATCH_VECTORS vectors); a model without
  *   them gets none of it
+ * - A model with a mass matrix (getMassMatrix) gets the matrix (nx * nx)
+ *   and the pivots of its LU decomposition (nx), work memory of
+ *   evaluateDerivatives(); a model without one gets neither. They are kept
+ *   apart from jacobian and pivots, because an implicit method keeps the LU
+ *   of its iteration matrix there while its stages evaluate the derivatives
  * - The nominal values of the states and the algebraic variables are looked
  *   up in the variable table once here (modelStateNominal() and
  *   modelAlgebraicNominal() search it), so that an error norm or a finite
@@ -123,6 +128,7 @@ modelInstance* newModel(const modelDefinition* def)
     size_t sizeOfEventData = numberOfIndicators > 0 ? modelDataSize(def) : 0;
     size_t numberOfAlgebraics = def->numberOfAlgebraics;
     size_t sizeOfAlgebraics = numberOfAlgebraics * sizeof(double);
+    size_t massMatrixOrder = def->getMassMatrix ? def->numberOfStates : 0;
     if (!allocateBlock(&model->params, def->sizeOfParams) ||
         !allocateBlock(&model->inputs, def->sizeOfInputs) ||
         !allocateBlock(&model->outputs, def->sizeOfOutputs) ||
@@ -155,7 +161,9 @@ modelInstance* newModel(const modelDefinition* def)
         !allocateBlock((void**)&model->algebraicResiduals, sizeOfAlgebraics) ||
         !allocateBlock((void**)&model->algebraicJacobian, numberOfAlgebraics * sizeOfAlgebraics) ||
         !allocateBlock((void**)&model->algebraicPivots, numberOfAlgebraics * sizeof(size_t)) ||
-        !allocateBlock((void**)&model->algebraicScratch, ALGEBRAIC_SCRATCH_VECTORS * sizeOfAlgebraics)) {
+        !allocateBlock((void**)&model->algebraicScratch, ALGEBRAIC_SCRATCH_VECTORS * sizeOfAlgebraics) ||
+        !allocateBlock((void**)&model->massMatrix, massMatrixOrder * massMatrixOrder * sizeof(double)) ||
+        !allocateBlock((void**)&model->massMatrixPivots, massMatrixOrder * sizeof(size_t))) {
         freeModel(model);
         return NULL;
     }
@@ -918,6 +926,8 @@ void freeModel(modelInstance* model)
     free(model->algebraicJacobian);
     free(model->algebraicPivots);
     free(model->algebraicScratch);
+    free(model->massMatrix);
+    free(model->massMatrixPivots);
     free(model->resourcePath);
 
     /* Free the model instance itself */
