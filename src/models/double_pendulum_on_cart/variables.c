@@ -20,6 +20,10 @@ static const modelVariable VARIABLES[] = {
       .description = "Length of the second rod (massless), from the first mass to the second" },
     { PARAM(g),  .start = 9.81, .unit = "m/s2", .min = SOME(0.0),   .max = SOME(100.0),  .nominal = 9.81,
       .description = "Gravitational acceleration" },
+    { PARAM(b1), .start = 0.0,  .unit = "N.m.s", .min = SOME(0.0),
+      .description = "Viscous damping in the pivot on the cart (torque -b1*omega1 on the first rod)" },
+    { PARAM(b2), .start = 0.0,  .unit = "N.m.s", .min = SOME(0.0),
+      .description = "Viscous damping in the pivot between the rods (torque -b2*(omega2 - omega1) on the second rod)" },
     { INPUT(F),  .start = 0.0,  .unit = "N",
       .description = "Horizontal force applied to the cart" },
     { OUTPUT(cart_position), .unit = "m",   .dependsOn = "",
@@ -51,13 +55,14 @@ static const modelUnit UNITS[] = {
     { .name = "rad",   .rad = 1 },
     { .name = "rad/s", .rad = 1, .s = -1 },
     { .name = "N",     .kg = 1, .m = 1, .s = -2 },
+    { .name = "N.m.s", .kg = 1, .m = 2, .s = -1 },
 };
 
 const modelDefinition MODEL_DEFINITION = {
     /* model identifier */
     .name        = "double_pendulum_on_cart",
-    .guid        = "{84a5a562-ac96-4414-aea3-94f370f51d0a}",
-    .description = "Double pendulum hanging from a cart, written with a mass matrix: M(q)*q'' = f(q, q', F)",
+    .guid        = "{1b9e285f-3c73-47d1-a8a1-399c03e99246}",
+    .description = "Double pendulum hanging from a cart, optionally damped in its pivots, written with a mass matrix: M(q)*q'' = f(q, q', F)",
     .version     = "1.0.0",
 
     /* variables and units */

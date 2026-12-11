@@ -20,6 +20,13 @@ the work F*(x - x0), so p - F*t and E - F*(x - x0) are constant. RK4 conserves
 none of them exactly, but their drift is an integration error and vanishes
 with order 4.
 
+With friction in the pivots (b1, b2), the energy falls by the power
+b1*omega1^2 + b2*(omega2 - omega1)^2, which the friction dissipates, while the
+momentum stays constant: the friction torques act between the bodies. So
+E + W stays constant, with W the work of the friction, which the test
+integrates by Simpson's rule over pairs of communication steps (an error of
+order 4, like RK4's; the trapezoidal rule would only give order 2).
+
 The double pendulum starts with a large swing (theta1 = theta2 = 2.5 rad), in
 which its motion is chaotic: the trajectories of the three step sizes part
 after a few seconds, but the drift of each stays an integration error. Every
@@ -36,7 +43,7 @@ from tests.fmu_helpers import initialize
 STOP_TIME = 10.0
 STEP_SIZES = [1e-3, 5e-4, 2.5e-4]
 START_ANGLES = (2.5, 2.5)
-PARAMETERS = ["M", "m1", "m2", "l1", "l2", "g"]
+PARAMETERS = ["M", "m1", "m2", "l1", "l2", "g", "b1", "b2"]
 STATES = ["x", "theta1", "theta2", "v", "omega1", "omega2"]
 
 
@@ -60,10 +67,27 @@ def invariants(p: dict, state: list[float]) -> tuple[float, float]:
     return energy, momentum
 
 
-def largest_drift(new_fmu, vr, step_size: float, force: float) -> tuple[float, float]:
-    """Largest |E - F*(x - x0) - E0| and |p - F*t - p0| over STOP_TIME, at every communication point."""
+def dissipation(p: dict, state: list[float]) -> float:
+    """Power the friction in the pivots dissipates."""
+    omega1, omega2 = state[4], state[5]
+    return p["b1"] * omega1**2 + p["b2"] * (omega2 - omega1) ** 2
+
+
+def largest_drift(
+    new_fmu, vr, step_size: float, force: float, damping: float = 0.0
+) -> tuple[float, float, float]:
+    """Largest |E + W - F*(x - x0) - E0| and |p - F*t - p0| over STOP_TIME, and the work W.
+
+    W is the work of the friction in the pivots (b1 = b2 = damping), by
+    Simpson's rule over pairs of communication steps. The momentum is compared
+    at every communication point; the energy at every point without damping,
+    and at every second one with damping, where W is known.
+    """
     fmu = new_fmu(f"h_{step_size}")
-    fmu.setReal([vr("theta1"), vr("theta2"), vr("F")], [*START_ANGLES, force])
+    fmu.setReal(
+        [vr("theta1"), vr("theta2"), vr("F"), vr("b1"), vr("b2")],
+        [*START_ANGLES, force, damping, damping],
+    )
     initialize(fmu)
 
     p = dict(zip(PARAMETERS, fmu.getReal([vr(name) for name in PARAMETERS])))
@@ -71,7 +95,8 @@ def largest_drift(new_fmu, vr, step_size: float, force: float) -> tuple[float, f
     start = fmu.getReal(references)
     e0, p0 = invariants(p, start)
 
-    drift_e = drift_p = 0.0
+    drift_e = drift_p = work = 0.0
+    powers = [dissipation(p, start)]  # since the last point where W is known
     for k in range(round(STOP_TIME / step_size)):
         fmu.doStep(
             currentCommunicationPoint=k * step_size, communicationStepSize=step_size
@@ -79,9 +104,16 @@ def largest_drift(new_fmu, vr, step_size: float, force: float) -> tuple[float, f
         state = fmu.getReal(references)
         energy, momentum = invariants(p, state)
         time = (k + 1) * step_size
-        drift_e = max(drift_e, abs(energy - force * (state[0] - start[0]) - e0))
         drift_p = max(drift_p, abs(momentum - force * time - p0))
-    return drift_e, drift_p
+
+        powers.append(dissipation(p, state))
+        if len(powers) == 3:
+            work += step_size / 3 * (powers[0] + 4 * powers[1] + powers[2])
+            powers = [powers[2]]
+        if damping == 0.0 or len(powers) == 1:
+            balance = energy + work - force * (state[0] - start[0]) - e0
+            drift_e = max(drift_e, abs(balance))
+    return drift_e, drift_p, work
 
 
 def order(step_sizes, drifts) -> float:
@@ -118,4 +150,22 @@ def test_work_and_impulse_of_a_constant_force_with_fourth_order(new_fmu, vr) -> 
 
     # measured 3.96 and 3.98
     assert abs(order(STEP_SIZES, energy) - 4.0) <= 0.3, f"energy drift {energy}"
+    assert abs(order(STEP_SIZES, momentum) - 4.0) <= 0.3, f"momentum drift {momentum}"
+
+
+def test_dissipated_work_balances_the_energy_with_fourth_order(new_fmu, vr) -> None:
+    """With friction in the pivots, E + W and p stay constant."""
+    runs = [largest_drift(new_fmu, vr, h, force=0.0, damping=0.02) for h in STEP_SIZES]
+    energy = [r[0] for r in runs]
+    momentum = [r[1] for r in runs]
+
+    # the friction acts: it dissipates 12.16 J of the 13.25 J above rest in 10 s
+    assert runs[0][2] > 10.0, f"work of the friction {runs[0][2]}"
+
+    # small: 8.5e-8 J and 2.3e-8 N*s at h = 1e-3
+    assert energy[0] < 5e-7, f"energy balance {energy}"
+    assert momentum[0] < 1.5e-7, f"momentum drift {momentum}"
+
+    # measured 3.97 and 4.00
+    assert abs(order(STEP_SIZES, energy) - 4.0) <= 0.3, f"energy balance {energy}"
     assert abs(order(STEP_SIZES, momentum) - 4.0) <= 0.3, f"momentum drift {momentum}"

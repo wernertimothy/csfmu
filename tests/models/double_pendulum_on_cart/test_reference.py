@@ -10,26 +10,28 @@ mass matrix or feeds the solution to the integrator.
 The double pendulum is chaotic at large swings, where rounding grows by about
 ten orders of magnitude in 10 s. The test runs from the model's start values
 (theta1 = 1.0, theta2 = 1.5 rad), a large but regular swing, over which a
-difference of rounding stays at that level.
+difference of rounding stays at that level: once without and once with
+friction in the pivots (b1, b2), whose torques belong to the right-hand side.
 """
 
 import math
 
 import numpy as np
+import pytest
 
 from tests.fmu_helpers import initialize
 
 STOP_TIME = 10.0
 COMMUNICATION_STEP = 0.01
 SUBSTEPS = 10  # the FMU's sub-steps: 0.01 split by maxStepSize = 1e-3
-PARAMETERS = ["M", "m1", "m2", "l1", "l2", "g"]
+PARAMETERS = ["M", "m1", "m2", "l1", "l2", "g", "b1", "b2"]
 STATES = ["x", "theta1", "theta2", "v", "omega1", "omega2"]
 
 
 def derivatives(p: dict, state: np.ndarray, force: float) -> np.ndarray:
     """dx/dt of the double pendulum on a cart, solved from M(q)*q'' = f."""
     _x, theta1, theta2, _v, omega1, omega2 = state
-    M, m1, m2, l1, l2, g = (p[name] for name in PARAMETERS)
+    M, m1, m2, l1, l2, g, b1, b2 = (p[name] for name in PARAMETERS)
     c1, s1 = math.cos(theta1), math.sin(theta1)
     c2, s2 = math.cos(theta2), math.sin(theta2)
     c12, s12 = math.cos(theta1 - theta2), math.sin(theta1 - theta2)
@@ -43,8 +45,11 @@ def derivatives(p: dict, state: np.ndarray, force: float) -> np.ndarray:
     right_hand_side = np.array(
         [
             force + (m1 + m2) * l1 * s1 * omega1**2 + m2 * l2 * s2 * omega2**2,
-            -m2 * l1 * l2 * s12 * omega2**2 - (m1 + m2) * g * l1 * s1,
-            m2 * l1 * l2 * s12 * omega1**2 - m2 * g * l2 * s2,
+            -m2 * l1 * l2 * s12 * omega2**2
+            - (m1 + m2) * g * l1 * s1
+            - b1 * omega1
+            + b2 * (omega2 - omega1),
+            m2 * l1 * l2 * s12 * omega1**2 - m2 * g * l2 * s2 - b2 * (omega2 - omega1),
         ]
     )
     return np.concatenate([state[3:], np.linalg.solve(mass_matrix, right_hand_side)])
@@ -58,8 +63,11 @@ def rk4_step(p: dict, state: np.ndarray, h: float, force: float) -> np.ndarray:
     return state + h / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
 
 
-def test_matches_a_python_rk4_of_the_mass_matrix_form(initialized_fmu, vr) -> None:
-    fmu = initialized_fmu
+@pytest.mark.parametrize("damping", [0.0, 0.02])
+def test_matches_a_python_rk4_of_the_mass_matrix_form(new_fmu, vr, damping) -> None:
+    fmu = new_fmu(f"damping_{damping}")
+    fmu.setReal([vr("b1"), vr("b2")], [damping, damping])
+    initialize(fmu)
     p = dict(zip(PARAMETERS, fmu.getReal([vr(name) for name in PARAMETERS])))
     references = [vr(name) for name in STATES]
     state = np.array(fmu.getReal(references))
@@ -82,7 +90,8 @@ def test_matches_a_python_rk4_of_the_mass_matrix_form(initialized_fmu, vr) -> No
             largest, np.max(np.abs(np.array(fmu.getReal(references)) - state))
         )
 
-    # measured 2.0e-13 (rounding: LU of the FMU vs. numpy.linalg.solve)
+    # measured 2.0e-13 (undamped) and 1.0e-13 (damped): rounding, LU of the FMU
+    # vs. numpy.linalg.solve
     assert largest < 1e-10, f"largest difference {largest}"
 
 

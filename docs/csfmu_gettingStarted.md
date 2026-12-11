@@ -669,7 +669,7 @@ The equations of motion of a mechanism come out of Lagrange's equations in the f
 M(t, x) * dx/dt = f(t, x, u)
 ```
 
-Your state equation computes the **right-hand side** `f` into `model->stateDerivatives`, a second function computes the **mass matrix** `M`, and the FMU solves for `dx/dt` before anything else sees it. Every integrator works on such a model. The `double_pendulum_on_cart` model (`src/models/double_pendulum_on_cart/`) is the worked example: a cart that carries two point masses on massless rods, with the positions `q = (x, theta1, theta2)`.
+Your state equation computes the **right-hand side** `f` into `model->stateDerivatives`, a second function computes the **mass matrix** `M`, and the FMU solves for `dx/dt` before anything else sees it. Every integrator works on such a model. The `double_pendulum_on_cart` model (`src/models/double_pendulum_on_cart/`) is the worked example: a cart that carries two point masses on massless rods, with the positions `q = (x, theta1, theta2)`. Its [example](../examples/double_pendulum_on_cart/) shows it.
 
 Order the states as the positions first and their velocities after them. The first-order system then has the mass matrix `blockdiag(I, M(q))`: a position changes with its velocity (a unit row of the mass matrix), and the velocities follow `M(q)·q'' = f`.
 
@@ -685,7 +685,7 @@ typedef struct {
 } States;
 ```
 
-The state equation writes the right-hand side, the mass matrix function writes `M` into `model->massMatrix`, row by row: `model->massMatrix[i*nx + j]` is **M_ij**, where `nx` is the number of states.
+The state equation writes the right-hand side, the mass matrix function writes `M` into `model->massMatrix`, row by row: `model->massMatrix[i*nx + j]` is **M_ij**, where `nx` is the number of states. Every force goes into the right-hand side, also the friction in the pivots (`b1`, `b2`, 0 by default): the mass matrix only holds the inertia.
 
 ```c
 /* equations.c */
@@ -705,8 +705,10 @@ void doublePendulumOnCartSystem(modelInstance* model)
     f->theta1 = x->omega1;
     f->theta2 = x->omega2;
     f->v      = in->F + m12 * p->l1 * s1 * x->omega1 * x->omega1 + p->m2 * p->l2 * s2 * x->omega2 * x->omega2;
-    f->omega1 = -p->m2 * p->l1 * p->l2 * s12 * x->omega2 * x->omega2 - m12 * p->g * p->l1 * s1;
-    f->omega2 = p->m2 * p->l1 * p->l2 * s12 * x->omega1 * x->omega1 - p->m2 * p->g * p->l2 * s2;
+    f->omega1 = -p->m2 * p->l1 * p->l2 * s12 * x->omega2 * x->omega2 - m12 * p->g * p->l1 * s1
+              - p->b1 * x->omega1 + p->b2 * (x->omega2 - x->omega1);
+    f->omega2 = p->m2 * p->l1 * p->l2 * s12 * x->omega1 * x->omega1 - p->m2 * p->g * p->l2 * s2
+              - p->b2 * (x->omega2 - x->omega1);
 }
 
 void doublePendulumOnCartMassMatrix(modelInstance* model)

@@ -15,14 +15,22 @@
  *  M(q) = [ (m1+m2)*l1*c1      (m1+m2)*l1^2         m2*l1*l2*c12 ]
  *         [ m2*l2*c2           m2*l1*l2*c12         m2*l2^2      ]
  *
- * and the right-hand side (centrifugal forces, gravity and the force F)
+ * and the right-hand side (centrifugal forces, gravity, the friction in the
+ * pivots and the force F)
  *
- *         [ F + (m1+m2)*l1*s1*omega1^2 + m2*l2*s2*omega2^2  ]
- *  f    = [ -m2*l1*l2*s12*omega2^2 - (m1+m2)*g*l1*s1        ]
- *         [ m2*l1*l2*s12*omega1^2 - m2*g*l2*s2              ]
+ *         [ F + (m1+m2)*l1*s1*omega1^2 + m2*l2*s2*omega2^2                               ]
+ *  f    = [ -m2*l1*l2*s12*omega2^2 - (m1+m2)*g*l1*s1 - b1*omega1 + b2*(omega2 - omega1) ]
+ *         [ m2*l1*l2*s12*omega1^2 - m2*g*l2*s2 - b2*(omega2 - omega1)                    ]
  *
  * where c_i = cos(theta_i), s_i = sin(theta_i), c12 = cos(theta1 - theta2)
  * and s12 = sin(theta1 - theta2).
+ *
+ * The friction torques of the pivots follow from Rayleigh's dissipation
+ * function D = b1*omega1^2/2 + b2*(omega2 - omega1)^2/2, as the generalized
+ * forces -dD/domega. Like every force, they enter the right-hand side only:
+ * the mass matrix stays as it is. They act between the bodies, so the
+ * horizontal momentum is not changed by them, while the energy falls by the
+ * power 2*D.
  *
  * The model never inverts M(q). It writes the first-order system
  *
@@ -55,8 +63,10 @@ void doublePendulumOnCartSystem(modelInstance* model)
     f->theta1 = x->omega1;
     f->theta2 = x->omega2;
     f->v      = in->F + m12 * p->l1 * s1 * x->omega1 * x->omega1 + p->m2 * p->l2 * s2 * x->omega2 * x->omega2;
-    f->omega1 = -p->m2 * p->l1 * p->l2 * s12 * x->omega2 * x->omega2 - m12 * p->g * p->l1 * s1;
-    f->omega2 = p->m2 * p->l1 * p->l2 * s12 * x->omega1 * x->omega1 - p->m2 * p->g * p->l2 * s2;
+    f->omega1 = -p->m2 * p->l1 * p->l2 * s12 * x->omega2 * x->omega2 - m12 * p->g * p->l1 * s1
+              - p->b1 * x->omega1 + p->b2 * (x->omega2 - x->omega1);
+    f->omega2 = p->m2 * p->l1 * p->l2 * s12 * x->omega1 * x->omega1 - p->m2 * p->g * p->l2 * s2
+              - p->b2 * (x->omega2 - x->omega1);
 }
 
 /**

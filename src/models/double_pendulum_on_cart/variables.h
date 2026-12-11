@@ -15,6 +15,10 @@
  *                   o m1
  *                   |  l2, theta2
  *                   o m2
+ *
+ * The pivots may be damped: a viscous friction torque against the rotation of
+ * the first rod relative to the cart (b1) and of the second rod relative to
+ * the first (b2). Without damping (the default) the system is conservative.
  */
 
 /* parameters */
@@ -25,6 +29,8 @@ typedef struct {
     double l1;  /* length of the first rod */
     double l2;  /* length of the second rod */
     double g;   /* gravity */
+    double b1;  /* viscous damping in the pivot on the cart */
+    double b2;  /* viscous damping in the pivot between the rods */
 } Params;
 
 /* inputs */
