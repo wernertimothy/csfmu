@@ -3,6 +3,9 @@
     C*dv_C/dt = (v_n - v_C)/R2
             0 = (u - v_n)/R1 - (v_n - v_C)/R2 - v_n/R3
 
+This is the linear network (use_diode = false, the default); test_diode.py
+tests the network with a diode instead of R3.
+
 The node voltage v_n is an algebraic variable: the FMU solves the current
 balance at the node for it before every evaluation of the equations. The
 analytic solution: seen from the capacitor, the source and R1, R3 form a

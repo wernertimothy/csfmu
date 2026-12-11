@@ -1,6 +1,6 @@
 /**
  * Test of the algebraic equations 0 = g(t, x, w, u) (evaluateAlgebraics(),
- * see include/evaluate.h): Newton's method and its failures, the entry
+ * see include/evaluate.h): Newton's method, its damping and its failures, the entry
  * points that solve them first (evaluateDerivatives, evaluateOutputs,
  * evaluateEventIndicators), the finite-difference Jacobian through the
  * solution, the initialization and simulateTo().
@@ -219,6 +219,16 @@ static void residualWithoutRoot(modelInstance* m)
     m->algebraicResiduals[0] = w * w + 1.0;
 }
 
+/* g = w*|w|^(2/3): Newton's method shortens w by 0.4 per iteration (the root
+   0 is not simple), so every full step is accepted, but it converges too
+   slowly */
+static void residualConvergingSlowly(modelInstance* m)
+{
+    double w = m->algebraics[0];
+    residualCalls++;
+    m->algebraicResiduals[0] = w * cbrt(w * w);
+}
+
 #define BROKEN_FIELDS                                           \
     .variables            = NETWORK_VARIABLES,                  \
     .numberOfVariables    = ARRAY_LEN(NETWORK_VARIABLES),       \
@@ -236,6 +246,8 @@ static const modelDefinition SINGULAR = { .name = "singular", BROKEN_FIELDS,
                                           .getAlgebraicResidual = residualWithoutAlgebraic };
 static const modelDefinition WITHOUT_ROOT = { .name = "without_root", BROKEN_FIELDS,
                                               .getAlgebraicResidual = residualWithoutRoot };
+static const modelDefinition SLOW = { .name = "slow", BROKEN_FIELDS,
+                                      .getAlgebraicResidual = residualConvergingSlowly };
 
 /* A model without algebraic variables (dv_C/dt = -v_C) */
 static int plainCalls;
@@ -280,6 +292,27 @@ static double diodeNodeVoltage(double u, double vC)
         }
     }
     return 0.5 * (low + high);
+}
+
+/* Iterations of Newton's method without damping (exact derivative, the
+   stopping rule of evaluateAlgebraics() at rtol 1e-6) on the diode equation
+   from vN, or 0 if it does not converge in 1000 */
+static int undampedIterations(double u, double vC, double vN)
+{
+    for (int iteration = 1; iteration <= 1000; iteration++) {
+        double e = exp(vN / THERMAL_VOLTAGE);
+        double g = (u - vN) / R - (vN - vC) / R - SATURATION_CURRENT * (e - 1.0);
+        double dg = -2.0 / R - SATURATION_CURRENT / THERMAL_VOLTAGE * e;
+        double increment = -g / dg;
+        vN += increment;
+        if (!isfinite(vN)) {
+            return 0;
+        }
+        if (fabs(increment) / (0.01 * 1e-6 + 1e-6 * fabs(vN)) <= 1e-3) {
+            return iteration;
+        }
+    }
+    return 0;
 }
 
 /* df/dv_C of the diode network along the algebraic equation */
@@ -416,16 +449,62 @@ void test_solve_discardsAResidualThatIsNotFinite(void)
 
 void test_solve_discardsAnIterationThatDoesNotConverge(void)
 {
-    modelInstance* m = newModel(&WITHOUT_ROOT);
-    m->algebraics[0] = 0.5;
+    /* Every full step is accepted: g at the start, then per iteration one
+       finite difference and (but in the last) the trial of the next iterate */
+    modelInstance* m = newModel(&SLOW);
+    m->algebraics[0] = 1.0;
     residualCalls = 0;
 
     TEST_ASSERT_EQUAL(SIM_DISCARD, evaluateAlgebraics(m));
 
     TEST_ASSERT_NOT_NULL(strstr(m->message, "did not converge in 10 iterations"));
-    TEST_ASSERT_EQUAL_INT(10 * 2, residualCalls);
+    TEST_ASSERT_EQUAL_INT(1 + 10 + 9, residualCalls);
+    TEST_ASSERT_EQUAL_DOUBLE(1.0, m->algebraics[0]);
+    freeModel(m);
+}
+
+void test_solve_discardsAnEquationWithoutSolution_whenNoStepReducesTheCorrection(void)
+{
+    modelInstance* m = newModel(&WITHOUT_ROOT);
+    m->algebraics[0] = 0.5;
+
+    TEST_ASSERT_EQUAL(SIM_DISCARD, evaluateAlgebraics(m));
+
+    TEST_ASSERT_NOT_NULL(strstr(m->message, "found no step that reduces its correction"));
     TEST_ASSERT_EQUAL_DOUBLE(0.5, m->algebraics[0]);
     freeModel(m);
+}
+
+/***************************************************
+ * Damping
+ ***************************************************/
+
+void test_dampedSolve_convergesWhereTheFullStepOvershoots(void)
+{
+    /* The diode network from a cold start and after input jumps: the full
+       Newton step overshoots the forward voltage of the diode, where its
+       current grows like exp(v_n/V_T). Without damping the iteration needs
+       far more than 10 steps (measured in Python: 183 from 0 at 10 V, 32 for
+       the jump 1 -> 5 V, 183 for 0.5 -> 10 V) */
+    ((Params*)model->params)->diode = true;
+    struct { double u; double start; int undampedAtLeast; } cases[] = {
+        { 10.0, 0.0, 11 },
+        { 5.0, diodeNodeVoltage(1.0, 0.0), 11 },
+        { 10.0, diodeNodeVoltage(0.5, 0.0), 11 },
+        { 0.5, diodeNodeVoltage(10.0, 0.0), 1 },  /* downwards: the full steps converge */
+    };
+
+    for (size_t k = 0; k < ARRAY_LEN(cases); k++) {
+        int undamped = undampedIterations(cases[k].u, 0.0, cases[k].start);
+        TEST_ASSERT_TRUE(undamped == 0 || undamped >= cases[k].undampedAtLeast);
+
+        setValues(model, cases[k].u, 0.0, cases[k].start);
+        model->message[0] = '\0';
+        TEST_ASSERT_EQUAL(SIM_OK, evaluateAlgebraics(model));
+
+        TEST_ASSERT_DOUBLE_WITHIN(1e-12, diodeNodeVoltage(cases[k].u, 0.0), model->algebraics[0]);
+        TEST_ASSERT_EQUAL_STRING("", model->message);  /* rejected trials leave no message */
+    }
 }
 
 void test_solve_refusesAModelWithoutResidual(void)
@@ -684,6 +763,7 @@ int main(void)
     RUN_TEST(test_solve_discardsASingularJacobian_andKeepsTheAlgebraicVariables);
     RUN_TEST(test_solve_discardsAResidualThatIsNotFinite);
     RUN_TEST(test_solve_discardsAnIterationThatDoesNotConverge);
+    RUN_TEST(test_solve_discardsAnEquationWithoutSolution_whenNoStepReducesTheCorrection);
     RUN_TEST(test_solve_refusesAModelWithoutResidual);
     RUN_TEST(test_solve_refusesAnInstanceWithoutItsMemory);
     RUN_TEST(test_evaluateDerivatives_passesAFailedSolutionOn_withoutCallingF);
@@ -691,6 +771,8 @@ int main(void)
     RUN_TEST(test_evaluateDerivatives_seesTheSolvedAlgebraicVariables);
     RUN_TEST(test_evaluateOutputs_seesTheSolvedAlgebraicVariables);
     RUN_TEST(test_evaluateEventIndicators_seesTheSolvedAlgebraicVariables);
+
+    RUN_TEST(test_dampedSolve_convergesWhereTheFullStepOvershoots);
 
     RUN_TEST(test_finiteDifferences_throughTheDiodeEquation_matchTheReducedJacobian);
     RUN_TEST(test_finiteDifferences_leaveTheAlgebraicVariablesOfTheUnperturbedPoint);

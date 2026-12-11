@@ -40,13 +40,13 @@ extern "C" {
  * @brief Vectors of length numberOfAlgebraics in model->algebraicScratch.
  *
  * The work memory of evaluateAlgebraics() (the residuals at the current
- * iterate, the Newton increment and the algebraic variables at its start)
- * and of the finite differences of evaluateJacobian() and
- * evaluateTimeDerivative(), which keep the algebraic variables of the
- * unperturbed point there. newModel() allocates it for a model with
- * algebraic variables.
+ * iterate, the Newton increment, the algebraic variables at its start, the
+ * iterate a damped step starts from and its simplified correction) and of
+ * the finite differences of evaluateJacobian() and evaluateTimeDerivative(),
+ * which keep the algebraic variables of the unperturbed point there.
+ * newModel() allocates it for a model with algebraic variables.
  */
-#define ALGEBRAIC_SCRATCH_VECTORS 4
+#define ALGEBRAIC_SCRATCH_VECTORS 6
 
 /**
  * @brief Solves the algebraic equations at the current time, states and inputs.
@@ -68,6 +68,13 @@ extern "C" {
  *   increments, each divided by atol_i + rtol * |w_i|, is at most 1e-3, with
  *   rtol = model->relTol and atol_i = 0.01 * rtol * nominal_i (the
  *   tolerances of the integrators). It takes at most 10 iterations.
+ * - An iteration that has not converged is damped where the full step
+ *   overshoots (Deuflhard's natural monotonicity test): the step
+ *   w + lambda * dw is taken with the largest lambda of 1, 1/2, ..., 1/1024
+ *   at which the simplified Newton correction, computed with the same
+ *   Jacobian, is at most (1 - lambda/2) times the increment, in the norm
+ *   above. Close to the solution the full step passes, so the iterates are
+ *   those of the undamped method.
  *
  * A model without algebraic variables has nothing to solve: the function
  * returns SIM_OK at once and calls nothing. On SIM_OK, model->algebraics
@@ -78,7 +85,8 @@ extern "C" {
  *
  * @return SIM_OK; SIM_DISCARD with the reason in model->message for a
  *         numerical failure (a residual that is not finite, a singular or
- *         non-finite Jacobian dg/dw, an iteration that does not converge);
+ *         non-finite Jacobian dg/dw, no step that reduces the correction, an
+ *         iteration that does not converge);
  *         SIM_ERROR if the model has algebraic variables but no
  *         getAlgebraicResidual or the instance has no work memory for them
  */

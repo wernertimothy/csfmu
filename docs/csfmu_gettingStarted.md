@@ -590,7 +590,7 @@ dx/dt = f(t, x, w, u)
     0 = g(t, x, w, u)
 ```
 
-The **algebraic variables** `w` are not integrated: given the time, the states and the inputs, the FMU solves `g = 0` for them by Newton's method, before every evaluation of the state equation, of the event indicators and of the output equation. Your equations simply read them as known values. Every integrator works on such a model, because it only ever sees `f`. The `rc_network_dae` model (`src/models/rc_network_dae/`) is the worked example: a capacitor charged through a network of three resistors, whose node voltage `v_n` is an algebraic variable.
+The **algebraic variables** `w` are not integrated: given the time, the states and the inputs, the FMU solves `g = 0` for them by Newton's method, before every evaluation of the state equation, of the event indicators and of the output equation. Your equations simply read them as known values. Every integrator works on such a model, because it only ever sees `f`. The `rc_network_dae` model (`src/models/rc_network_dae/`) is the worked example: a capacitor charged through a network of three resistors, whose node voltage `v_n` is an algebraic variable. Its [example](../examples/rc_network_dae/) shows it.
 
 ```
 u --R1--+--R2--+
@@ -654,11 +654,12 @@ The model definition gives the number of algebraic variables and names the funct
 **How the FMU solves the equations:**
 
 - Newton's method starts from the last solution, which is part of the FMU state, and takes at least one step in every call. `∂g/∂w` comes from finite differences of your residual, with increments scaled by the nominal of each algebraic variable (`.nominal`, 1 if unset). The iteration has converged when its last correction is below `1e-3` of the tolerances of the integrators (the relative tolerance of the experiment, and `0.01 * tolerance * nominal` absolute), at most after 10 iterations.
-- If the equations cannot be solved there (a residual that is NaN or infinite, a singular `∂g/∂w`, no convergence), the communication step is discarded and the FMU rolls back, as for any numerical failure.
+- Where a full Newton step overshoots, Newton's method is **damped**: the step is halved (down to 1/1024 of it) until the next correction is shorter than this one. A strongly nonlinear residual, like the exponential current of a diode, then converges from far away too: after a jump of the input, or from a rough guess. Close to the solution the full step is taken.
+- If the equations cannot be solved there (a residual that is NaN or infinite, a singular `∂g/∂w`, no step that shortens the correction, no convergence), the communication step is discarded and the FMU rolls back, as for any numerical failure.
 - The start value of an algebraic variable is the **guess** from which the first solution starts. It is published with `initial="approx"` and can be set before the initialization starts. Every initialization starts from the same guesses: the calculated parameters, then your initialize function, then the solution of `g` for the states it leaves. An initialize function that needs the algebraic variables for its own work calls `evaluateAlgebraics(model)` (`include/evaluate.h`) itself.
 - Before the initialization the algebraic variables hold their guesses, like the states with `initial="approx"`. From initialization mode on, the outputs that read them follow every input that is set: `rc_network_dae` shows the node voltage of a new source voltage at once.
 
-`rc_network_dae` matches the analytic solution of the network at the accuracy of `RUNGE_KUTTA_4`, also after the source voltage steps, and its current balance holds to within `1e-18` A at every communication point.
+`rc_network_dae` matches the analytic solution of the network at the accuracy of `RUNGE_KUTTA_4`, also after the source voltage steps, and its current balance holds to within `1e-18` A at every communication point. With `use_diode` a diode replaces `R3`, `i3 = I_s*(exp(v_n/V_T) - 1)`, and holds the node near its forward voltage of about 0.5 V: the residual becomes nonlinear, and a step of the source from 1 to 5 V needs the damping (undamped, Newton's method would take 32 iterations with the capacitor discharged, 12 to 17 with it charged to 0.2 to 0.4 V, instead of the 10 allowed). The capacitor voltage still converges with the order of the integrator, 4.
 
 #### Resources
 

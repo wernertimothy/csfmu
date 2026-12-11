@@ -4,23 +4,27 @@
 #include "model.h"
 
 /*
- * Circuit: the source u feeds the node v_n through R1; R3 connects the node
- * to ground; R2 and the capacitor C in series connect it to ground too, with
- * v_C across the capacitor.
+ * Circuit: the source u feeds the node v_n through R1; R3 (or, with
+ * use_diode, a diode) connects the node to ground; R2 and the capacitor C in
+ * series connect it to ground too, with v_C across the capacitor.
  *
  *     u --R1--+--R2--+
  *             |      |
  *            R3      C  (v_C)
+ *        (or diode)  |
  *             |      |
  *            ground ground
  */
 
 /* parameters */
 typedef struct {
-    double R1;  /* resistor from the source to the node */
-    double R2;  /* resistor from the node to the capacitor */
-    double R3;  /* resistor from the node to ground */
-    double C;   /* capacitance */
+    double R1;         /* resistor from the source to the node */
+    double R2;         /* resistor from the node to the capacitor */
+    double R3;         /* resistor from the node to ground */
+    double C;          /* capacitance */
+    double I_s;        /* saturation current of the diode */
+    double V_T;        /* thermal voltage of the diode */
+    bool   use_diode;  /* a diode instead of R3 from the node to ground */
 } Params;
 
 /* inputs */

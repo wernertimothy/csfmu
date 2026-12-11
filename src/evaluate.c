@@ -10,6 +10,10 @@
 #define ALGEBRAIC_NEWTON_MAX_ITERATIONS 10
 #define ALGEBRAIC_NEWTON_TOLERANCE      1e-3
 
+/* Smallest damping factor of a Newton step: the step is halved at most 10
+   times (1, 1/2, ..., 1/1024) */
+#define ALGEBRAIC_MIN_DAMPING (1.0 / 1024.0)
+
 /* atol_i = ABSOLUTE_TOLERANCE_FRACTION * rtol * nominal_i (FMI 2.0.5,
    nominal, "absoluteTolerance = nominal*tolerance*0.01"), with rtol not
    below MIN_RELATIVE_TOLERANCE, as in integrator.c */
@@ -21,7 +25,9 @@ enum {
     ALGEBRAIC_BASE_RESIDUALS,  /* evaluateAlgebraics(): the residuals at the current iterate */
     ALGEBRAIC_INCREMENT,       /* evaluateAlgebraics(): the Newton increment */
     ALGEBRAIC_START,           /* evaluateAlgebraics(): the algebraic variables at its start */
-    ALGEBRAIC_UNPERTURBED      /* finite differences of f: the algebraic variables at the unperturbed point */
+    ALGEBRAIC_UNPERTURBED,     /* finite differences of f: the algebraic variables at the unperturbed point */
+    ALGEBRAIC_ITERATE,         /* evaluateAlgebraics(): the current iterate, from which a damped step starts */
+    ALGEBRAIC_CORRECTION       /* evaluateAlgebraics(): the simplified correction of a damped step */
 };
 
 /* Vector k of model->algebraicScratch */
@@ -110,6 +116,73 @@ static simStatus evaluateResiduals(modelInstance* model)
     return SIM_OK;
 }
 
+/* Scale of algebraic variable i in the norm of the Newton iteration:
+   atol_i + rtol * magnitude, the rule of the integrators */
+static double algebraicScale(const modelInstance* model, size_t i, double rtol, double magnitude)
+{
+    return ABSOLUTE_TOLERANCE_FRACTION * rtol * model->algebraicNominals[i] + rtol * magnitude;
+}
+
+/**
+ * Implementation notes for dampedNewtonStep():
+ * - Deuflhard's natural monotonicity test: the trial w_k + lambda * dw is
+ *   accepted when the simplified Newton correction there, -J^-1 g(trial)
+ *   with the LU of the iteration, is shorter than (1 - lambda/2) times the
+ *   Newton increment dw. Otherwise lambda is halved, down to
+ *   ALGEBRAIC_MIN_DAMPING. Both corrections are measured with the scale of
+ *   the full step w_k + dw, so the test compares lengths in one norm and
+ *   needs no scale of the residuals, whatever their units
+ * - The first trial is the full step (lambda = 1), which a Newton iteration
+ *   close to the solution accepts: the iterates are then those of the
+ *   undamped method, bit for bit
+ * - A trial whose residual is NaN or infinite counts as rejected (an
+ *   exponential that overflows beyond a diode's forward voltage, for
+ *   example): no message is written, so that a solution that succeeds leaves
+ *   none behind
+ * - On SIM_OK the algebraic variables hold the accepted trial and base its
+ *   residual, the start of the next iteration (no second evaluation)
+ */
+static simStatus dampedNewtonStep(modelInstance* model, const double* iterate, const double* increment,
+                                  double norm, double rtol, double* base)
+{
+    const modelDefinition* def = model->def;
+    size_t nw = def->numberOfAlgebraics;
+    double* w = model->algebraics;
+    double* residual = model->algebraicResiduals;
+    double* correction = algebraicVector(model, ALGEBRAIC_CORRECTION);
+
+    for (double damping = 1.0; damping >= ALGEBRAIC_MIN_DAMPING; damping *= 0.5) {
+        for (size_t i = 0; i < nw; i++) {
+            w[i] = iterate[i] + damping * increment[i];
+        }
+        def->getAlgebraicResidual(model);
+
+        bool finite = true;
+        for (size_t i = 0; i < nw; i++) {
+            finite = finite && isfinite(residual[i]);
+            correction[i] = -residual[i];
+        }
+        if (!finite) {
+            continue;
+        }
+        luSolve(nw, model->algebraicJacobian, model->algebraicPivots, correction);
+
+        double sum = 0.0;
+        for (size_t i = 0; i < nw; i++) {
+            double scaled = correction[i] / algebraicScale(model, i, rtol, fabs(iterate[i] + increment[i]));
+            sum += scaled * scaled;
+        }
+        double simplifiedNorm = sqrt(sum / (double)nw);
+        if (simplifiedNorm <= (1.0 - 0.5 * damping) * norm) {
+            memcpy(base, residual, nw * sizeof(double));
+            return SIM_OK;
+        }
+    }
+    return modelDiscard(model, "The Newton iteration of the algebraic equations found no step that reduces its "
+                               "correction (the step was halved down to %g) at t = %.16g.", ALGEBRAIC_MIN_DAMPING,
+                        model->time);
+}
+
 /**
  * Implementation notes for evaluateAlgebraics():
  * - Calls def->getAlgebraicResidual: the algebraic equations belong to the
@@ -117,7 +190,8 @@ static simStatus evaluateResiduals(modelInstance* model)
  * - Newton's method, every iteration with a new Jacobian dg/dw by forward
  *   differences (the full Newton method, like the implicit integrators):
  *   residuals g(w), the columns of dg/dw, LU, the increment dw = -J^-1 g(w),
- *   w += dw. The convergence test comes after the increment is applied, so
+ *   w += dw, damped where the full step does not reduce the correction
+ *   (dampedNewtonStep()). The convergence test comes after the increment is applied, so
  *   every call takes at least one step: a test of the residual before the
  *   first step would accept the start of a call at a slightly perturbed
  *   point (a finite difference of f) as converged, and the difference would
@@ -130,6 +204,13 @@ static simStatus evaluateResiduals(modelInstance* model)
  *   last increment is far below the bound; it is also why a linear equation
  *   takes three iterations from a far guess (the bound of about 3e-10 at
  *   rtol 1e-6 is below the error of the first step)
+ * - A converged increment is applied in full; only an iteration that goes
+ *   on is damped. The last iteration is not, as nothing follows it
+ * - Damping makes Newton's method converge from far away where the full
+ *   step overshoots: on the diode equation of rc_network_dae (measured in
+ *   Python before it was built) the undamped iteration needs 84 iterations
+ *   from v_n = 0 at u = 5 V and 32 after an input jump from 1 to 5 V, the
+ *   damped one at most 9
  * - On failure the algebraic variables are set back to the values they had
  *   at the start of the call, so a failure changes nothing a caller could
  *   later read or start from
@@ -152,13 +233,17 @@ simStatus evaluateAlgebraics(modelInstance* model)
     double* base = algebraicVector(model, ALGEBRAIC_BASE_RESIDUALS);
     double* increment = algebraicVector(model, ALGEBRAIC_INCREMENT);
     double* start = algebraicVector(model, ALGEBRAIC_START);
+    double* iterate = algebraicVector(model, ALGEBRAIC_ITERATE);
     memcpy(start, w, nw * sizeof(double));
 
-    for (int iteration = 1; iteration <= ALGEBRAIC_NEWTON_MAX_ITERATIONS; iteration++) {
-        if ((status = evaluateResiduals(model)) != SIM_OK) {
-            break;
-        }
+    /* The residuals at the start; later iterations start from those of the
+       accepted step */
+    if ((status = evaluateResiduals(model)) == SIM_OK) {
         memcpy(base, model->algebraicResiduals, nw * sizeof(double));
+    }
+
+    for (int iteration = 1; status == SIM_OK && iteration <= ALGEBRAIC_NEWTON_MAX_ITERATIONS; iteration++) {
+        memcpy(iterate, w, nw * sizeof(double));
         status = forwardDifferenceColumns(model, evaluateResiduals, w, model->algebraicNominals, nw,
                                           model->algebraicResiduals, base, nw, model->algebraicJacobian);
         if (status != SIM_OK) {
@@ -179,8 +264,7 @@ simStatus evaluateAlgebraics(modelInstance* model)
         double sum = 0.0;
         for (size_t i = 0; i < nw; i++) {
             w[i] += increment[i];
-            double scale = ABSOLUTE_TOLERANCE_FRACTION * rtol * model->algebraicNominals[i] + rtol * fabs(w[i]);
-            double scaled = increment[i] / scale;
+            double scaled = increment[i] / algebraicScale(model, i, rtol, fabs(w[i]));
             sum += scaled * scaled;
         }
         double norm = sqrt(sum / (double)nw);
@@ -195,7 +279,9 @@ simStatus evaluateAlgebraics(modelInstance* model)
         if (iteration == ALGEBRAIC_NEWTON_MAX_ITERATIONS) {
             status = modelDiscard(model, "The Newton iteration of the algebraic equations did not converge in %d "
                                          "iterations at t = %.16g.", ALGEBRAIC_NEWTON_MAX_ITERATIONS, model->time);
+            break;
         }
+        status = dampedNewtonStep(model, iterate, increment, norm, rtol, base);
     }
 
     memcpy(w, start, nw * sizeof(double));
