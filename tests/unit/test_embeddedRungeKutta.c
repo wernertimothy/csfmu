@@ -49,6 +49,36 @@ static void noOutputs(modelInstance* m)
     (void)m;
 }
 
+/* The variant with a mass matrix, for evaluations that fail with a status
+   (a model without algebraic variables or mass matrix cannot fail that way).
+   M = 1 leaves f as it is, bit for bit. M is NaN at the evaluation
+   discardAtCall (counted from 1 with massMatrixCalls) and for
+   t >= discardFrom: solveMassMatrix() discards it at finite states, so the
+   evaluation returns SIM_DISCARD, as for algebraic equations without a
+   solution. At the evaluation errorAtCall (counted with evaluations) the
+   state equation takes the work memory of M away, so the evaluation returns
+   SIM_ERROR; tearDown() gives it back */
+static int massMatrixCalls;
+static int discardAtCall;   /* 0: never */
+static double discardFrom;  /* INFINITY: never */
+static int errorAtCall;     /* 0: never */
+static size_t* takenPivots;
+
+static void forcedPt1WithMassMatrix(modelInstance* m)
+{
+    forcedPt1(m);
+    if (evaluations == errorAtCall) {
+        takenPivots = m->massMatrixPivots;
+        m->massMatrixPivots = NULL;
+    }
+}
+
+static void unitMassMatrix(modelInstance* m)
+{
+    massMatrixCalls++;
+    m->massMatrix[0] = (massMatrixCalls == discardAtCall || m->time >= discardFrom) ? NAN : 1.0;
+}
+
 /* Heun-Euler 2(1): the smallest embedded method, not first same as last
    (its last row of a is not b), and the example of
    docs/csfmu_gettingStarted.md. A test fixture, not a built-in method, as
@@ -122,11 +152,19 @@ void setUp(void)
 {
     evaluations = 0;
     failFrom = INFINITY;
+    massMatrixCalls = 0;
+    discardAtCall = 0;
+    discardFrom = INFINITY;
+    errorAtCall = 0;
+    takenPivots = NULL;
     model = newModel(&FORCED_PT1);
 }
 
 void tearDown(void)
 {
+    if (takenPivots) {
+        model->massMatrixPivots = takenPivots;
+    }
     freeModel(model);
 }
 
@@ -137,6 +175,18 @@ static void useIntegrator(const integratorDef* integrator)
     static modelDefinition definition;
     definition = FORCED_PT1;
     definition.integrator = integrator;
+    freeModel(model);
+    model = newModel(&definition);
+}
+
+/* A fresh model of the variant with a mass matrix, with DORMAND_PRINCE_5 */
+static void useMassMatrix(void)
+{
+    static modelDefinition definition;
+    definition = FORCED_PT1;
+    definition.name = "forced_pt1_copy_with_mass_matrix";
+    definition.getStateDerivatives = forcedPt1WithMassMatrix;
+    definition.getMassMatrix = unitMassMatrix;
     freeModel(model);
     model = newModel(&definition);
 }
@@ -379,6 +429,94 @@ void test_shortStepOfTheCaller_isTakenAsItIs(void)
 }
 
 /***************************************************
+ * Stages that cannot be evaluated
+ ***************************************************/
+
+void test_discardedStage_isARejectionWithTheSmallestFactor(void)
+{
+    /* The attempt of 0.1 fails at its second stage (evaluation 2, after f at
+       the start): it is repeated with 0.2 * 0.1, the smallest factor, as one
+       whose error is not finite. The repetition is the step a fresh start
+       with that guess takes, bit for bit */
+    useMassMatrix();
+    model->relTol = 1e-3;
+    ((embeddedRungeKuttaState*)model->integratorState)->stepSizeGuess = 0.1 * 0.2;
+    evaluateDerivatives(model);
+    double takenDirectly = 0.0;
+    TEST_ASSERT_EQUAL_INT_MESSAGE(SIM_OK, DORMAND_PRINCE_5.step(model, 1.0, &takenDirectly), model->message);
+    TEST_ASSERT_TRUE(takenDirectly == 0.1 * 0.2);
+    double direct = model->states[0];
+
+    useMassMatrix();
+    model->relTol = 1e-3;
+    ((embeddedRungeKuttaState*)model->integratorState)->stepSizeGuess = 0.1;
+    massMatrixCalls = 0;
+    discardAtCall = 2;
+    evaluateDerivatives(model);
+    double taken = 0.0;
+    TEST_ASSERT_EQUAL_INT_MESSAGE(SIM_OK, DORMAND_PRINCE_5.step(model, 1.0, &taken), model->message);
+
+    TEST_ASSERT_TRUE(taken == 0.1 * 0.2);
+    TEST_ASSERT_EQUAL_MEMORY(&direct, &model->states[0], sizeof(double));
+    TEST_ASSERT_TRUE(model->time == taken);
+    TEST_ASSERT_TRUE(stepSizeGuess(model) <= taken);  /* no growth right after a repetition */
+    TEST_ASSERT_EQUAL_STRING("", model->message);     /* the rescued stage leaves no message */
+}
+
+void test_discardedTrialOfTheStartingStepSize_startsWithTheFirstGuess(void)
+{
+    /* Without a guess, evaluation 2 is the trial of Hairer's starting step
+       size. Discarded, it gives no estimate, and the step starts with the
+       first guess h0: 1e-6, since x(0) = 0 (with the estimate it would be
+       100 * h0) */
+    useMassMatrix();
+    discardAtCall = 2;
+    evaluateDerivatives(model);
+    double taken = 0.0;
+    TEST_ASSERT_EQUAL_INT_MESSAGE(SIM_OK, DORMAND_PRINCE_5.step(model, 1.0, &taken), model->message);
+
+    TEST_ASSERT_TRUE(taken == 1e-6);
+    TEST_ASSERT_EQUAL_STRING("", model->message);
+}
+
+void test_stageDiscardedFromAPointOn_endsInStepSizeUnderflow_namingTheStage(void)
+{
+    /* as test_equationUndefinedFromAPointOn_isDiscardedByStepSizeUnderflow,
+       with a stage that is discarded instead of NaN: the message says why */
+    useMassMatrix();
+    void* before = malloc(modelDataSize(model->def));
+    void* after = malloc(modelDataSize(model->def));
+    discardFrom = 0.55;
+    saveModelData(model, before);
+
+    TEST_ASSERT_EQUAL_INT(SIM_DISCARD, simulateTo(model, 1.0));
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(model->message, "step size fell below"), model->message);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(model->message, "a stage of the step cannot be evaluated"), model->message);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(model->message, "mass matrix is singular or not finite"), model->message);
+
+    saveModelData(model, after);
+    TEST_ASSERT_EQUAL_MEMORY(before, after, modelDataSize(model->def));
+
+    free(before);
+    free(after);
+}
+
+void test_stageError_isPassedOnAtOnce(void)
+{
+    /* SIM_ERROR is no numerical failure: no repetition (evaluation 2 is the
+       last one) */
+    useMassMatrix();
+    ((embeddedRungeKuttaState*)model->integratorState)->stepSizeGuess = 0.1;
+    evaluateDerivatives(model);
+    errorAtCall = 2;
+    double taken = -1.0;
+
+    TEST_ASSERT_EQUAL_INT(SIM_ERROR, DORMAND_PRINCE_5.step(model, 1.0, &taken));
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(model->message, "no memory for the mass matrix"), model->message);
+    TEST_ASSERT_EQUAL_INT(2, evaluations);
+}
+
+/***************************************************
  * Refused steps: SIM_ERROR, nothing changed
  ***************************************************/
 
@@ -458,6 +596,12 @@ int main(void)
     RUN_TEST(test_equationUndefinedFromAPointOn_isDiscardedByStepSizeUnderflow);
     RUN_TEST(test_derivativeThatIsNotFiniteAtTheStart_isDiscardedAtOnce);
     RUN_TEST(test_shortStepOfTheCaller_isTakenAsItIs);
+
+    // Stages that cannot be evaluated
+    RUN_TEST(test_discardedStage_isARejectionWithTheSmallestFactor);
+    RUN_TEST(test_discardedTrialOfTheStartingStepSize_startsWithTheFirstGuess);
+    RUN_TEST(test_stageDiscardedFromAPointOn_endsInStepSizeUnderflow_namingTheStage);
+    RUN_TEST(test_stageError_isPassedOnAtOnce);
 
     // Refused steps
     RUN_TEST(test_tableauWithoutEmbeddedWeights_isRefused);

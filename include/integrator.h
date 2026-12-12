@@ -24,7 +24,11 @@
  *   stage and calls evaluateDerivatives() (evaluate.h), never the model's
  *   state equation directly. If that does not return SIM_OK, step() returns
  *   the same status at once; simulateTo() then restores the model (SIM_DISCARD)
- *   or reports the error (SIM_ERROR).
+ *   or reports the error (SIM_ERROR). An adaptive method may instead take a
+ *   SIM_DISCARD (e.g. algebraic equations without a solution at the stage)
+ *   as a failed attempt: it restores the states, f and the time of the start
+ *   and tries a shorter step, as embeddedRungeKuttaStep() and
+ *   rosenbrockStep() do. SIM_ERROR is always returned at once.
  * - On return the states and model->time are at t + *hTaken. A fixed-step
  *   method takes the whole step: *hTaken = hMax. An adaptive method
  *   (.adaptive = true) takes 0 < *hTaken <= hMax. simulateTo() checks both,
@@ -163,8 +167,8 @@ typedef struct butcherTableau {
  * @return
  * - SIM_OK: the states and model->time are at t + h.
  * - The status of a stage evaluation that did not return SIM_OK, at once.
- *   The states then hold an intermediate value; simulateTo() restores or
- *   keeps them.
+ *   The states then hold an intermediate value; the caller restores or
+ *   keeps them (simulateTo(), or embeddedRungeKuttaStep() for an attempt).
  * - SIM_ERROR with the reason in model->message if the tableau is missing or
  *   incomplete, is not explicit (c_1 != 0, or a_ij != 0 for j >= i), needs
  *   more work memory than the instance has, or the model's integrator is
@@ -202,14 +206,17 @@ typedef struct embeddedRungeKuttaState {
  * can reach) and the nominal value of each state (modelStateNominal()), as
  * FMI 2.0 suggests for the absolute tolerance. An attempt with err <= 1 is
  * taken. Otherwise, and also if err is not finite (a stage that cannot be
- * evaluated that far, e.g. a NaN), it is repeated from the start with a
- * smaller h; the time does not advance.
+ * evaluated that far, e.g. a NaN) or a stage evaluation returns SIM_DISCARD
+ * (e.g. algebraic equations without a solution there), it is repeated from
+ * the start with a smaller h; the time does not advance.
  *
  * Step size (E. Hairer, S. P. Norsett, G. Wanner, Solving Ordinary
  * Differential Equations I, section II.4):
  * - The first step after resetModel() has no guess yet; it is estimated
  *   from the derivatives at the start and one more evaluation of f
- *   (Hairer's starting step size).
+ *   (Hairer's starting step size). If that evaluation is discarded, the
+ *   step starts with the estimate's first guess, the step whose Euler
+ *   increment is 1 % of the states.
  * - The step tries min(guess, hMax); a guess within 1 % of hMax takes hMax,
  *   so that no tiny step is left before the end.
  * - After an attempt, h_new = h * min(5, max(0.2, 0.9 * err^(-1/(q + 1))))
@@ -234,8 +241,9 @@ typedef struct embeddedRungeKuttaState {
  * - SIM_DISCARD with the reason in model->message: the derivatives at the
  *   start are not finite, or the step size the error estimate asks for is
  *   below 1e-14 * max(1, |t|), the resolution of the time (a step that
- *   hMax makes that short is taken all the same).
- * - The status of a stage evaluation that did not return SIM_OK, at once.
+ *   hMax makes that short is taken all the same). If the last attempt had a
+ *   stage that could not be evaluated, the message ends with its reason.
+ * - SIM_ERROR of a stage evaluation, at once.
  * - SIM_ERROR with the reason in model->message if the tableau is refused
  *   (see explicitRungeKuttaStep()), has no embedded weights, or the instance
  *   has too little integrator state. The states and model->time are then
@@ -354,9 +362,9 @@ typedef struct rosenbrockMethod {
  * solves its stages with one LU decomposition of I/(h*gamma) - J, in
  * model->iterationMatrix: no Newton iteration. The step-size control, the
  * error norm and the tolerances are those of embeddedRungeKuttaStep(): an
- * attempt with an error estimate above 1, or a singular matrix, is repeated
- * with a smaller step, and the guess for the next step is kept in
- * model->integratorState.
+ * attempt with an error estimate above 1, a singular matrix, or a stage
+ * whose evaluation returns SIM_DISCARD, is repeated with a smaller step, and
+ * the guess for the next step is kept in model->integratorState.
  *
  * @param model   Pointer to the model instance. Its work memory must hold
  *                ROSENBROCK_SCRATCH_VECTORS(method->stages) vectors, its
@@ -370,8 +378,11 @@ typedef struct rosenbrockMethod {
  * - SIM_OK: the states and model->time are at t + *hTaken.
  * - SIM_DISCARD with the reason in model->message: the derivatives, the
  *   Jacobian or df/dt at the start are not finite, or the step size the
- *   error estimate asks for is below 1e-14 * max(1, |t|).
- * - The status of an evaluation of f that did not return SIM_OK, at once.
+ *   error estimate asks for is below 1e-14 * max(1, |t|). If the last
+ *   attempt had a stage that could not be evaluated, the message ends with
+ *   its reason.
+ * - The status of an evaluation of f for the Jacobian or df/dt at the start
+ *   that did not return SIM_OK, and SIM_ERROR of a stage, at once.
  * - SIM_ERROR with the reason in model->message if the method is missing or
  *   incomplete, has more than ROSENBROCK_MAX_STAGES stages, is not linearly
  *   implicit, has different gamma_ii or no embedded weights, the instance

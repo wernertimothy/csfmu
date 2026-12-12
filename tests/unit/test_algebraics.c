@@ -19,6 +19,7 @@
  */
 
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 #include "unity.h"
 #include "model.h"
@@ -268,6 +269,45 @@ static const modelDefinition PLAIN = {
     .integrator          = &RUNGE_KUTTA_4,
     .maxStepSize         = 0.1,
 };
+
+/* A decay whose algebraic equation has no solution beyond 0:
+   dx/dt = -k*w^2 with 0 = w^2 - x, on the branch w = sqrt(x) the decay
+   dx/dt = -k*x, x(t) = exp(-k*t). A trial stage that overshoots to x < 0
+   cannot be solved (SIM_DISCARD), where the same equation as an ODE,
+   -k*sqrt(x)^2, would be NaN. With steps of up to 1 s the adaptive methods
+   try such stages once x has decayed */
+#define DECAY_RATE 10.0
+
+static void decayResidual(modelInstance* m)
+{
+    double w = m->algebraics[0];
+    m->algebraicResiduals[0] = w * w - m->states[0];
+}
+
+static void decaySystem(modelInstance* m)
+{
+    double w = m->algebraics[0];
+    m->stateDerivatives[0] = -DECAY_RATE * w * w;
+}
+
+static const modelVariable DECAY_VARIABLES[] = {
+    { .name = "x", .type = VAR_REAL, .role = VAR_STATE, .offset = 0, .size = sizeof(double), .start = 1.0 },
+    { .name = "w", .type = VAR_REAL, .role = VAR_ALGEBRAIC, .offset = 0, .size = sizeof(double), .start = 1.0 },
+};
+
+#define DECAY_FIELDS                                            \
+    .variables            = DECAY_VARIABLES,                    \
+    .numberOfVariables    = ARRAY_LEN(DECAY_VARIABLES),         \
+    .numberOfStates       = 1,                                  \
+    .numberOfAlgebraics   = 1,                                  \
+    .getStateDerivatives  = decaySystem,                        \
+    .getOutputs           = nothing,                            \
+    .getAlgebraicResidual = decayResidual,                      \
+    .maxStepSize          = 1.0
+
+static const modelDefinition DECAY_DORMAND_PRINCE_5 = { .name = "decay_dopri5", DECAY_FIELDS,
+                                                        .integrator = &DORMAND_PRINCE_5 };
+static const modelDefinition DECAY_ROS34PW2 = { .name = "decay_ros34pw2", DECAY_FIELDS, .integrator = &ROS34PW2 };
 
 /***************************************************
  * Oracles
@@ -751,6 +791,40 @@ void test_simulateTo_discardsAFailedSolution_andRollsBack(void)
     freeModel(m);
 }
 
+/* One call over [0, 3] of the decay at the tolerance rtol: the stages that
+   overshoot to x < 0 are rejected attempts, as for the ODE, and the
+   solution decays to x(3) = exp(-30), within the absolute tolerance
+   0.01 * rtol * nominal (1) */
+static void assertDecayCompletes(const modelDefinition* definition, double rtol)
+{
+    modelInstance* m = newModel(definition);
+    m->relTol = rtol;
+    TEST_ASSERT_EQUAL(SIM_OK, initializeModel(m));
+
+    simStatus status = simulateTo(m, 3.0);
+    char context[MODEL_MESSAGE_SIZE + 64];
+    snprintf(context, sizeof(context), "%s at rtol %g: %s", definition->name, rtol, m->message);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(SIM_OK, status, context);
+
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("", m->message, context);  /* rescued stages leave no message */
+    TEST_ASSERT_TRUE_MESSAGE(m->time == 3.0, context);
+    TEST_ASSERT_TRUE_MESSAGE(m->states[0] >= 0.0, context);
+    TEST_ASSERT_DOUBLE_WITHIN_MESSAGE(0.01 * rtol, exp(-3.0 * DECAY_RATE), m->states[0], context);
+    freeModel(m);
+}
+
+void test_simulateTo_dormandPrince5_shortensAStepWhoseStageHasNoSolution(void)
+{
+    assertDecayCompletes(&DECAY_DORMAND_PRINCE_5, 1e-3);
+    assertDecayCompletes(&DECAY_DORMAND_PRINCE_5, 1e-4);
+}
+
+void test_simulateTo_ros34pw2_shortensAStepWhoseStageHasNoSolution(void)
+{
+    assertDecayCompletes(&DECAY_ROS34PW2, 1e-3);
+    assertDecayCompletes(&DECAY_ROS34PW2, 1e-4);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -786,6 +860,8 @@ int main(void)
 
     RUN_TEST(test_simulateTo_withFiniteDifferencesThroughTheSolution_followsTheAnalyticSolution);
     RUN_TEST(test_simulateTo_discardsAFailedSolution_andRollsBack);
+    RUN_TEST(test_simulateTo_dormandPrince5_shortensAStepWhoseStageHasNoSolution);
+    RUN_TEST(test_simulateTo_ros34pw2_shortensAStepWhoseStageHasNoSolution);
 
     return UNITY_END();
 }

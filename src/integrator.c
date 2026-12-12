@@ -148,7 +148,9 @@ static simStatus checkTableau(modelInstance* model, const butcherTableau* tablea
  * - A model without states has no stages to evaluate and only advances the
  *   time
  * - A failed stage evaluation returns its status at once; the states then
- *   hold an intermediate value, and simulateTo() restores or keeps them
+ *   hold an intermediate value, and the caller restores or keeps them:
+ *   simulateTo(), or embeddedRungeKuttaStep(), which repeats a discarded
+ *   attempt from the start
  */
 simStatus explicitRungeKuttaStep(modelInstance* model, const butcherTableau* tableau, double h)
 {
@@ -248,6 +250,11 @@ static double errorNorm(const modelInstance* model, const butcherTableau* tablea
  * - One explicit Euler step x0 + h0 * f0 and f there estimate the second
  *   derivative d2; h1 = (0.01 / max(d1, d2))^(1/(q+1)) makes the error
  *   estimate about 0.01; the result is min(100 * h0, h1, hMax)
+ * - An evaluation at x0 + h0 * f0 that is discarded (algebraic equations
+ *   without a solution there, a singular mass matrix) gives no estimate: the
+ *   result is h0, and the attempts shorten it from there if they have to. It
+ *   is a trial off the solution, like the stage of an attempt, so it leaves
+ *   no message; SIM_ERROR is passed on
  * - Uses the work memory of the step: the states at the start are in
  *   scratch[0], f0 in scratch[1] (the layout of every adaptive engine); the
  *   states and model->stateDerivatives are restored, and the time set back,
@@ -287,6 +294,10 @@ static simStatus startingStepSize(modelInstance* model, int embeddedOrder, doubl
         double h1 = (largest <= 1e-15) ? fmax(1e-6, h0 * 1e-3)
                                        : pow(0.01 / largest, 1.0 / (double)(embeddedOrder + 1));
         *h = fmin(100.0 * h0, fmin(h1, hMax));
+    } else if (status == SIM_DISCARD) {
+        *h = h0;
+        model->message[0] = '\0';
+        status = SIM_OK;
     }
 
     memcpy(model->states, start, nx * sizeof(double));
@@ -366,6 +377,27 @@ static double smallestStepSize(double t)
     return STEP_MIN_FRACTION * fmax(1.0, fabs(t));
 }
 
+/**
+ * The end of an adaptive step whose step size fell below the smallest one
+ * at t0, after an attempt with this error. If a stage of that attempt could
+ * not be evaluated (stageFailed), its reason is in model->message; it is
+ * copied first, so the new message can quote it (the formatting writes into
+ * model->message)
+ */
+static simStatus stepSizeUnderflow(modelInstance* model, double smallest, double t0, double error, bool stageFailed)
+{
+    if (stageFailed) {
+        char reason[MODEL_MESSAGE_SIZE];
+        memcpy(reason, model->message, sizeof(reason));
+        return modelDiscard(model, "The step size fell below %.3g at t = %.16g: a stage of the step cannot be "
+                                   "evaluated even for the smallest step the time can resolve. %s",
+                            smallest, t0, reason);
+    }
+    return modelDiscard(model, "The step size fell below %.3g at t = %.16g: the error estimate of the step is %s "
+                               "even for the smallest step the time can resolve.",
+                        smallest, t0, isfinite(error) ? "too large" : "not finite");
+}
+
 /* The checks of an embedded step that come before anything is changed */
 static simStatus checkEmbeddedTableau(modelInstance* model, const butcherTableau* tableau)
 {
@@ -398,6 +430,15 @@ static simStatus checkEmbeddedTableau(modelInstance* model, const butcherTableau
  *   the contract holds on entry of every attempt
  * - "err <= 1" is false for NaN, so a non-finite error is a rejection, with
  *   the smallest factor
+ * - A stage that cannot be evaluated (SIM_DISCARD: algebraic equations
+ *   without a solution there, a singular mass matrix) rejects the attempt
+ *   in the same way, with an error of infinity: it is the counterpart of a
+ *   NaN stage of an ODE, and a shorter step may avoid the point. Only
+ *   SIM_ERROR (the model or the instance is invalid) is returned at once
+ * - An attempt taken after such a rejection clears model->message, so a
+ *   stage failure that was overcome leaves no reason behind for a later
+ *   failure that gives none. A step that cannot get past the stage names
+ *   its reason (stepSizeUnderflow())
  * - Only a step the error estimate shortened is checked against the
  *   smallest step: a short hMax comes from the caller (e.g. a short
  *   communication step) and is taken as it is
@@ -442,13 +483,20 @@ simStatus embeddedRungeKuttaStep(modelInstance* model, const butcherTableau* tab
     }
 
     bool rejected = false;
+    bool discarded = false;  /* an attempt of this step had a stage that could not be evaluated */
     for (;;) {
-        if ((status = explicitRungeKuttaStep(model, tableau, h)) != SIM_OK) {
+        status = explicitRungeKuttaStep(model, tableau, h);
+        if (status == SIM_ERROR) {
             return status;
         }
+        bool stageFailed = (status != SIM_OK);
+        discarded = discarded || stageFailed;
 
-        double error = errorNorm(model, tableau, h, rtol);
+        double error = stageFailed ? INFINITY : errorNorm(model, tableau, h, rtol);
         if (error <= 1.0) {
+            if (discarded) {
+                model->message[0] = '\0';
+            }
             memory->stepSizeGuess = nextStepSizeGuess(memory, h, hMax, error, exponent, rejected);
             *hTaken = h;
             return SIM_OK;
@@ -463,9 +511,7 @@ simStatus embeddedRungeKuttaStep(modelInstance* model, const butcherTableau* tab
         h *= rejectedStepFactor(error, exponent);
         double smallest = smallestStepSize(t0);
         if (h < smallest) {
-            return modelDiscard(model, "The step size fell below %.3g at t = %.16g: the error estimate of the step "
-                                       "is %s even for the smallest step the time can resolve.",
-                                smallest, t0, isfinite(error) ? "too large" : "not finite");
+            return stepSizeUnderflow(model, smallest, t0, error, stageFailed);
         }
     }
 }
@@ -999,7 +1045,11 @@ static simStatus rosenbrockPrologue(modelInstance* model, const rosenbrockMethod
  *   model->integratorState, the factors and the smallest step
  * - A rejected attempt restores the states, f at the start (the starting
  *   step size and the next attempt use it) and the time; a singular matrix
- *   counts as an error of infinity
+ *   counts as an error of infinity, and so does a stage that cannot be
+ *   evaluated (SIM_DISCARD), with the message rules of
+ *   embeddedRungeKuttaStep(). Only SIM_ERROR of a stage is returned at once
+ * - A failure of the prologue is returned at once: it is at the start, or
+ *   at a point of the finite differences, which a shorter step does not move
  */
 simStatus rosenbrockStep(modelInstance* model, const rosenbrockMethod* method, double hMax, double* hTaken)
 {
@@ -1033,17 +1083,24 @@ simStatus rosenbrockStep(modelInstance* model, const rosenbrockMethod* method, d
     }
 
     bool rejected = false;
+    bool discarded = false;  /* an attempt of this step had a stage that could not be evaluated */
     for (;;) {
         double error = 0.0;
         bool singular = false;
-        if ((status = rosenbrockAttempt(model, method, &form, t0, h, rtol, &singular, &error)) != SIM_OK) {
+        status = rosenbrockAttempt(model, method, &form, t0, h, rtol, &singular, &error);
+        if (status == SIM_ERROR) {
             return status;
         }
-        if (singular) {
+        bool stageFailed = (status != SIM_OK);
+        discarded = discarded || stageFailed;
+        if (singular || stageFailed) {
             error = INFINITY;
         }
 
         if (error <= 1.0) {
+            if (discarded) {
+                model->message[0] = '\0';
+            }
             memory->stepSizeGuess = nextStepSizeGuess(memory, h, hMax, error, exponent, rejected);
             model->time = t0 + h;
             *hTaken = h;
@@ -1059,9 +1116,7 @@ simStatus rosenbrockStep(modelInstance* model, const rosenbrockMethod* method, d
         h *= rejectedStepFactor(error, exponent);
         double smallest = smallestStepSize(t0);
         if (h < smallest) {
-            return modelDiscard(model, "The step size fell below %.3g at t = %.16g: the error estimate of the step "
-                                       "is %s even for the smallest step the time can resolve.",
-                                smallest, t0, isfinite(error) ? "too large" : "not finite");
+            return stepSizeUnderflow(model, smallest, t0, error, stageFailed);
         }
     }
 }

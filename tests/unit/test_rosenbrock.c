@@ -263,6 +263,34 @@ static void nanTimeDerivative(modelInstance* m)
     m->timeDerivative[0] = NAN;
 }
 
+/* The forced decay with a mass matrix, for evaluations that fail with a
+   status (as in test_embeddedRungeKutta.c). M = 1 leaves f as it is, bit for
+   bit. M is NaN at the evaluation discardAtCall (counted from 1 with
+   massMatrixCalls) and for t >= discardFrom, so the evaluation returns
+   SIM_DISCARD. At the evaluation errorAtCall (counted with evaluations) the
+   state equation takes the work memory of M away, so the evaluation returns
+   SIM_ERROR; tearDown() gives it back */
+static int massMatrixCalls;
+static int discardAtCall;   /* 0: never */
+static double discardFrom;  /* INFINITY: never */
+static int errorAtCall;     /* 0: never */
+static size_t* takenPivots;
+
+static void forcedDecayWithMassMatrix(modelInstance* m)
+{
+    forcedDecay(m);
+    if (evaluations == errorAtCall) {
+        takenPivots = m->massMatrixPivots;
+        m->massMatrixPivots = NULL;
+    }
+}
+
+static void unitMassMatrix(modelInstance* m)
+{
+    massMatrixCalls++;
+    m->massMatrix[0] = (massMatrixCalls == discardAtCall || m->time >= discardFrom) ? NAN : 1.0;
+}
+
 static const modelVariable ONE_STATE[] = {
     { .name = "x", .type = VAR_REAL, .role = VAR_STATE, .offset = 0, .size = sizeof(double) },
 };
@@ -331,6 +359,18 @@ static modelInstance* instantiate(stateDerivativesFn equation, jacobianFn jacobi
     return model;
 }
 
+/* The forced decay with a mass matrix and ROS34PW2. Its own Jacobian and
+   df/dt evaluate no f, so evaluation 2 is the second stage of the first
+   attempt */
+static modelInstance* instantiateWithMassMatrix(void)
+{
+    instantiate(forcedDecayWithMassMatrix, forcedDecayJacobian, forcedDecayTimeDerivative, &ROS34PW2, 1.0);
+    definition.getMassMatrix = unitMassMatrix;
+    freeModel(model);
+    model = newModel(&definition);
+    return model;
+}
+
 static double* stepSizeGuess(void)
 {
     return &((embeddedRungeKuttaState*)model->integratorState)->stepSizeGuess;
@@ -341,10 +381,18 @@ void setUp(void)
     model = NULL;
     evaluations = 0;
     PR_C = 1.0;
+    massMatrixCalls = 0;
+    discardAtCall = 0;
+    discardFrom = INFINITY;
+    errorAtCall = 0;
+    takenPivots = NULL;
 }
 
 void tearDown(void)
 {
+    if (takenPivots) {
+        model->massMatrixPivots = takenPivots;
+    }
     freeModel(model);
     model = NULL;
 }
@@ -730,6 +778,74 @@ void test_timeDerivativeThatIsNotFinite_isDiscardedAtOnce(void)
     assertDiscarded("The time derivative");
 }
 
+void test_discardedStage_isARejectionWithTheSmallestFactor(void)
+{
+    /* P3P.8: the attempt of 0.1 fails at its second stage (evaluation 2,
+       after f at the start): it is repeated with 0.2 * 0.1, the smallest
+       factor, as one whose error is not finite. The repetition is the step a
+       fresh start with that guess takes, bit for bit */
+    instantiateWithMassMatrix();
+    model->relTol = 1e-3;
+    *stepSizeGuess() = 0.1 * 0.2;
+    evaluateDerivatives(model);
+    double takenDirectly = 0.0;
+    TEST_ASSERT_EQUAL_INT_MESSAGE(SIM_OK, ROS34PW2.step(model, 1.0, &takenDirectly), model->message);
+    TEST_ASSERT_TRUE(takenDirectly == 0.1 * 0.2);
+    double direct = model->states[0];
+
+    instantiateWithMassMatrix();
+    model->relTol = 1e-3;
+    *stepSizeGuess() = 0.1;
+    massMatrixCalls = 0;
+    discardAtCall = 2;
+    evaluateDerivatives(model);
+    double taken = 0.0;
+    TEST_ASSERT_EQUAL_INT_MESSAGE(SIM_OK, ROS34PW2.step(model, 1.0, &taken), model->message);
+
+    TEST_ASSERT_TRUE(taken == 0.1 * 0.2);
+    TEST_ASSERT_EQUAL_MEMORY(&direct, &model->states[0], sizeof(double));
+    TEST_ASSERT_TRUE(model->time == taken);
+    TEST_ASSERT_TRUE(*stepSizeGuess() <= taken);   /* no growth right after a repetition */
+    TEST_ASSERT_EQUAL_STRING("", model->message);  /* the rescued stage leaves no message */
+}
+
+void test_stageDiscardedFromAPointOn_endsInStepSizeUnderflow_namingTheStage(void)
+{
+    /* The last stage is at t + h, so no step gets past 0.55: the steps
+       shrink until they are below what the time resolves */
+    instantiateWithMassMatrix();
+    void* before = malloc(modelDataSize(model->def));
+    void* after = malloc(modelDataSize(model->def));
+    discardFrom = 0.55;
+    saveModelData(model, before);
+
+    TEST_ASSERT_EQUAL_INT(SIM_DISCARD, simulateTo(model, 1.0));
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(model->message, "step size fell below"), model->message);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(model->message, "a stage of the step cannot be evaluated"), model->message);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(model->message, "mass matrix is singular or not finite"), model->message);
+
+    saveModelData(model, after);
+    TEST_ASSERT_EQUAL_MEMORY(before, after, modelDataSize(model->def));
+
+    free(before);
+    free(after);
+}
+
+void test_stageError_isPassedOnAtOnce(void)
+{
+    /* SIM_ERROR is no numerical failure: no repetition (evaluation 2 is the
+       last one) */
+    instantiateWithMassMatrix();
+    *stepSizeGuess() = 0.1;
+    evaluateDerivatives(model);
+    errorAtCall = 2;
+    double taken = -1.0;
+
+    TEST_ASSERT_EQUAL_INT(SIM_ERROR, ROS34PW2.step(model, 1.0, &taken));
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(model->message, "no memory for the mass matrix"), model->message);
+    TEST_ASSERT_EQUAL_INT(2, evaluations);
+}
+
 static void assertRefused(const rosenbrockMethod* method, const char* reason)
 {
     model->time = 0.25;
@@ -898,6 +1014,9 @@ int main(void)
     RUN_TEST(test_derivativeThatIsNotFiniteAtTheStart_isDiscardedAtOnce);
     RUN_TEST(test_jacobianThatIsNotFinite_isDiscardedAtOnce);
     RUN_TEST(test_timeDerivativeThatIsNotFinite_isDiscardedAtOnce);
+    RUN_TEST(test_discardedStage_isARejectionWithTheSmallestFactor);
+    RUN_TEST(test_stageDiscardedFromAPointOn_endsInStepSizeUnderflow_namingTheStage);
+    RUN_TEST(test_stageError_isPassedOnAtOnce);
     RUN_TEST(test_methodThatIsMissingOrIncomplete_isRefused);
     RUN_TEST(test_methodThatIsNotLinearlyImplicit_isRefused);
     RUN_TEST(test_instanceWithoutTheMemory_isRefused);
