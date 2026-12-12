@@ -201,7 +201,7 @@ void test_shortRelaxationLengths_needTheImplicitMethod(void)
     /* sigma = 1 mm: RUNGE_KUTTA_4 fails, LINEARLY_IMPLICIT_EULER brakes */
     model = instantiate(&explicitMethod, 1e-3);
     TEST_ASSERT_EQUAL_INT(SIM_DISCARD, brakingRig(model, &failedAt));
-    char message[128];
+    char message[MODEL_MESSAGE_SIZE + 64];
     snprintf(message, sizeof(message), "RUNGE_KUTTA_4 with sigma = 1 mm fails at t = %.3f s: %s", failedAt,
              model->message);
     TEST_MESSAGE(message);
