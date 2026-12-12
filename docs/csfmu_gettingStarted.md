@@ -1312,7 +1312,7 @@ static const integratorDef HEUN_EULER = {
 
 Things to know:
 
-1. **`.adaptive = true`** tells the simulation that the method may take less than the step it is offered. It offers `min(maxStepSize, what remains to the communication point)` every time.
+1. **`.adaptive = true`** tells the simulation that the method may take less than the step it is offered. It offers `min(maxStepSize, what remains to the communication point)` every time, and what remains also if it is at most `1e-9 * maxStepSize` longer than `maxStepSize`, so that rounding does not leave a step of about `1e-15` s.
 2. **The step-size guess is part of the FMU state.** `.sizeOfState` reserves `model->integratorState`, which is zeroed when the model is reset and saved with the FMU state, so a restored state continues with exactly the same steps.
 3. **First same as last.** If the last row of `a` equals `b` and the last node is 1, the last stage of a step is the derivative at its end, and the next step can start with it. Mark such a method with `.firstSameAsLast = true` to save one evaluation per step, as `DORMAND_PRINCE_5` does. The step refuses the mark on a tableau that is not, and the build refuses it on a method that is not adaptive.
 4. **Failures.** A step whose error estimate is not finite (a stage that cannot be evaluated) is repeated with a shorter step, like one that is too inaccurate. If the step would have to be shorter than the time can resolve, the FMU discards the communication step.

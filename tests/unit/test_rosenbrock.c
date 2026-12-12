@@ -563,6 +563,22 @@ void test_singularMatrix_isRepeatedWithASmallerStep(void)
     TEST_ASSERT_TRUE(model->time == 0.1 * 0.2);
 }
 
+void test_stepShortenedByHMax_keepsTheLargerEarlierGuess(void)
+{
+    /* hMax cuts the step to 0.001 (the end of an interval, an event); with a
+       tolerance far above the error it would grow by more than the factor 5,
+       so the guess of the steps before stands, instead of 5 * 0.001 */
+    instantiate(forcedDecay, forcedDecayJacobian, forcedDecayTimeDerivative, &ROS34PW2, 1.0);
+    model->relTol = 1e6;
+    *stepSizeGuess() = 1.0;
+    evaluateDerivatives(model);
+
+    double hTaken = 0.0;
+    TEST_ASSERT_EQUAL_INT(SIM_OK, ROS34PW2.step(model, 0.001, &hTaken));
+    TEST_ASSERT_TRUE(hTaken == 0.001);
+    TEST_ASSERT_TRUE(*stepSizeGuess() == 1.0);
+}
+
 /***************************************************
  * Failures and refusals
  ***************************************************/
@@ -704,6 +720,7 @@ int main(void)
     RUN_TEST(test_ros34pw2_isTheEngineWithItsMethod);
     RUN_TEST(test_restoredModelData_repeatTheSameSteps);
     RUN_TEST(test_singularMatrix_isRepeatedWithASmallerStep);
+    RUN_TEST(test_stepShortenedByHMax_keepsTheLargerEarlierGuess);
 
     RUN_TEST(test_derivativeThatIsNotFiniteAtTheStart_isDiscardedAtOnce);
     RUN_TEST(test_jacobianThatIsNotFinite_isDiscardedAtOnce);

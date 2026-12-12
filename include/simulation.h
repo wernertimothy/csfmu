@@ -119,6 +119,9 @@ extern "C" {
  *   min(maxStepSize, tEnd - t), and the method takes as much of it as its
  *   error estimate allows (at least something). The next step starts where
  *   this one ended; a step that takes all that remains ends exactly at tEnd.
+ *   What remains is offered whole up to 1e-9 * maxStepSize above maxStepSize,
+ *   as a fixed-step method takes it in one step, so that the rounding of
+ *   tEnd - t does not leave a step of about 1e-15 behind.
  * - If tEnd equals t (a step so short that t + h rounds to t), no
  *   integration step is taken.
  * - Before every integration step the state derivatives are evaluated at

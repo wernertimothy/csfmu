@@ -30,10 +30,10 @@ G, E, H0, V_MIN = 9.81, 0.7, 1.0, 1e-3
 STOP = 3.0
 
 # Largest error of the impact times, and of the height between them, at the
-# communication points. Measured on Timo's Mac with communication steps of
-# 0.001, 0.01, 0.1 and 3: impact times 1.3e-9, 1.2e-9, 1.2e-9 and 1.3e-9,
-# heights 9.5e-11, 8.4e-11 and 8.1e-11 (the bound of the location, 2.7e-9,
-# with a margin)
+# communication points. Measured with communication steps of 0.001, 0.01,
+# 0.1 and 3: impact times 1.3e-9, 1.2e-9, 1.2e-9 and 1.3e-9, heights
+# 9.5e-11, 8.4e-11 and 8.1e-11 (the bound of the location, 2.7e-9, with a
+# margin)
 IMPACT_TOLERANCE = 5e-9
 HEIGHT_TOLERANCE = 5e-10
 

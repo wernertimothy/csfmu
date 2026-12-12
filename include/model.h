@@ -149,7 +149,8 @@ typedef struct integratorDef {
     int order;              /**< Order of accuracy of the method */
 
     bool adaptive;          /**< The method chooses its own step size: simulateTo() offers steps of
-                                 at most min(maxStepSize, tEnd - t) and accepts shorter ones.
+                                 at most min(maxStepSize, tEnd - t) (what remains also if it is up
+                                 to 1e-9 * maxStepSize longer) and accepts shorter ones.
                                  false (default): a fixed-step method, which takes every step whole */
     bool firstSameAsLast;   /**< After a step, model->stateDerivatives holds f at the new time and
                                  states, so simulateTo() does not evaluate f again before the next

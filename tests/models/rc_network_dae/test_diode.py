@@ -37,8 +37,8 @@ U_START = 1.0
 T_JUMP, U_JUMP, STOP, STEP = 1.0, 5.0, 3.0, 0.1
 
 # Self-convergence of v_C(2 s) at u = 1 V: differences of successive halvings
-# of the step, measured on Timo's Mac 1.0e-7, 6.1e-9, 3.7e-10 (slopes 4.05 and
-# 4.03; the next halving gives 2.3e-11, slope 4.01)
+# of the step, measured 1.0e-7, 6.1e-9, 3.7e-10 (slopes 4.05 and 4.03; the
+# next halving gives 2.3e-11, slope 4.01)
 CONVERGENCE_STEPS = (0.1, 0.05, 0.025, 0.0125)
 CONVERGENCE_TIME = 2.0
 

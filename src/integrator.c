@@ -338,6 +338,28 @@ static double rejectedStepFactor(double error, double exponent)
     return isfinite(error) ? fmax(STEP_MIN_FACTOR, STEP_SAFETY * pow(error, -exponent)) : STEP_MIN_FACTOR;
 }
 
+/**
+ * The guess for the step after a taken attempt of length h, offered hMax:
+ * h * takenStepFactor(). An attempt that took all of hMax and whose error
+ * would let it grow by the full STEP_MAX_FACTOR gives only a lower bound for
+ * the step the error allows: hMax may have been short (the end of an
+ * interval, a time event, a sample hit, a trial of the event location), so
+ * it keeps a larger guess of the steps before. Below the full factor the
+ * error tells the step it allows, also for a short attempt, so that is the
+ * guess. h == hMax holds exactly when the first attempt took hMax
+ * (firstAttemptStepSize()); a repeated attempt is shorter
+ */
+static double nextStepSizeGuess(const embeddedRungeKuttaState* memory, double h, double hMax, double error,
+                                double exponent, bool rejected)
+{
+    double factor = takenStepFactor(error, exponent, rejected);
+    double guess = h * factor;
+    if (h == hMax && factor >= STEP_MAX_FACTOR) {
+        guess = fmax(guess, memory->stepSizeGuess);
+    }
+    return guess;
+}
+
 /* The smallest step the time can resolve at t */
 static double smallestStepSize(double t)
 {
@@ -427,7 +449,7 @@ simStatus embeddedRungeKuttaStep(modelInstance* model, const butcherTableau* tab
 
         double error = errorNorm(model, tableau, h, rtol);
         if (error <= 1.0) {
-            memory->stepSizeGuess = h * takenStepFactor(error, exponent, rejected);
+            memory->stepSizeGuess = nextStepSizeGuess(memory, h, hMax, error, exponent, rejected);
             *hTaken = h;
             return SIM_OK;
         }
@@ -986,7 +1008,7 @@ simStatus rosenbrockStep(modelInstance* model, const rosenbrockMethod* method, d
         }
 
         if (error <= 1.0) {
-            memory->stepSizeGuess = h * takenStepFactor(error, exponent, rejected);
+            memory->stepSizeGuess = nextStepSizeGuess(memory, h, hMax, error, exponent, rejected);
             model->time = t0 + h;
             *hTaken = h;
             return SIM_OK;

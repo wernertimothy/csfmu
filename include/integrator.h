@@ -212,7 +212,10 @@ typedef struct embeddedRungeKuttaState {
  * - After an attempt, h_new = h * min(5, max(0.2, 0.9 * err^(-1/(q + 1))))
  *   with q the embeddedOrder: the next guess if the step is taken, the
  *   repetition otherwise. Right after a repetition the step does not grow.
- *   The guess is kept in model->integratorState.
+ *   A step that took all of hMax and could grow by the full factor 5 keeps
+ *   a larger guess of the steps before: hMax may have been short (the end
+ *   of an interval, an event), and its error then only tells that the step
+ *   may grow by at least 5. The guess is kept in model->integratorState.
  *
  * @param model   Pointer to the model instance. Its work memory must hold
  *                EXPLICIT_RUNGE_KUTTA_SCRATCH_VECTORS(tableau->stages)

@@ -34,6 +34,7 @@ csfmu_unit_test(test_implicitRungeKutta)  # diagonallyImplicitRungeKuttaStep / N
 csfmu_unit_test(test_rosenbrock)  # rosenbrockStep / ROS34PW2 / df/dt
 csfmu_unit_test(test_simulation)  # simulateTo / modelDiscard / model-layer result checks
 csfmu_unit_test(test_simulation_stiff)  # simulateTo on a stiff model: RUNGE_KUTTA_4 vs. ROS34PW2
+csfmu_unit_test(test_simulation_adaptive)  # simulateTo with communication steps of maxStepSize: one step per call
 csfmu_unit_test(test_sampledData)  # simulateTo with sample hits: discrete update, cuts, rollback
 csfmu_unit_test(test_timeEvents)  # simulateTo with time events: event update, cuts, catch-up, with sample hits
 csfmu_unit_test(test_stateEvents)  # simulateTo with state events: location, reference between calls, Zeno guard

@@ -39,9 +39,9 @@ TAU = (R2 + R1 * R3 / (R1 + R3)) * C  # 1.5 s
 T_SWITCH, U_SWITCHED, STOP = 3.0, 3.0, 6.0
 
 # Largest errors over 0 ... 6 s (RUNGE_KUTTA_4, maxStepSize = 0.1). Measured
-# on Timo's Mac, for v_C and v_n: 7.8e-8 and 2.6e-8 with communication steps
-# of 0.1, 3.7e-8 and 1.2e-8 with 0.25 (three sub-steps of 0.083), 6.0e-10 and
-# 2.0e-10 with 0.03: order 4. The asserted bounds are about 5 times these
+# for v_C and v_n: 7.8e-8 and 2.6e-8 with communication steps of 0.1, 3.7e-8
+# and 1.2e-8 with 0.25 (three sub-steps of 0.083), 6.0e-10 and 2.0e-10 with
+# 0.03: order 4. The asserted bounds are about 5 times these
 TOLERANCES = {0.1: (4e-7, 1.3e-7), 0.25: (2e-7, 6e-8), 0.03: (3e-9, 1e-9)}
 
 

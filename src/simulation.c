@@ -460,7 +460,11 @@ static simStatus integrateFixed(modelInstance* model, double start, double end, 
  * Implementation notes for integrateAdaptive():
  * - Every step is offered hMax = min(maxStepSize, tEnd - t), so no step goes
  *   beyond maxStepSize or tEnd, and the integrator chooses how much of it to
- *   take. A step that takes all that remains ends exactly at tEnd
+ *   take. A step that takes all that remains ends exactly at tEnd. A remainder
+ *   up to SUBSTEP_TOLERANCE (relative) above maxStepSize is offered whole, as
+ *   the fixed-step methods take it in one step: tEnd - t is often one rounding
+ *   step longer than a communication step of maxStepSize, and a full step
+ *   would leave a step of about 1e-15 behind
  * - The clock is the sum of the steps taken (an adaptive method has no grid);
  *   it is never moved past tEnd
  * - The derivatives are evaluated at the start of the first step of the
@@ -491,8 +495,11 @@ static simStatus integrateAdaptive(modelInstance* model, double start, double tE
                                 tEnd);
         }
 
+        /* A remainder within SUBSTEP_TOLERANCE of maxStepSize is one step, as for
+           the fixed-step methods: otherwise rounding of tEnd - t leaves a step of
+           about 1e-15 */
         double remaining = tEnd - t;
-        double maxStep = fmin(def->maxStepSize, remaining);
+        double maxStep = (remaining <= def->maxStepSize * (1.0 + SUBSTEP_TOLERANCE)) ? remaining : def->maxStepSize;
         model->time = t;
         if (checkEvents) {
             saveModelData(model, model->eventStepStart);

@@ -271,6 +271,37 @@ void test_guessWithinOnePercentOfTheOfferedStep_takesAllOfIt(void)
     TEST_ASSERT_TRUE(taken == 0.01);
 }
 
+void test_stepShortenedByHMax_keepsTheLargerEarlierGuess(void)
+{
+    /* hMax cuts the step to 0.001 (the end of an interval, an event); its
+       error would let it grow by more than the factor 5 (measured: about 50),
+       so the guess of the steps before stands, instead of 5 * 0.001 */
+    ((embeddedRungeKuttaState*)model->integratorState)->stepSizeGuess = 1.0;
+    evaluateDerivatives(model);
+
+    double taken = 0.0;
+    TEST_ASSERT_EQUAL_INT(SIM_OK, DORMAND_PRINCE_5.step(model, 0.001, &taken));
+    TEST_ASSERT_TRUE(taken == 0.001);
+    TEST_ASSERT_TRUE(stepSizeGuess(model) == 1.0);
+}
+
+void test_stepShortenedByHMax_whoseErrorLimitsTheGrowth_setsTheGuessFromTheError(void)
+{
+    /* At relTol 1e-8 the error of a step of 0.01 lets it grow by about 2
+       (measured: guess 0.0200; the steps the error chooses there are about
+       0.021): the error tells the step it allows, so the earlier guess of 1
+       does not stand */
+    model->relTol = 1e-8;
+    ((embeddedRungeKuttaState*)model->integratorState)->stepSizeGuess = 1.0;
+    evaluateDerivatives(model);
+
+    double taken = 0.0;
+    TEST_ASSERT_EQUAL_INT(SIM_OK, DORMAND_PRINCE_5.step(model, 0.01, &taken));
+    TEST_ASSERT_TRUE(taken == 0.01);
+    TEST_ASSERT_TRUE(stepSizeGuess(model) > taken);
+    TEST_ASSERT_TRUE(stepSizeGuess(model) < 5.0 * taken);
+}
+
 void test_lastStage_isTheDerivativeAtTheNewState(void)
 {
     /* first same as last: f at t + h and the new states, bit for bit */
@@ -418,6 +449,8 @@ int main(void)
     RUN_TEST(test_rejectedAttempt_isRepeatedWithASmallerStep);
     RUN_TEST(test_step_isNeverLongerThanOffered);
     RUN_TEST(test_guessWithinOnePercentOfTheOfferedStep_takesAllOfIt);
+    RUN_TEST(test_stepShortenedByHMax_keepsTheLargerEarlierGuess);
+    RUN_TEST(test_stepShortenedByHMax_whoseErrorLimitsTheGrowth_setsTheGuessFromTheError);
     RUN_TEST(test_lastStage_isTheDerivativeAtTheNewState);
     RUN_TEST(test_restoredModelData_repeatTheSameSteps);
 

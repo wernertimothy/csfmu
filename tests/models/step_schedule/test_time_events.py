@@ -55,7 +55,7 @@ def read_results(fmu, vr) -> tuple[float, float, int]:
 
 
 # Largest error of y at the communication points, about 5 times the measured
-# error of the FMU (RUNGE_KUTTA_4, maxStepSize 0.25). Measured on Timo's Mac:
+# error of the FMU (RUNGE_KUTTA_4, maxStepSize 0.25). Measured:
 # 2.2e-4, 5.2e-6, 4.2e-8 and 5.0e-10; the same RK4 in Python stepping through
 # the switches instead (u_s from the time at every stage) makes errors of
 # 5.6e-2, 2.3e-2, 1.1e-2 and 3.3e-3, of order h.

@@ -30,10 +30,10 @@ TURNING_POINTS = [1.05, -0.85, 0.65, -0.45, 0.25, -0.05]
 STICK_TIME = 5 * HALF_PERIOD
 STOP = 20.0
 
-# Largest errors at the model's tolerance 1e-8 (DORMAND_PRINCE_5). Measured on
-# Timo's Mac with communication steps of 0.1, 1 and 20: switch times 2.0e-9,
-# 3.2e-9 and 3.3e-9, turning points 6.5e-9, 1.1e-8 and 1.1e-8, position and
-# velocity at the communication points 6.5e-9, 1.1e-8 and 1.1e-8
+# Largest errors at the model's tolerance 1e-8 (DORMAND_PRINCE_5). Measured
+# with communication steps of 0.1, 1 and 20: switch times 3.0e-9, 3.2e-9 and
+# 3.3e-9, turning points 9.9e-9, 1.1e-8 and 1.1e-8, position and velocity at
+# the communication points 9.9e-9, 1.1e-8 and 1.1e-8
 TIME_TOLERANCE = 2e-8
 POSITION_TOLERANCE = 6e-8
 
@@ -133,7 +133,7 @@ def test_the_mass_sticks_for_good_in_the_stop_band(initialized_fmu, vr) -> None:
 def test_errors_follow_the_tolerance(new_fmu, vr) -> None:
     """One communication step over all switches: the error of the stuck position shrinks with the tolerance.
 
-    Measured on Timo's Mac: 1.1e-6 at the tolerance 1e-6, 1.1e-10 at 1e-10.
+    Measured: 1.1e-6 at the tolerance 1e-6, 1.1e-10 at 1e-10.
     """
     errors = {}
     for tolerance in (1e-6, 1e-10):
