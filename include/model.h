@@ -708,7 +708,7 @@ struct modelInstance {
                                                   integration step and to the end of the interval; the
                                                   integrator sets the times of its stages in between */
     double relTol;                           /**< Relative tolerance for adaptive integrators and the Newton iteration of
-                                                  implicit methods (not used by explicit fixed-step methods) */
+                                                  implicit methods (not used by the other fixed-step methods) */
     void* params;                            /**< Parameter block [def->sizeOfParams bytes] */
     void* inputs;                            /**< Input block [def->sizeOfInputs bytes] */
     void* outputs;                           /**< Output block [def->sizeOfOutputs bytes] */

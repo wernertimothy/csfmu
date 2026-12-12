@@ -785,8 +785,8 @@ void fmi2FreeInstance(fmi2Component c)
  * - A defined tolerance becomes the model's relative tolerance
  *   (model->relTol), otherwise the model's default applies (see
  *   modelDefaultTolerance()). The adaptive integrators choose their step
- *   size from it, the implicit fixed-step ones (BACKWARD_EULER) stop
- *   Newton's method by it; the explicit fixed-step integrators ignore it
+ *   size from it, BACKWARD_EULER stops Newton's method by it; the other
+ *   fixed-step integrators ignore it
  * - A defined tolerance that is not finite and > 0 is ignored with
  *   fmi2Warning; the default applies
  * - Validates stopTime >= startTime if defined

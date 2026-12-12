@@ -721,6 +721,7 @@ typedef struct {
  *   too, found column by column by forward substitution
  * - Fixed-size arrays of ROSENBROCK_MAX_STAGES (the checks refuse more
  *   stages): no variable-length array and no allocation
+ * - mHat stays 0 for a method without embedded weights (a fixed step)
  */
 static void transformRosenbrockMethod(const rosenbrockMethod* method, rosenbrockForm* form)
 {
@@ -756,18 +757,21 @@ static void transformRosenbrockMethod(const rosenbrockMethod* method, rosenbrock
     for (size_t j = 0; j < s; j++) {
         for (size_t i = j; i < s; i++) {
             form->m[j] += method->b[i] * inverse[i * s + j];
-            form->mHat[j] += method->bHat[i] * inverse[i * s + j];
+            if (method->bHat) {
+                form->mHat[j] += method->bHat[i] * inverse[i * s + j];
+            }
         }
     }
 }
 
 /**
  * The checks of a Rosenbrock step that come before anything is changed: the
- * coefficients describe a Rosenbrock method with one gamma and an embedded
- * method, and the instance has the work memory for it, the integrator state
- * for the step-size guess and the work memory of the Jacobian
+ * coefficients describe a Rosenbrock method with one gamma, and the instance
+ * has the work memory for it and the work memory of the Jacobian. A step
+ * with step-size control (adaptive) also needs an embedded method and the
+ * integrator state for the step-size guess
  */
-static simStatus checkRosenbrockMethod(modelInstance* model, const rosenbrockMethod* method)
+static simStatus checkRosenbrockMethod(modelInstance* model, const rosenbrockMethod* method, bool adaptive)
 {
     if (!method || method->stages == 0 || !method->alpha || !method->gamma || !method->b) {
         return modelError(model, "The Rosenbrock method is missing or incomplete: it needs at least one stage and "
@@ -804,7 +808,7 @@ static simStatus checkRosenbrockMethod(modelInstance* model, const rosenbrockMet
         }
     }
 
-    if (!method->bHat || method->embeddedOrder < 1) {
+    if (adaptive && (!method->bHat || method->embeddedOrder < 1)) {
         return modelError(model, "The Rosenbrock method has no embedded method: set .bHat and .embeddedOrder for "
                                  "the error estimate of an adaptive step.");
     }
@@ -826,7 +830,7 @@ static simStatus checkRosenbrockMethod(modelInstance* model, const rosenbrockMet
                                  "descriptor of the model's integrator.", s, needed, available, s);
     }
     size_t state = integrator ? integrator->sizeOfState : 0;
-    if (state < sizeof(embeddedRungeKuttaState)) {
+    if (adaptive && state < sizeof(embeddedRungeKuttaState)) {
         return modelError(model, "A Rosenbrock step keeps its step size in the integrator state, but the instance "
                                  "has %zu bytes of it: set .sizeOfState = sizeof(embeddedRungeKuttaState) in the "
                                  "descriptor of the model's integrator.", state);
@@ -844,17 +848,19 @@ static simStatus checkRosenbrockMethod(modelInstance* model, const rosenbrockMet
  *   in scratch[0], f in scratch[1]) with the Jacobian and df/dt of the start
  * - The matrix I/(h*gamma) - J is decomposed once in model->iterationMatrix,
  *   so model->jacobian stays for a repeated attempt
- * - A singular matrix gives an error of infinity: the attempt is rejected,
- *   and a shorter step changes the matrix
+ * - A singular matrix sets *singular, and the stages are not evaluated: the
+ *   adaptive step rejects the attempt (a shorter step changes the matrix),
+ *   the fixed step is discarded
  * - The first stage is at the start (alpha_1 = 0, no earlier stages), so its
  *   f is the one simulateTo() evaluated; the others are evaluated with
  *   evaluateDerivatives() at t + alpha_i*h
  * - The stage increments u_i are in scratch[2 ...]; on return the states
  *   hold the solution, and *error its estimated error in the scaled RMS norm
- *   of the embedded methods
+ *   of the embedded methods. A NULL error skips the estimate (a fixed step);
+ *   the solution is computed the same way, bit for bit
  */
 static simStatus rosenbrockAttempt(modelInstance* model, const rosenbrockMethod* method, const rosenbrockForm* form,
-                                   double t0, double h, double rtol, double* error)
+                                   double t0, double h, double rtol, bool* singular, double* error)
 {
     size_t nx = model->def->numberOfStates;
     size_t s = method->stages;
@@ -868,8 +874,8 @@ static simStatus rosenbrockAttempt(modelInstance* model, const rosenbrockMethod*
             matrix[i * nx + j] = ((i == j) ? 1.0 / (h * gamma) : 0.0) - model->jacobian[i * nx + j];
         }
     }
-    if (luDecompose(nx, matrix, model->pivots) < nx) {
-        *error = INFINITY;
+    *singular = luDecompose(nx, matrix, model->pivots) < nx;
+    if (*singular) {
         return SIM_OK;
     }
 
@@ -916,10 +922,14 @@ static simStatus rosenbrockAttempt(modelInstance* model, const rosenbrockMethod*
             estimate += (form->m[j] - form->mHat[j]) * increment;
         }
         model->states[k] = start[k] + solution;
-        double scaled = estimate / errorScale(model, k, rtol, fmax(fabs(start[k]), fabs(model->states[k])));
-        sum += scaled * scaled;
+        if (error) {
+            double scaled = estimate / errorScale(model, k, rtol, fmax(fabs(start[k]), fabs(model->states[k])));
+            sum += scaled * scaled;
+        }
     }
-    *error = sqrt(sum / (double)nx);
+    if (error) {
+        *error = sqrt(sum / (double)nx);
+    }
     return SIM_OK;
 }
 
@@ -934,36 +944,24 @@ static size_t firstNonFinite(const double* values, size_t n)
 }
 
 /**
- * Implementation notes for rosenbrockStep():
- * - All checks come first, so a refused step changes nothing
+ * Implementation notes for rosenbrockPrologue():
+ * - What a Rosenbrock step does before its attempts, with a step-size
+ *   control (rosenbrockStep()) or without (rosenbrockFixedStep()); the
+ *   checks have passed and the model has states
  * - f at the start comes from simulateTo(); if it is not finite, no step
  *   size can help, so the step is discarded at once. The same holds for the
  *   Jacobian and df/dt, which are evaluated once per step at the start and
  *   serve every attempt. They take that f as f at the unperturbed point
  *   (evaluate...WithCurrentDerivatives()) instead of evaluating it twice
  *   more, and leave the states, the time and f as they were
- * - The step-size control is the one of embeddedRungeKuttaStep() (shared
- *   helpers): Hairer's starting step size, the guess in
- *   model->integratorState, the factors and the smallest step
- * - A rejected attempt restores the states, f at the start (the starting
- *   step size and the next attempt use it) and the time
+ * - The states at the start and f there are saved in scratch[0] and
+ *   scratch[1], where rosenbrockAttempt() reads them
  */
-simStatus rosenbrockStep(modelInstance* model, const rosenbrockMethod* method, double hMax, double* hTaken)
+static simStatus rosenbrockPrologue(modelInstance* model, const rosenbrockMethod* method, rosenbrockForm* form)
 {
-    simStatus status = checkRosenbrockMethod(model, method);
-    if (status != SIM_OK) {
-        return status;
-    }
-
     const modelDefinition* def = model->def;
     size_t nx = def->numberOfStates;
     double t0 = model->time;
-
-    if (nx == 0) {
-        model->time = t0 + hMax;
-        *hTaken = hMax;
-        return SIM_OK;
-    }
 
     size_t failed = firstNonFinite(model->stateDerivatives, nx);
     if (failed < nx) {
@@ -971,11 +969,10 @@ simStatus rosenbrockStep(modelInstance* model, const rosenbrockMethod* method, d
                                    "starts.", modelStateName(def, failed), t0);
     }
 
-    double* start = model->scratch;
-    double* firstStage = model->scratch + nx;
-    memcpy(start, model->states, nx * sizeof(double));
-    memcpy(firstStage, model->stateDerivatives, nx * sizeof(double));
+    memcpy(model->scratch, model->states, nx * sizeof(double));
+    memcpy(model->scratch + nx, model->stateDerivatives, nx * sizeof(double));
 
+    simStatus status = SIM_OK;
     if ((status = evaluateJacobianWithCurrentDerivatives(model)) != SIM_OK ||
         (status = evaluateTimeDerivativeWithCurrentDerivatives(model)) != SIM_OK) {
         return status;
@@ -989,8 +986,43 @@ simStatus rosenbrockStep(modelInstance* model, const rosenbrockMethod* method, d
                                    "where the step starts.", modelStateName(def, failed), t0);
     }
 
+    transformRosenbrockMethod(method, form);
+    return SIM_OK;
+}
+
+/**
+ * Implementation notes for rosenbrockStep():
+ * - All checks come first, so a refused step changes nothing
+ * - Then rosenbrockPrologue(): f, the Jacobian and df/dt at the start
+ * - The step-size control is the one of embeddedRungeKuttaStep() (shared
+ *   helpers): Hairer's starting step size, the guess in
+ *   model->integratorState, the factors and the smallest step
+ * - A rejected attempt restores the states, f at the start (the starting
+ *   step size and the next attempt use it) and the time; a singular matrix
+ *   counts as an error of infinity
+ */
+simStatus rosenbrockStep(modelInstance* model, const rosenbrockMethod* method, double hMax, double* hTaken)
+{
+    simStatus status = checkRosenbrockMethod(model, method, true);
+    if (status != SIM_OK) {
+        return status;
+    }
+
+    size_t nx = model->def->numberOfStates;
+    double t0 = model->time;
+
+    if (nx == 0) {
+        model->time = t0 + hMax;
+        *hTaken = hMax;
+        return SIM_OK;
+    }
+
     rosenbrockForm form;
-    transformRosenbrockMethod(method, &form);
+    if ((status = rosenbrockPrologue(model, method, &form)) != SIM_OK) {
+        return status;
+    }
+    const double* start = model->scratch;
+    const double* firstStage = model->scratch + nx;
 
     embeddedRungeKuttaState* memory = model->integratorState;
     double rtol = relativeTolerance(model);
@@ -1003,8 +1035,12 @@ simStatus rosenbrockStep(modelInstance* model, const rosenbrockMethod* method, d
     bool rejected = false;
     for (;;) {
         double error = 0.0;
-        if ((status = rosenbrockAttempt(model, method, &form, t0, h, rtol, &error)) != SIM_OK) {
+        bool singular = false;
+        if ((status = rosenbrockAttempt(model, method, &form, t0, h, rtol, &singular, &error)) != SIM_OK) {
             return status;
+        }
+        if (singular) {
+            error = INFINITY;
         }
 
         if (error <= 1.0) {
@@ -1028,6 +1064,45 @@ simStatus rosenbrockStep(modelInstance* model, const rosenbrockMethod* method, d
                                 smallest, t0, isfinite(error) ? "too large" : "not finite");
         }
     }
+}
+
+/**
+ * Implementation notes for rosenbrockFixedStep():
+ * - The checks of rosenbrockStep() without those of the step-size control
+ *   (embedded weights, integrator state), then rosenbrockPrologue()
+ * - One attempt of length h, without an error estimate: a fixed number of
+ *   evaluations of f, no iteration and no rejection
+ * - A singular matrix is a failure of the step, which has no shorter step to
+ *   try: discarded (a shorter communication step changes the matrix)
+ */
+simStatus rosenbrockFixedStep(modelInstance* model, const rosenbrockMethod* method, double h)
+{
+    simStatus status = checkRosenbrockMethod(model, method, false);
+    if (status != SIM_OK) {
+        return status;
+    }
+
+    double t0 = model->time;
+    if (model->def->numberOfStates == 0) {
+        model->time = t0 + h;
+        return SIM_OK;
+    }
+
+    rosenbrockForm form;
+    if ((status = rosenbrockPrologue(model, method, &form)) != SIM_OK) {
+        return status;
+    }
+
+    bool singular = false;
+    if ((status = rosenbrockAttempt(model, method, &form, t0, h, 0.0, &singular, NULL)) != SIM_OK) {
+        return status;
+    }
+    if (singular) {
+        return modelDiscard(model, "The matrix I/(h*gamma) - J of the step of %.16g is singular at t = %.16g, where "
+                                   "the step starts.", h, t0);
+    }
+    model->time = t0 + h;
+    return SIM_OK;
 }
 
 /***************************************************
@@ -1214,5 +1289,50 @@ const integratorDef ROS34PW2 = {
     .order          = 3,
     .adaptive       = true,
     .sizeOfState    = sizeof(embeddedRungeKuttaState),
+    .needsJacobian  = true,
+};
+
+static simStatus ros34pw2FixedStep(modelInstance* model, double hMax, double* hTaken)
+{
+    *hTaken = hMax;
+    return rosenbrockFixedStep(model, &ROS34PW2_METHOD, hMax);
+}
+
+const integratorDef ROS34PW2_FIXED = {
+    .name           = "ROS34PW2, fixed step",
+    .step           = ros34pw2FixedStep,
+    .scratchVectors = ROSENBROCK_SCRATCH_VECTORS(ARRAY_LEN(ROS34PW2_B)),
+    .order          = 3,
+    .needsJacobian  = true,
+};
+
+/***************************************************
+ * Linearly implicit Euler
+ ***************************************************/
+
+/* The Rosenbrock method of one stage with gamma = 1: (I - h*J) * k =
+   h * f + h^2 * df/dt, x(t + h) = x(t) + k */
+static const double LINEARLY_IMPLICIT_EULER_ALPHA[] = { 0.0 };
+static const double LINEARLY_IMPLICIT_EULER_GAMMA[] = { 1.0 };
+static const double LINEARLY_IMPLICIT_EULER_B[] = { 1.0 };
+
+const rosenbrockMethod LINEARLY_IMPLICIT_EULER_METHOD = {
+    .stages = ARRAY_LEN(LINEARLY_IMPLICIT_EULER_B),
+    .alpha  = LINEARLY_IMPLICIT_EULER_ALPHA,
+    .gamma  = LINEARLY_IMPLICIT_EULER_GAMMA,
+    .b      = LINEARLY_IMPLICIT_EULER_B,
+};
+
+static simStatus linearlyImplicitEulerStep(modelInstance* model, double hMax, double* hTaken)
+{
+    *hTaken = hMax;
+    return rosenbrockFixedStep(model, &LINEARLY_IMPLICIT_EULER_METHOD, hMax);
+}
+
+const integratorDef LINEARLY_IMPLICIT_EULER = {
+    .name           = "Linearly implicit Euler",
+    .step           = linearlyImplicitEulerStep,
+    .scratchVectors = ROSENBROCK_SCRATCH_VECTORS(ARRAY_LEN(LINEARLY_IMPLICIT_EULER_B)),
+    .order          = 1,
     .needsJacobian  = true,
 };

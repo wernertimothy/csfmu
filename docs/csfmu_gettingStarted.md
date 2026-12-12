@@ -224,7 +224,7 @@ if (p->fail && model->time >= p->t_fail) {
 
 The output equation may return `NAN` too, for an output or a local variable, which discards the step in the same way. This also works for a model without states. Values that the master reads with `fmi2GetReal` between steps (e.g. right after setting an input) are not checked; the next step discards.
 
-The integrators discard a step for their own reasons too: `BACKWARD_EULER` when Newton's method does not converge within 10 iterations, and the methods with step-size control (`DORMAND_PRINCE_5`, `ROS34PW2`) when the step they need falls below what the time can resolve. A shorter communication step may then succeed (see [Choosing the integrator](#choosing-the-integrator)).
+The integrators discard a step for their own reasons too: `BACKWARD_EULER` when Newton's method does not converge within 10 iterations, `ROS34PW2_FIXED` and `LINEARLY_IMPLICIT_EULER` when the matrix of their linear systems is singular, and the methods with step-size control (`DORMAND_PRINCE_5`, `ROS34PW2`) when the step they need falls below what the time can resolve. A shorter communication step may then succeed (see [Choosing the integrator](#choosing-the-integrator)).
 
 #### Jacobian (optional)
 
@@ -255,7 +255,7 @@ For a model with [algebraic equations](#algebraic-equations), the Jacobian is th
 
 #### Time derivative (optional)
 
-The **time derivative** of the state equation is its partial derivative with respect to the time, with the states and inputs held fixed, **∂f/∂t**. It is 0 for a model whose equations do not use `model->time`. The stiff integrator `ROS34PW2` needs it in every step, next to the Jacobian; an integrator gets it with `evaluateTimeDerivative(model)` (`include/evaluate.h`). You can provide it as a function, with any name:
+The **time derivative** of the state equation is its partial derivative with respect to the time, with the states and inputs held fixed, **∂f/∂t**. It is 0 for a model whose equations do not use `model->time`. The linearly implicit integrators (`ROS34PW2`, `ROS34PW2_FIXED`, `LINEARLY_IMPLICIT_EULER`) need it in every step, next to the Jacobian; an integrator gets it with `evaluateTimeDerivative(model)` (`include/evaluate.h`). You can provide it as a function, with any name:
 ```c
 void whateverTheTimeDerivative(modelInstance* model);
 ```
@@ -992,7 +992,7 @@ const modelDefinition MODEL_DEFINITION = {
 | `getJacobian` | Optional: the Jacobian of the state equation (see [Jacobian](#jacobian-optional)). Without it, it is computed by finite differences |
 | `getTimeDerivative` | Optional: the time derivative of the state equation (see [Time derivative](#time-derivative-optional)). Without it, it is computed by a finite difference in time. `zeroTimeDerivative` if your equations do not depend on the time |
 | `getMassMatrix` | Optional: the function that computes the mass matrix `M` of `M*dx/dt = f` (see [Mass matrix](#mass-matrix)). The state equation then computes the right-hand side `f`, and the FMU solves for `dx/dt` |
-| `integrator` | Numerical integration method: `&FORWARD_EULER` or `&RUNGE_KUTTA_4` with a fixed step, `&DORMAND_PRINCE_5`, which chooses its step size from the tolerance, and for stiff models `&ROS34PW2` (step size from the tolerance) or `&BACKWARD_EULER` (fixed step); see `include/integrator.h` and [Choosing the integrator](#choosing-the-integrator). Or one of your own (see [How to add your own Integrator](#how-to-add-your-own-integrator)) |
+| `integrator` | Numerical integration method: `&FORWARD_EULER` or `&RUNGE_KUTTA_4` with a fixed step, `&DORMAND_PRINCE_5`, which chooses its step size from the tolerance, and for stiff models `&ROS34PW2` (step size from the tolerance), or `&ROS34PW2_FIXED`, `&LINEARLY_IMPLICIT_EULER` or `&BACKWARD_EULER` (fixed step); see `include/integrator.h` and [Choosing the integrator](#choosing-the-integrator). Or one of your own (see [How to add your own Integrator](#how-to-add-your-own-integrator)) |
 | `maxStepSize` | Maximum internal step size: the step of a fixed-step method, the upper bound of the steps of `DORMAND_PRINCE_5` and `ROS34PW2` |
 | `calculateParameters`, `initialize` | Optional: computes the calculated parameters, and prepares the simulation (see [Initialization](#initialization)). `calculateParameters` is required if the model has calculated parameters |
 | `discreteUpdate`, `sampleTime`, `sampleOffset` | Optional: updates the discrete states at the sample hits `sampleOffset + k*sampleTime` (see [Discrete states](#discrete-states-and-sampled-data-update)). A model with an update sets a `sampleTime` greater than 0 and a `sampleOffset` from 0 up to (not including) `sampleTime`; a model without one sets neither |
@@ -1007,12 +1007,27 @@ const modelDefinition MODEL_DEFINITION = {
 - `FORWARD_EULER` and `RUNGE_KUTTA_4` take steps of a fixed size: every communication step is divided into equal steps of at most `maxStepSize`. You choose `maxStepSize` for the accuracy and stability you need. The tolerance of the experiment has no effect.
 - `DORMAND_PRINCE_5` chooses its step size itself: in every step it estimates the error and takes the longest step that meets the relative tolerance of the experiment (`model->relTol`, from `fmi2SetupExperiment` or `defaultExperiment.tolerance`) and an absolute tolerance of `0.01 * tolerance * nominal` per state. A step that is too inaccurate is repeated with a shorter one. Its steps are short where the solution changes fast and long where it is smooth, so it suits models whose time scales change during a run, and it reaches a given accuracy with fewer evaluations of the state equation. Set `.nominal` on states whose typical magnitude is far from 1. `maxStepSize` only caps its steps: set it large enough not to slow the method down, and small enough not to step over something your model does (e.g. a short pulse in time). The steps also end at every communication point.
 
-These three suit **non-stiff** models. A model is **stiff** when its fastest dynamics are much faster than the solution it follows, e.g. a fast reaction that settles at once into a slowly drifting balance. An explicit method is then stable only for steps of the order of the fastest time scale, however smooth the solution is: a fixed-step method blows up unless `maxStepSize` is tiny (the FMU discards the step), and `DORMAND_PRINCE_5` crawls along in short steps. For stiff models there are two implicit methods, which are stable at any step. They use the [Jacobian](#jacobian-optional) of your state equation (provide it, or it is computed by finite differences):
+These three suit **non-stiff** models. A model is **stiff** when its fastest dynamics are much faster than the solution it follows, e.g. a fast reaction that settles at once into a slowly drifting balance. An explicit method is then stable only for steps of the order of the fastest time scale, however smooth the solution is: a fixed-step method blows up unless `maxStepSize` is tiny (the FMU discards the step), and `DORMAND_PRINCE_5` crawls along in short steps. For stiff models there are four implicit methods, which are stable at any step. They use the [Jacobian](#jacobian-optional) of your state equation (provide it, or it is computed by finite differences):
 
 - `ROS34PW2` chooses its step size from the tolerance, like `DORMAND_PRINCE_5`, with the same relative and absolute tolerances. It is a linearly implicit (Rosenbrock) method of order 3: a step evaluates the Jacobian and the [time derivative](#time-derivative-optional) once, solves four linear systems with one matrix, and evaluates the state equation three more times; there is no iteration that could fail to converge. The fast components die out within one step (it is L-stable), so the steps follow the slow solution. Set `maxStepSize` large enough not to slow it down. This is the method for stiff models.
 - `BACKWARD_EULER` takes steps of a fixed size, like `RUNGE_KUTTA_4`, and solves each step with Newton's method, evaluating the Jacobian in every iteration; the tolerance of the experiment decides when Newton's method has converged. It is of order 1, so it is robust rather than accurate. If Newton's method does not converge within 10 iterations (a step that is too long for a strongly nonlinear model), the FMU discards the communication step, and a shorter one may succeed.
+- `ROS34PW2_FIXED` and `LINEARLY_IMPLICIT_EULER` take steps of a fixed size, like `RUNGE_KUTTA_4`, and are linearly implicit, like `ROS34PW2`: a step solves linear systems with one matrix, without iteration, and is never repeated, so every step costs the same. `ROS34PW2_FIXED` is the method of `ROS34PW2` (order 3) without the step-size control. `LINEARLY_IMPLICIT_EULER` is of order 1 and has the cheapest step of the stiff methods: one linear system. The tolerance has no effect on either. A step fails only if the derivatives, the Jacobian or the time derivative at its start are not finite, or if the matrix of its linear systems is singular.
 
-A step of an implicit method costs more than an explicit one: it solves linear systems of the size of the state vector. It pays off when an explicit method would need far more steps for stability than for accuracy.
+A step of an implicit method costs more than an explicit one: it solves linear systems of the size of the state vector. It pays off when an explicit method would need far more steps for stability than for accuracy. Besides the state equation at the start of a step, the methods cost:
+
+| Method | Step | Order | Stiff models | Cost of a step |
+|---|---|---|---|---|
+| `FORWARD_EULER` | fixed | 1 | no | fixed: nothing more |
+| `RUNGE_KUTTA_4` | fixed | 4 | no | fixed: 3 evaluations of the state equation |
+| `DORMAND_PRINCE_5` | from the tolerance | 5 | no | depends on the solution: 6 evaluations per attempt |
+| `ROS34PW2` | from the tolerance | 3 | yes | depends on the solution: the Jacobian and the time derivative, and per attempt one LU decomposition and 3 evaluations |
+| `BACKWARD_EULER` | fixed | 1 | yes | depends on the solution: per Newton iteration (at most 10) an evaluation, the Jacobian and one LU decomposition |
+| `ROS34PW2_FIXED` | fixed | 3 | yes | fixed: the Jacobian, the time derivative, one LU decomposition and 3 evaluations |
+| `LINEARLY_IMPLICIT_EULER` | fixed | 1 | yes | fixed: the Jacobian, the time derivative and one LU decomposition |
+
+The Jacobian costs one evaluation of the state equation per state unless you provide it, the time derivative one evaluation unless you provide it (or bind `zeroTimeDerivative`).
+
+**Real time.** On a real-time target, such as a hardware-in-the-loop test bench, every communication step must finish within its frame, so the cost of a step must not depend on the solution. Choose a method whose cost is fixed: `FORWARD_EULER` or `RUNGE_KUTTA_4`, and for a stiff model `LINEARLY_IMPLICIT_EULER` or `ROS34PW2_FIXED`. With `maxStepSize` equal to the frame, every communication step is one step of the integrator.
 
 `arenstorf_orbit` is the worked example of `DORMAND_PRINCE_5`: a satellite orbit whose steps differ by orders of magnitude between the passes close to the moon and the slow arcs far out. `van_der_pol` (with `mu = 1000`) and `robertson` are worked examples of `ROS34PW2` on stiff models, and `prothero_robinson` provides its own time derivative. `second_order_reaction` is the worked example of `BACKWARD_EULER`.
 
@@ -1354,7 +1369,7 @@ static const integratorDef SDIRK2 = {
 };
 ```
 
-The method takes fixed steps, and a stage whose Newton's method does not converge discards the communication step. A **Rosenbrock method** of your own works the same way with its coefficients: a `rosenbrockMethod` (`alpha`, `gamma`, `b`, `b^`, as they are published) passed to `rosenbrockStep()`, which chooses the step size; its descriptor sets `.adaptive`, `.needsJacobian`, `.sizeOfState = sizeof(embeddedRungeKuttaState)` and `.scratchVectors = ROSENBROCK_SCRATCH_VECTORS(s)`, as `ROS34PW2` in `src/integrator.c` does.
+The method takes fixed steps, and a stage whose Newton's method does not converge discards the communication step. A **Rosenbrock method** of your own works the same way with its coefficients: a `rosenbrockMethod` (`alpha`, `gamma`, `b`, `b^`, as they are published) passed to `rosenbrockStep()`, which chooses the step size; its descriptor sets `.adaptive`, `.needsJacobian`, `.sizeOfState = sizeof(embeddedRungeKuttaState)` and `.scratchVectors = ROSENBROCK_SCRATCH_VECTORS(s)`, as `ROS34PW2` in `src/integrator.c` does. Passed to `rosenbrockFixedStep()` instead, it takes fixed steps and needs no embedded weights (`bHat` may be `NULL`); its descriptor then sets only `.needsJacobian` and `.scratchVectors`, as `ROS34PW2_FIXED` and `LINEARLY_IMPLICIT_EULER` do.
 
 ### Any other method
 

@@ -92,7 +92,10 @@
  * - A Rosenbrock method (linearly implicit) builds one Newton step into its
  *   coefficients: a step solves one linear system per stage with the same
  *   matrix, without iteration. rosenbrockStep() takes such steps with
- *   step-size control. ROS34PW2 is built on it.
+ *   step-size control; ROS34PW2 is built on it. rosenbrockFixedStep() takes
+ *   them with a fixed step, at a fixed cost per step (no iteration, no
+ *   rejection), as real time asks; ROS34PW2_FIXED and
+ *   LINEARLY_IMPLICIT_EULER are built on it.
  *
  * FMI-agnostic: the model layer does not include an FMI header.
  */
@@ -323,15 +326,15 @@ typedef struct rosenbrockMethod {
     const double* alpha;  /**< alpha_ij [s*s], row-major, 0 on and above the diagonal */
     const double* gamma;  /**< gamma_ij [s*s], row-major, 0 above the diagonal, gamma > 0 on it */
     const double* b;      /**< Weights b_j [s] */
-    const double* bHat;   /**< Embedded weights b^_j [s] */
-    int embeddedOrder;    /**< Order of the solution with the embedded weights */
+    const double* bHat;   /**< Embedded weights b^_j [s], for rosenbrockStep(); NULL = none (fixed steps only) */
+    int embeddedOrder;    /**< Order of the solution with the embedded weights, for rosenbrockStep() */
 } rosenbrockMethod;
 
 /** @brief The largest number of stages of a Rosenbrock method. */
 #define ROSENBROCK_MAX_STAGES 8
 
 /**
- * @brief Work memory rosenbrockStep() needs for a method of s stages.
+ * @brief Work memory rosenbrockStep() and rosenbrockFixedStep() need for a method of s stages.
  *
  * In vectors of length nx, for the .scratchVectors of a descriptor: the
  * states and the derivatives at the start, and one increment per stage. A
@@ -377,6 +380,50 @@ typedef struct rosenbrockMethod {
  *   model->time are then unchanged.
  */
 simStatus rosenbrockStep(modelInstance* model, const rosenbrockMethod* method, double hMax, double* hTaken);
+
+/**
+ * @brief Takes one step of a Rosenbrock method with a fixed step size.
+ *
+ * Advances the states from model->time by exactly h, under the contract of
+ * step() above: the Jacobian and df/dt at the start, as in rosenbrockStep(),
+ * then one attempt with one LU decomposition of I/(h*gamma) - J, without an
+ * error estimate. A step therefore costs a fixed amount of work: besides f
+ * at its start, one Jacobian (none with the model's .getJacobian, otherwise
+ * one evaluation of f per state), one df/dt (none with .getTimeDerivative,
+ * e.g. zeroTimeDerivative, otherwise one evaluation of f), one LU
+ * decomposition and one evaluation of f per stage after the first. There is
+ * no iteration that could fail to converge and no step that is repeated, as
+ * a real-time target needs. The tolerance model->relTol is not used, and the
+ * method needs no embedded weights.
+ *
+ * A step function of a descriptor calls it with its method:
+ *
+ *     static simStatus myStep(modelInstance* model, double hMax, double* hTaken)
+ *     {
+ *         *hTaken = hMax;
+ *         return rosenbrockFixedStep(model, &MY_METHOD, hMax);
+ *     }
+ *
+ * @param model   Pointer to the model instance. Its work memory must hold
+ *                ROSENBROCK_SCRATCH_VECTORS(method->stages) vectors, and its
+ *                integrator must be marked .needsJacobian
+ * @param method  The coefficients of the method (bHat may be NULL)
+ * @param h       Step size
+ *
+ * @return
+ * - SIM_OK: the states and model->time are at t + h.
+ * - SIM_DISCARD with the reason in model->message: the derivatives, the
+ *   Jacobian or df/dt at the start are not finite, or the matrix
+ *   I/(h*gamma) - J is singular. A fixed step has no shorter step to try; a
+ *   shorter communication step changes the matrix.
+ * - The status of an evaluation of f that did not return SIM_OK, at once.
+ * - SIM_ERROR with the reason in model->message if the method is missing or
+ *   incomplete, has more than ROSENBROCK_MAX_STAGES stages, is not linearly
+ *   implicit or has different gamma_ii, the instance lacks work memory or
+ *   the work memory of the Jacobian, or its integrator is marked
+ *   .firstSameAsLast. The states and model->time are then unchanged.
+ */
+simStatus rosenbrockFixedStep(modelInstance* model, const rosenbrockMethod* method, double h);
 
 /**
  * @brief Butcher tableau of the forward Euler method.
@@ -502,6 +549,53 @@ extern const rosenbrockMethod ROS34PW2_METHOD;
  * ROS34PW2_METHOD.
  */
 extern const integratorDef ROS34PW2;
+
+/**
+ * @brief Rosenbrock method ROS34PW2 with a fixed step, order 3, for stiff models in real time.
+ *
+ * The method of ROS34PW2 with steps of maxStepSize, like the explicit
+ * fixed-step methods (see rosenbrockFixedStep()): no error estimate, no
+ * repeated step, so every step costs the same. A step costs, besides f at
+ * its start, one Jacobian (.getJacobian of the model, or one evaluation of f
+ * per state), one df/dt (.getTimeDerivative, e.g. zeroTimeDerivative, or one
+ * more evaluation of f), one LU decomposition and three further evaluations
+ * of f. Stable for any step on a stiff model, and the fast components die
+ * out in one step (L-stable); it keeps its order with an inexact Jacobian
+ * (a W-method). The tolerance has no effect. Needs 6 vectors of work memory
+ * and the work memory of the Jacobian. Coefficients: ROS34PW2_METHOD.
+ */
+extern const integratorDef ROS34PW2_FIXED;
+
+/**
+ * @brief Coefficients of the linearly implicit Euler method.
+ *
+ * The Rosenbrock method of one stage with gamma = 1:
+ *
+ *     (I - h*J) * k = h * f(t, x) + h^2 * df/dt
+ *     x(t + h) = x(t) + k
+ *
+ * Order 1, L-stable, and a W-method: it keeps its order with any matrix in
+ * place of J. The term of df/dt makes it follow a stiff component that the
+ * time drives (it is 0 for a model that does not depend on time explicitly).
+ * No embedded weights: it takes fixed steps only.
+ */
+extern const rosenbrockMethod LINEARLY_IMPLICIT_EULER_METHOD;
+
+/**
+ * @brief Linearly implicit Euler method, order 1, for stiff models in real time.
+ *
+ * Takes steps of maxStepSize like the explicit fixed-step methods (see
+ * rosenbrockFixedStep()), each with one linear system: no iteration, no
+ * repeated step, so every step costs the same. A step costs, besides f at
+ * its start, one Jacobian (.getJacobian of the model, or one evaluation of f
+ * per state), one df/dt (.getTimeDerivative, e.g. zeroTimeDerivative, or one
+ * more evaluation of f) and one LU decomposition: the cheapest step of the
+ * stiff methods. Stable for any step on a stiff model, and the fast
+ * components die out in one step (L-stable). Its accuracy is of order 1. The
+ * tolerance has no effect. Needs 3 vectors of work memory and the work
+ * memory of the Jacobian. Coefficients: LINEARLY_IMPLICIT_EULER_METHOD.
+ */
+extern const integratorDef LINEARLY_IMPLICIT_EULER;
 
 #ifdef __cplusplus
 }

@@ -290,6 +290,20 @@ static const integratorDef MARKED_FIRST_SAME_AS_LAST = {
     .firstSameAsLast = true, .scratchVectors = ROSENBROCK_SCRATCH_VECTORS(8),
     .sizeOfState = sizeof(embeddedRungeKuttaState),
 };
+static simStatus fixedRos34pw2Copy(modelInstance* m, double hMax, double* hTaken)
+{
+    *hTaken = hMax;
+    return rosenbrockFixedStep(m, &ROS34PW2_METHOD, hMax);
+}
+
+static const integratorDef FIXED_TOO_LITTLE_SCRATCH = {
+    .name = "fixed, too little scratch", .step = fixedRos34pw2Copy, .order = 3, .needsJacobian = true,
+    .scratchVectors = ROSENBROCK_SCRATCH_VECTORS(3),
+};
+static const integratorDef FIXED_WITHOUT_JACOBIAN = {
+    .name = "fixed, without Jacobian", .step = fixedRos34pw2Copy, .order = 3,
+    .scratchVectors = ROSENBROCK_SCRATCH_VECTORS(4),
+};
 static const integratorDef ROOMY = {
     .name = "roomy", .step = ros34pw2Copy, .order = 3, .adaptive = true, .needsJacobian = true,
     .scratchVectors = ROSENBROCK_SCRATCH_VECTORS(8), .sizeOfState = sizeof(embeddedRungeKuttaState),
@@ -339,28 +353,39 @@ void tearDown(void)
  * Order
  ***************************************************/
 
-/* Error at t = 1 of the forced decay in steps of exactly h: the guess is
-   preset to hMax and the tolerance is far above the error, so every attempt
-   is taken whole */
-static double forcedDecayError(jacobianFn jacobian, timeDerivativeFn timeDerivative, double h)
+/* Error at t = 1 of the forced decay in steps of exactly h (maxStepSize = h).
+   For an adaptive method the guess is preset to hMax and the tolerance is far
+   above the error, so every attempt is taken whole */
+static double forcedDecayError(const integratorDef* integrator, jacobianFn jacobian, timeDerivativeFn timeDerivative,
+                               double h)
 {
-    instantiate(forcedDecay, jacobian, timeDerivative, &ROS34PW2, h);
-    model->relTol = 1e6;
-    *stepSizeGuess() = h;
+    instantiate(forcedDecay, jacobian, timeDerivative, integrator, h);
+    if (integrator->adaptive) {
+        model->relTol = 1e6;
+        *stepSizeGuess() = h;
+    }
     TEST_ASSERT_EQUAL_INT(SIM_OK, simulateTo(model, 1.0));
     return fabs(model->states[0] - forcedDecaySolution(1.0));
 }
 
-static void assertOrder3(jacobianFn jacobian, timeDerivativeFn timeDerivative, const char* message)
+/* The slopes of the error between successive steps are order +- 10 % */
+static void assertOrder(const integratorDef* integrator, jacobianFn jacobian, timeDerivativeFn timeDerivative,
+                        const double* steps, size_t count, double order, const char* message)
 {
-    static const double STEPS[] = { 0.1, 0.05, 0.025, 0.0125 };
-    double previous = forcedDecayError(jacobian, timeDerivative, STEPS[0]);
-    for (size_t k = 1; k < ARRAY_LEN(STEPS); k++) {
-        double error = forcedDecayError(jacobian, timeDerivative, STEPS[k]);
-        double slope = log(previous / error) / log(STEPS[k - 1] / STEPS[k]);
-        TEST_ASSERT_DOUBLE_WITHIN_MESSAGE(0.3, 3.0, slope, message);
+    double previous = forcedDecayError(integrator, jacobian, timeDerivative, steps[0]);
+    for (size_t k = 1; k < count; k++) {
+        double error = forcedDecayError(integrator, jacobian, timeDerivative, steps[k]);
+        double slope = log(previous / error) / log(steps[k - 1] / steps[k]);
+        TEST_ASSERT_DOUBLE_WITHIN_MESSAGE(0.1 * order, order, slope, message);
         previous = error;
     }
+}
+
+static const double ORDER3_STEPS[] = { 0.1, 0.05, 0.025, 0.0125 };
+
+static void assertOrder3(jacobianFn jacobian, timeDerivativeFn timeDerivative, const char* message)
+{
+    assertOrder(&ROS34PW2, jacobian, timeDerivative, ORDER3_STEPS, ARRAY_LEN(ORDER3_STEPS), 3.0, message);
 }
 
 void test_fixedSteps_convergeWithOrder3(void)
@@ -373,6 +398,44 @@ void test_fixedSteps_convergeWithOrder3_alsoWithAZeroJacobian(void)
 {
     /* A W-method keeps its order with any matrix in place of J */
     assertOrder3(zeroJacobian, forcedDecayTimeDerivative, "J = 0");
+}
+
+void test_ros34pw2Fixed_convergesWithOrder3(void)
+{
+    assertOrder(&ROS34PW2_FIXED, forcedDecayJacobian, forcedDecayTimeDerivative, ORDER3_STEPS,
+                ARRAY_LEN(ORDER3_STEPS), 3.0, "fixed: exact Jacobian and df/dt");
+    assertOrder(&ROS34PW2_FIXED, NULL, NULL, ORDER3_STEPS, ARRAY_LEN(ORDER3_STEPS), 3.0,
+                "fixed: finite differences");
+}
+
+void test_linearlyImplicitEuler_convergesWithOrder1(void)
+{
+    /* Steps where the slopes are close to 1 (measured in a Python model of
+       the method: 0.983, 0.992, 0.996; from 0.1 to 0.05 only 0.912) */
+    static const double STEPS[] = { 0.02, 0.01, 0.005, 0.0025 };
+    assertOrder(&LINEARLY_IMPLICIT_EULER, forcedDecayJacobian, forcedDecayTimeDerivative, STEPS, ARRAY_LEN(STEPS),
+                1.0, "linearly implicit Euler: exact Jacobian and df/dt");
+    assertOrder(&LINEARLY_IMPLICIT_EULER, NULL, NULL, STEPS, ARRAY_LEN(STEPS), 1.0,
+                "linearly implicit Euler: finite differences");
+}
+
+void test_linearlyImplicitEuler_isTheOneStageRosenbrockMethod(void)
+{
+    /* (I - h*J) * k = h*f + h^2*df/dt, x(t + h) = x(t) + k, with J = -1 */
+    const double t = 0.3, x = 0.2, h = 0.1;
+    instantiate(forcedDecay, forcedDecayJacobian, forcedDecayTimeDerivative, &LINEARLY_IMPLICIT_EULER, h);
+    model->time = t;
+    model->states[0] = x;
+    evaluateDerivatives(model);
+
+    double hTaken = 0.0;
+    TEST_ASSERT_EQUAL_INT(SIM_OK, LINEARLY_IMPLICIT_EULER.step(model, h, &hTaken));
+
+    double f = -x + cos(t);
+    double timeDerivative = -sin(t);
+    TEST_ASSERT_TRUE(hTaken == h);
+    TEST_ASSERT_TRUE(model->time == t + h);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-15, x + (h * f + h * h * timeDerivative) / (1.0 + h), model->states[0]);
 }
 
 /***************************************************
@@ -522,6 +585,64 @@ void test_ros34pw2_isTheEngineWithItsMethod(void)
 
     TEST_ASSERT_TRUE(hTaken == engineStep);
     TEST_ASSERT_TRUE(model->states[0] == engineState);
+}
+
+void test_fixedStep_equalsAnAdaptiveAttemptTakenWhole_bitForBit(void)
+{
+    /* The same attempt, without the error estimate */
+    instantiate(forcedDecay, forcedDecayJacobian, NULL, &ROS34PW2, 0.1);
+    model->relTol = 1e6;
+    *stepSizeGuess() = 0.1;
+    model->time = 0.3;
+    model->states[0] = 0.2;
+    evaluateDerivatives(model);
+    double hTaken = 0.0;
+    TEST_ASSERT_EQUAL_INT(SIM_OK, ROS34PW2.step(model, 0.1, &hTaken));
+    TEST_ASSERT_TRUE(hTaken == 0.1);
+    double adaptiveState = model->states[0];
+    double adaptiveTime = model->time;
+
+    instantiate(forcedDecay, forcedDecayJacobian, NULL, &ROS34PW2_FIXED, 0.1);
+    model->time = 0.3;
+    model->states[0] = 0.2;
+    evaluateDerivatives(model);
+    TEST_ASSERT_EQUAL_INT(SIM_OK, ROS34PW2_FIXED.step(model, 0.1, &hTaken));
+
+    TEST_ASSERT_TRUE(hTaken == 0.1);
+    TEST_ASSERT_EQUAL_MEMORY(&adaptiveState, &model->states[0], sizeof(double));
+    TEST_ASSERT_TRUE(model->time == adaptiveTime);
+}
+
+void test_fixedStep_evaluatesAFixedNumberOfStages(void)
+{
+    /* ROS34PW2_FIXED: f at the start, df/dt by a finite difference in time,
+     * stages 2 to 4 at t + alpha_i*h, the evaluations of the adaptive attempt.
+     * Linearly implicit Euler: f at the start and df/dt, or f alone with the
+     * model's df/dt */
+    instantiate(forcedDecay, forcedDecayJacobian, NULL, &ROS34PW2_FIXED, 0.1);
+    model->time = 0.3;
+    model->states[0] = 0.2;
+    evaluateDerivatives(model);
+    double hTaken = 0.0;
+    TEST_ASSERT_EQUAL_INT(SIM_OK, ROS34PW2_FIXED.step(model, 0.1, &hTaken));
+    TEST_ASSERT_EQUAL_INT(5, evaluations);
+    TEST_ASSERT_TRUE(evaluationTimes[0] == 0.3);
+    TEST_ASSERT_TRUE(evaluationTimes[1] == 0.3 + timeDifferenceIncrement(0.3));
+    for (size_t i = 1; i < S; i++) {
+        TEST_ASSERT_TRUE(evaluationTimes[1 + i] == 0.3 + alphaSum(i) * 0.1);
+    }
+
+    instantiate(forcedDecay, forcedDecayJacobian, NULL, &LINEARLY_IMPLICIT_EULER, 0.1);
+    evaluations = 0;
+    evaluateDerivatives(model);
+    TEST_ASSERT_EQUAL_INT(SIM_OK, LINEARLY_IMPLICIT_EULER.step(model, 0.1, &hTaken));
+    TEST_ASSERT_EQUAL_INT(2, evaluations);
+
+    instantiate(forcedDecay, forcedDecayJacobian, forcedDecayTimeDerivative, &LINEARLY_IMPLICIT_EULER, 0.1);
+    evaluations = 0;
+    evaluateDerivatives(model);
+    TEST_ASSERT_EQUAL_INT(SIM_OK, LINEARLY_IMPLICIT_EULER.step(model, 0.1, &hTaken));
+    TEST_ASSERT_EQUAL_INT(1, evaluations);
 }
 
 void test_restoredModelData_repeatTheSameSteps(void)
@@ -682,6 +803,53 @@ void test_integratorMarkedFirstSameAsLast_isRefused(void)
     assertRefused(&ROS34PW2_METHOD, "firstSameAsLast");
 }
 
+void test_fixedStep_singularMatrix_isDiscarded(void)
+{
+    /* Linearly implicit Euler, gamma = 1: with J = 1/h the matrix I/h - J is
+     * exactly 0, and a fixed step has no shorter step to try */
+    LAMBDA = 1.0 / 0.1;
+    instantiate(growth, growthJacobian, NULL, &LINEARLY_IMPLICIT_EULER, 0.1);
+    model->states[0] = 1.0;
+    assertDiscarded("singular");
+}
+
+void test_fixedStep_jacobianThatIsNotFinite_isDiscarded(void)
+{
+    instantiate(forcedDecay, nanJacobian, forcedDecayTimeDerivative, &ROS34PW2_FIXED, 0.1);
+    assertDiscarded("The Jacobian of the state equation is not finite");
+}
+
+static void assertFixedRefused(const rosenbrockMethod* method, const char* reason)
+{
+    model->time = 0.25;
+    model->states[0] = 1.5;
+    evaluateDerivatives(model);
+    model->message[0] = '\0';
+
+    TEST_ASSERT_EQUAL_INT(SIM_ERROR, rosenbrockFixedStep(model, method, 0.1));
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(model->message, reason), model->message);
+    TEST_ASSERT_TRUE(model->time == 0.25);
+    TEST_ASSERT_TRUE(model->states[0] == 1.5);
+}
+
+void test_fixedStep_needsNoEmbeddedMethodAndNoState_butItsWorkMemory(void)
+{
+    /* The linearly implicit Euler method has no embedded weights, and the
+     * fixed descriptors keep no integrator state: they take their steps */
+    TEST_ASSERT_NULL(LINEARLY_IMPLICIT_EULER_METHOD.bHat);
+    TEST_ASSERT_EQUAL_size_t(0, LINEARLY_IMPLICIT_EULER.sizeOfState);
+    TEST_ASSERT_EQUAL_size_t(0, ROS34PW2_FIXED.sizeOfState);
+    instantiate(forcedDecay, forcedDecayJacobian, NULL, &LINEARLY_IMPLICIT_EULER, 0.1);
+    TEST_ASSERT_EQUAL_INT(SIM_OK, simulateTo(model, 0.5));
+
+    instantiate(forcedDecay, forcedDecayJacobian, NULL, &FIXED_TOO_LITTLE_SCRATCH, 0.1);
+    assertFixedRefused(&ROS34PW2_METHOD, "ROSENBROCK_SCRATCH_VECTORS(4)");
+
+    instantiate(forcedDecay, forcedDecayJacobian, NULL, &FIXED_WITHOUT_JACOBIAN, 0.1);
+    TEST_ASSERT_NULL(model->jacobian);
+    assertFixedRefused(&ROS34PW2_METHOD, ".needsJacobian = true");
+}
+
 void test_modelWithoutStates_onlyAdvancesTheTime(void)
 {
     instantiate(noOutputs, NULL, NULL, &ROS34PW2, 0.01);
@@ -709,6 +877,9 @@ int main(void)
 
     RUN_TEST(test_fixedSteps_convergeWithOrder3);
     RUN_TEST(test_fixedSteps_convergeWithOrder3_alsoWithAZeroJacobian);
+    RUN_TEST(test_ros34pw2Fixed_convergesWithOrder3);
+    RUN_TEST(test_linearlyImplicitEuler_convergesWithOrder1);
+    RUN_TEST(test_linearlyImplicitEuler_isTheOneStageRosenbrockMethod);
 
     RUN_TEST(test_protheroRobinson_needsTheTimeDerivative);
     RUN_TEST(test_linearProtheroRobinson_doesNotDependOnTheTimeDerivative);
@@ -718,6 +889,8 @@ int main(void)
     RUN_TEST(test_step_evaluatesTheStagesAtTheirTimes);
     RUN_TEST(test_step_withATimeDerivative_evaluatesOnlyTheStages);
     RUN_TEST(test_ros34pw2_isTheEngineWithItsMethod);
+    RUN_TEST(test_fixedStep_equalsAnAdaptiveAttemptTakenWhole_bitForBit);
+    RUN_TEST(test_fixedStep_evaluatesAFixedNumberOfStages);
     RUN_TEST(test_restoredModelData_repeatTheSameSteps);
     RUN_TEST(test_singularMatrix_isRepeatedWithASmallerStep);
     RUN_TEST(test_stepShortenedByHMax_keepsTheLargerEarlierGuess);
@@ -729,6 +902,9 @@ int main(void)
     RUN_TEST(test_methodThatIsNotLinearlyImplicit_isRefused);
     RUN_TEST(test_instanceWithoutTheMemory_isRefused);
     RUN_TEST(test_integratorMarkedFirstSameAsLast_isRefused);
+    RUN_TEST(test_fixedStep_singularMatrix_isDiscarded);
+    RUN_TEST(test_fixedStep_jacobianThatIsNotFinite_isDiscarded);
+    RUN_TEST(test_fixedStep_needsNoEmbeddedMethodAndNoState_butItsWorkMemory);
     RUN_TEST(test_modelWithoutStates_onlyAdvancesTheTime);
 
     return UNITY_END();

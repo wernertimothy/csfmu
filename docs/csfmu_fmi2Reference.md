@@ -310,7 +310,7 @@ Informs the FMU about the simulation time window and numerical tolerances before
 |------|------|-------------|
 | `c` | `fmi2Component` | The FMU instance |
 | `toleranceDefined` | `fmi2Boolean` | Whether `tolerance` parameter is meaningful |
-| `tolerance` | `fmi2Real` | Relative tolerance for numerical integration, stored as `model->relTol`. `DORMAND_PRINCE_5` and `ROS34PW2` choose their step size from it, and `BACKWARD_EULER` stops Newton's method by it; the explicit fixed-step integrators (`FORWARD_EULER`, `RUNGE_KUTTA_4`) ignore it |
+| `tolerance` | `fmi2Real` | Relative tolerance for numerical integration, stored as `model->relTol`. `DORMAND_PRINCE_5` and `ROS34PW2` choose their step size from it, and `BACKWARD_EULER` stops Newton's method by it; the other fixed-step integrators (`FORWARD_EULER`, `RUNGE_KUTTA_4`, `ROS34PW2_FIXED`, `LINEARLY_IMPLICIT_EULER`) ignore it |
 | `startTime` | `fmi2Real` | Start time of the experiment in seconds |
 | `stopTimeDefined` | `fmi2Boolean` | Whether `stopTime` parameter is meaningful |
 | `stopTime` | `fmi2Real` | Stop time of the experiment in seconds |
@@ -352,7 +352,7 @@ if (status != fmi2OK) {
 #### Notes
 - Must be called before `fmi2EnterInitializationMode`
 - **Tolerance**: a defined `tolerance` becomes `model->relTol`. One that is not finite and greater than zero is ignored: the function returns `fmi2Warning` (logged in `logStatusWarning`), and the default applies as if `toleranceDefined` were false. FMI 2.0 defines no range for the tolerance and allows a Co-Simulation FMU to ignore it, so this is no reason to fail. If `toleranceDefined` is false, `tolerance` is not read and the model's default applies: `defaultExperiment.tolerance` of the model definition, or `1e-6` (`MODEL_DEFAULT_TOLERANCE`) if the model suggests none. The last call before `fmi2EnterInitializationMode` counts, and `fmi2Reset` restores the default
-- **How the tolerance is used**: `DORMAND_PRINCE_5` and `ROS34PW2` take, in every step, the longest step whose estimated error meets the relative tolerance and an absolute tolerance of `0.01 * tolerance * nominal` per state ("absoluteTolerance = nominal*tolerance*0.01", FMI 2.0.5, `nominal`). `BACKWARD_EULER` ends Newton's method in every step when the last correction is below `1e-3` of these tolerances. A tolerance below `100 * DBL_EPSILON` (about `2.2e-14`) is used as that value, the accuracy a step can reach
+- **How the tolerance is used**: `DORMAND_PRINCE_5` and `ROS34PW2` take, in every step, the longest step whose estimated error meets the relative tolerance and an absolute tolerance of `0.01 * tolerance * nominal` per state ("absoluteTolerance = nominal*tolerance*0.01", FMI 2.0.5, `nominal`). `BACKWARD_EULER` ends Newton's method in every step when the last correction is below `1e-3` of these tolerances. The other fixed-step methods do not use the tolerance. A tolerance below `100 * DBL_EPSILON` (about `2.2e-14`) is used as that value, the accuracy a step can reach
 - The start time, stop time (with all their digits) and tolerance are written to the log (category `logEvents`)
 - Internally stores `startTime`, `stopTime`, and initializes the internal clock to `startTime`. The clock is the model's time `model->time`, so the equations `f(t,x,u)` and `h(t,x,u)` see `t = startTime` during initialization. Outputs are recomputed with the new time when they are read next
 - If `stopTimeDefined` is true, `stopTime` must be `>= startTime`, and [`fmi2DoStep`](#fmi2dostep) later refuses to step beyond it. If it is false, `stopTime` is ignored
@@ -1086,7 +1086,7 @@ The step is computed by `simulateTo()` (`include/simulation.h`), the FMI-indepen
    - After each sub-step: the integrator must have left `model->time` at the end of the sub-step (its contract in `include/integrator.h`), up to `1e-6` of the sub-step or rounding. Otherwise the integrator is broken, and the function fails with `fmi2Error`. The model keeps the values the integrator left, and the outputs are recomputed from them when they are read
    - After each sub-step: if a state is NaN or infinite, the integration has failed. The model data are restored from the buffer, so the FMU is back at `currentCommunicationPoint` (not at the last good sub-step). The function returns `fmi2Discard` and the FMU enters **Step Failed**
 
-   **With an implicit integrator** (`BACKWARD_EULER`, `ROS34PW2`) every sub-step also evaluates the Jacobian of the state equation (the model's or by finite differences) and solves linear systems with it. `BACKWARD_EULER` solves each sub-step with Newton's method; if it does not converge within 10 iterations, the integration has failed: the model data are restored and the function returns `fmi2Discard`.
+   **With an implicit integrator** (`BACKWARD_EULER`, `ROS34PW2`, `ROS34PW2_FIXED`, `LINEARLY_IMPLICIT_EULER`) every sub-step also evaluates the Jacobian of the state equation (the model's or by finite differences) and solves linear systems with it. `BACKWARD_EULER` solves each sub-step with Newton's method; if it does not converge within 10 iterations, the integration has failed: the model data are restored and the function returns `fmi2Discard`. `ROS34PW2_FIXED` and `LINEARLY_IMPLICIT_EULER` solve a fixed number of linear systems without iteration, so every sub-step costs the same; they fail only if the matrix of the systems is singular.
 
    **With step-size control** (`DORMAND_PRINCE_5`, `ROS34PW2`) the sub-steps are not equal. Every sub-step is offered `min(maxStepSize, tEnd - t)`, and the integrator takes as much of it as its error estimate allows:
    - What remains is offered whole if it is at most `1e-9 * maxStepSize` longer than `maxStepSize`, as the `- 1e-9` above does for the fixed-step methods. `tEnd - t` is often one rounding step longer than a communication step of `maxStepSize`, and a full sub-step would leave a sub-step of about `1e-15` s behind
@@ -1156,7 +1156,7 @@ if (fmi2DoStep(fmu, time, h, fmi2False) == fmi2Discard) {
 fmi2FreeFMUstate(fmu, &atStart);
 ```
 
-A fixed-step integrator works with sub-steps of a fixed size (see `maxStepSize`), and `DORMAND_PRINCE_5` and `ROS34PW2` already shorten their steps as far as the time resolves, so retrying with a smaller communication step size usually gives the same failure. The exception is `BACKWARD_EULER`: a communication step shorter than `maxStepSize` is one shorter sub-step, which may let Newton's method converge. The `fault_injection` model (`src/models/fault_injection/`) demonstrates the protocol. Its tests in `tests/models/fault_injection/test_discard.py` exercise every allowed and refused call.
+A fixed-step integrator works with sub-steps of a fixed size (see `maxStepSize`), and `DORMAND_PRINCE_5` and `ROS34PW2` already shorten their steps as far as the time resolves, so retrying with a smaller communication step size usually gives the same failure. The exceptions are `BACKWARD_EULER`, `ROS34PW2_FIXED` and `LINEARLY_IMPLICIT_EULER`: a communication step shorter than `maxStepSize` is one shorter sub-step, which may let Newton's method converge or make a singular matrix regular. The `fault_injection` model (`src/models/fault_injection/`) demonstrates the protocol. Its tests in `tests/models/fault_injection/test_discard.py` exercise every allowed and refused call.
 
 #### Time Validation
 
@@ -1244,7 +1244,7 @@ fmi2FreeInstance(fmu);
 - **Divergence discards the step**: A step that produces NaN or infinite states, Real discrete states, Real outputs or Real local variables returns `fmi2Discard` and rolls the FMU back to the communication point (see [Discarded Steps](#discarded-steps)). Continue with `fmi2SetFMUstate`, `fmi2Reset` or `fmi2Terminate`
 - **Never pending**: The function returns `fmi2OK`, `fmi2Warning`, `fmi2Discard` or `fmi2Error`, never `fmi2Pending`
 - **Synchronous only**: Blocks until computation completes (`noSetFMUStatePriorToCurrentPoint` ignored)
-- **Step size within DoStep**: Equal sub-steps of at most `maxStepSize` with the fixed-step methods (`FORWARD_EULER`, `RUNGE_KUTTA_4`, `BACKWARD_EULER`); sub-steps chosen from the tolerance, of at most `maxStepSize`, with the adaptive ones (`DORMAND_PRINCE_5`, `ROS34PW2`)
+- **Step size within DoStep**: Equal sub-steps of at most `maxStepSize` with the fixed-step methods (`FORWARD_EULER`, `RUNGE_KUTTA_4`, `BACKWARD_EULER`, `ROS34PW2_FIXED`, `LINEARLY_IMPLICIT_EULER`); sub-steps chosen from the tolerance, of at most `maxStepSize`, with the adaptive ones (`DORMAND_PRINCE_5`, `ROS34PW2`)
 
 #### Configuration
 
@@ -1253,7 +1253,7 @@ Adjust in the model definition (`src/models/<model_name>/variables.c`):
     .maxStepSize = 1e-3,  // Maximum stable integration step
 ```
 
-With a fixed-step method (`FORWARD_EULER`, `RUNGE_KUTTA_4`, `BACKWARD_EULER`) `maxStepSize` is the step: a smaller value is more accurate, and for the explicit methods more stable, but slower. An explicit method becomes unstable when `maxStepSize` is too large for the fastest dynamics of the model; for a stiff model choose an implicit integrator (`ROS34PW2`, `BACKWARD_EULER`).
+With a fixed-step method (`FORWARD_EULER`, `RUNGE_KUTTA_4`, `BACKWARD_EULER`, `ROS34PW2_FIXED`, `LINEARLY_IMPLICIT_EULER`) `maxStepSize` is the step: a smaller value is more accurate, and for the explicit methods more stable, but slower. An explicit method becomes unstable when `maxStepSize` is too large for the fastest dynamics of the model; for a stiff model choose an implicit integrator (`ROS34PW2`, `BACKWARD_EULER`, `ROS34PW2_FIXED`, `LINEARLY_IMPLICIT_EULER`).
 
 With an adaptive method (`DORMAND_PRINCE_5`, `ROS34PW2`) `maxStepSize` only caps the steps the integrator chooses; the accuracy is set by the tolerance.
 

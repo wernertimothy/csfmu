@@ -15,12 +15,18 @@
  * the two are compared here, on two definitions that differ only in their
  * integrator (the work memory is sized for one descriptor).
  *
+ * The fixed-step stiff methods LINEARLY_IMPLICIT_EULER and ROS34PW2_FIXED
+ * complete the period in steps of 0.01, where RUNGE_KUTTA_4 discards
+ * (h*|lambda| = 30 against its limit of 2.785), with the same number of
+ * evaluations of f in every step, and get more accurate with a shorter step.
+ *
  * The van der Pol oscillator of this test is a copy of the equations, not
  * the shipped model src/models/van_der_pol (unit tests use definitions of
  * their own).
  */
 
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 #include "unity.h"
 #include "model.h"
@@ -33,8 +39,12 @@
 typedef struct { double mu; } Params;
 typedef struct { double x1; double x2; } States;
 
+/* Evaluations of the state equation */
+static long evaluations;
+
 static void vanDerPolSystem(modelInstance* m)
 {
+    evaluations++;
     const Params* p  = m->params;
     const States* x  = (const States*)m->states;
     States*       dx = (States*)m->stateDerivatives;
@@ -111,6 +121,7 @@ void setUp(void)
     COUNTING_ROS34PW2 = ROS34PW2;
     COUNTING_ROS34PW2.step = countingStep;
     steps = 0;
+    evaluations = 0;
     model = NULL;
 }
 
@@ -147,6 +158,102 @@ void test_stiffMethod_completesAPeriod_inFewerThan10000Steps(void)
     TEST_ASSERT_TRUE_MESSAGE(steps < 10000, "too many steps for one period");
 }
 
+/* The stiff model with another integrator and maxStepSize (static: the
+   model keeps a pointer to it until it is freed) */
+static void useIntegrator(const integratorDef* integrator, double maxStepSize)
+{
+    static modelDefinition definition;
+    freeModel(model);
+    definition = STIFF;
+    definition.integrator = integrator;
+    definition.maxStepSize = maxStepSize;
+    model = newModel(&definition);
+}
+
+/* x1 at t = CHECK_TIME, on the slow branch before the first jump (at about
+   807) */
+#define CHECK_TIME 500.0
+
+static double x1AtCheckTime(const integratorDef* integrator, double maxStepSize, double relTol)
+{
+    useIntegrator(integrator, maxStepSize);
+    if (relTol > 0.0) {
+        model->relTol = relTol;
+    }
+    TEST_ASSERT_EQUAL_INT_MESSAGE(SIM_OK, simulateTo(model, CHECK_TIME), model->message);
+    return model->states[0];
+}
+
+void test_fixedStepStiffMethods_completeAPeriod_whereRungeKutta4AtTheSameStepDiscards(void)
+{
+    useIntegrator(&RUNGE_KUTTA_4, 0.01);
+    TEST_ASSERT_EQUAL_INT(SIM_DISCARD, simulateTo(model, PERIOD));
+
+    const integratorDef* methods[] = { &LINEARLY_IMPLICIT_EULER, &ROS34PW2_FIXED };
+    for (size_t i = 0; i < ARRAY_LEN(methods); i++) {
+        useIntegrator(methods[i], 0.01);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(SIM_OK, simulateTo(model, PERIOD), model->message);
+        TEST_ASSERT_TRUE(isfinite(model->states[0]) && isfinite(model->states[1]));
+    }
+}
+
+void test_fixedStepStiffMethods_costTheSameInEveryStep(void)
+{
+    /* Communication steps of maxStepSize, so every call is one step, through
+     * the slow branches and the jumps alike: f at the start, df/dt by a
+     * finite difference in time (the Jacobian is the model's), and three
+     * stages for ROS34PW2_FIXED */
+    static const struct {
+        const integratorDef* integrator;
+        long perStep;
+    } CASES[] = {
+        { &LINEARLY_IMPLICIT_EULER, 2 },
+        { &ROS34PW2_FIXED, 5 },
+    };
+    for (size_t i = 0; i < ARRAY_LEN(CASES); i++) {
+        useIntegrator(CASES[i].integrator, 0.01);
+        long calls = (long)(PERIOD / 0.01);
+        long other = 0;
+        for (long k = 0; k < calls; k++) {
+            evaluations = 0;
+            TEST_ASSERT_EQUAL_INT_MESSAGE(SIM_OK, simulateTo(model, (double)(k + 1) * 0.01), model->message);
+            other += (evaluations != CASES[i].perStep);
+        }
+        TEST_ASSERT_EQUAL_INT_MESSAGE(0, other, CASES[i].integrator->name);
+    }
+}
+
+void test_fixedStepStiffMethods_getMoreAccurateWithAShorterStep(void)
+{
+    /* Against ROS34PW2 with step-size control at relTol 1e-11 (within 3e-12
+     * of itself at 1e-10). Measured errors of x1 at t = 500 with steps of 0.1
+     * and 0.05: 2.24e-5 and 1.12e-5 (linearly implicit Euler, order 1),
+     * 4.69e-9 and 1.12e-9 (ROS34PW2_FIXED: order 2 on this stiff model, the
+     * order reduction of Rosenbrock methods; 3 on a non-stiff one). The
+     * bounds are about 5 times the errors at 0.1 */
+    static const struct {
+        const integratorDef* integrator;
+        double bound;    /* on the error with a step of 0.1 */
+        double ratio;    /* the error with 0.1 over the one with 0.05 is at least this */
+    } CASES[] = {
+        { &LINEARLY_IMPLICIT_EULER, 1e-4, 1.8 },
+        { &ROS34PW2_FIXED, 2.5e-8, 3.5 },
+    };
+    double reference = x1AtCheckTime(&COUNTING_ROS34PW2, 1.0, 1e-11);
+
+    for (size_t i = 0; i < ARRAY_LEN(CASES); i++) {
+        double longer = fabs(x1AtCheckTime(CASES[i].integrator, 0.1, 0.0) - reference);
+        double shorter = fabs(x1AtCheckTime(CASES[i].integrator, 0.05, 0.0) - reference);
+
+        char message[160];
+        snprintf(message, sizeof(message), "%s: error %.3g with steps of 0.1, %.3g with 0.05",
+                 CASES[i].integrator->name, longer, shorter);
+        TEST_MESSAGE(message);
+        TEST_ASSERT_TRUE_MESSAGE(longer < CASES[i].bound, message);
+        TEST_ASSERT_TRUE_MESSAGE(longer > CASES[i].ratio * shorter, message);
+    }
+}
+
 // ============ Test Runner ============
 
 int main(void)
@@ -155,6 +262,9 @@ int main(void)
 
     RUN_TEST(test_explicitMethod_beyondItsStabilityLimit_isDiscarded);
     RUN_TEST(test_stiffMethod_completesAPeriod_inFewerThan10000Steps);
+    RUN_TEST(test_fixedStepStiffMethods_completeAPeriod_whereRungeKutta4AtTheSameStepDiscards);
+    RUN_TEST(test_fixedStepStiffMethods_costTheSameInEveryStep);
+    RUN_TEST(test_fixedStepStiffMethods_getMoreAccurateWithAShorterStep);
 
     return UNITY_END();
 }
