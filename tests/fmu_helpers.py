@@ -5,6 +5,7 @@ Status codes and status kinds are not defined here, they come from fmpy.fmi2
 """
 
 import ctypes
+import importlib
 import math
 
 import fmpy.fmi2
@@ -70,6 +71,16 @@ def enumeration_values(variable) -> list[int]:
 def enumeration_variables(model_description) -> list:
     """The variables whose type is an enumeration."""
     return [v for v in model_description.modelVariables if v.type == "Enumeration"]
+
+
+def model_test_setting(model_name: str, name: str, default=None):
+    """A setting that the test package of a model (tests/models/<model>/__init__.py)
+    gives the model-independent tests, or default if it gives none."""
+    try:
+        package = importlib.import_module(f"tests.models.{model_name}")
+    except ModuleNotFoundError:
+        return default
+    return getattr(package, name, default)
 
 
 def changed_value(variable, value=None):

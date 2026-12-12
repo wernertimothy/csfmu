@@ -1027,9 +1027,9 @@ A step of an implicit method costs more than an explicit one: it solves linear s
 
 The Jacobian costs one evaluation of the state equation per state unless you provide it, the time derivative one evaluation unless you provide it (or bind `zeroTimeDerivative`).
 
-**Real time.** On a real-time target, such as a hardware-in-the-loop test bench, every communication step must finish within its frame, so the cost of a step must not depend on the solution. Choose a method whose cost is fixed: `FORWARD_EULER` or `RUNGE_KUTTA_4`, and for a stiff model `LINEARLY_IMPLICIT_EULER` or `ROS34PW2_FIXED`. With `maxStepSize` equal to the frame, every communication step is one step of the integrator.
+**Real time.** On a real-time target, such as a hardware-in-the-loop test bench, every communication step must finish within its frame, so the cost of a step must not depend on the solution. Choose a method whose cost is fixed: `FORWARD_EULER` or `RUNGE_KUTTA_4`, and for a stiff model `LINEARLY_IMPLICIT_EULER` or `ROS34PW2_FIXED`. With `maxStepSize` equal to the frame, every communication step is one step of the integrator. The `tire` model (`src/models/tire/`) runs this way: `LINEARLY_IMPLICIT_EULER` in steps of 1 ms, each costing one evaluation of its state equation, because it provides its Jacobian and binds `zeroTimeDerivative`; its [example](../examples/tire/) closes a car around it in Python, as a test bench does.
 
-`arenstorf_orbit` is the worked example of `DORMAND_PRINCE_5`: a satellite orbit whose steps differ by orders of magnitude between the passes close to the moon and the slow arcs far out. `van_der_pol` (with `mu = 1000`) and `robertson` are worked examples of `ROS34PW2` on stiff models, and `prothero_robinson` provides its own time derivative. `second_order_reaction` is the worked example of `BACKWARD_EULER`.
+`arenstorf_orbit` is the worked example of `DORMAND_PRINCE_5`: a satellite orbit whose steps differ by orders of magnitude between the passes close to the moon and the slow arcs far out. `van_der_pol` (with `mu = 1000`) and `robertson` are worked examples of `ROS34PW2` on stiff models, and `prothero_robinson` provides its own time derivative. `second_order_reaction` is the worked example of `BACKWARD_EULER`, and `tire` that of `LINEARLY_IMPLICIT_EULER` (see Real time above).
 
 #### Units (optional)
 

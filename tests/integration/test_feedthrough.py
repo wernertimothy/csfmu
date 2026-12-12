@@ -10,12 +10,32 @@ read right after a set between steps; the tests that use this say so.
 
 import pytest
 
-from tests.fmu_helpers import changed_value, read, variables_with, write
+from tests.fmu_helpers import (
+    changed_value,
+    model_test_setting,
+    read,
+    variables_with,
+    write,
+)
 
 
 def change(fmu, variable) -> None:
     """Set a variable to a value that differs from its current one."""
     write(fmu, variable, changed_value(variable, read(fmu, variable)))
+
+
+def skip_if_feedthrough_acts_in_part_of_the_range(model_description) -> None:
+    """Skip the checks that a declared dependency is visible at the start values
+    for a model whose test package says that its direct feedthrough acts only in
+    part of the range (FEEDTHROUGH_IN_PART_OF_THE_RANGE, e.g. the tire: below a
+    speed, or while it slips). Its own tests check the dependencies where they act."""
+    if model_test_setting(
+        model_description.modelName, "FEEDTHROUGH_IN_PART_OF_THE_RANGE", False
+    ):
+        pytest.skip(
+            "the outputs follow their declared inputs only in part of the range, not at the "
+            "start values; the model's own tests check them where they act"
+        )
 
 
 def output_input_pairs(model_description, dependent: bool) -> list:
@@ -88,6 +108,7 @@ def test_outputs_follow_inputs_they_depend_on(new_fmu, model_description) -> Non
     dependent = output_input_pairs(model_description, dependent=True)
     if not dependent:
         pytest.skip("the model declares no output that depends on an input")
+    skip_if_feedthrough_acts_in_part_of_the_range(model_description)
 
     fmu = new_fmu()
     fmu.setupExperiment(startTime=0.0)
@@ -122,6 +143,7 @@ def test_outputs_follow_inputs_they_depend_on_between_steps(
     dependent = output_input_pairs(model_description, dependent=True)
     if not dependent:
         pytest.skip("the model declares no output that depends on an input")
+    skip_if_feedthrough_acts_in_part_of_the_range(model_description)
 
     fmu = initialized_fmu
 
