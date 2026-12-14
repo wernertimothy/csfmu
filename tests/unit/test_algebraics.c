@@ -309,6 +309,38 @@ static const modelDefinition DECAY_DORMAND_PRINCE_5 = { .name = "decay_dopri5", 
                                                         .integrator = &DORMAND_PRINCE_5 };
 static const modelDefinition DECAY_ROS34PW2 = { .name = "decay_ros34pw2", DECAY_FIELDS, .integrator = &ROS34PW2 };
 
+/* A lag driven by the solution of a cubic: dx/dt = -x + w with
+   0 = w + w^3 - sin(10t), x(0) = 0. At tight tolerances the bound of the
+   Newton increment, 1e-3 * rtol * |w|, falls below the rounding of w */
+static void cubicResidual(modelInstance* m)
+{
+    double w = m->algebraics[0];
+    m->algebraicResiduals[0] = w + w * w * w - sin(10.0 * m->time);
+}
+
+static void cubicLagSystem(modelInstance* m)
+{
+    m->stateDerivatives[0] = -m->states[0] + m->algebraics[0];
+}
+
+static const modelVariable CUBIC_LAG_VARIABLES[] = {
+    { .name = "x", .type = VAR_REAL, .role = VAR_STATE, .offset = 0, .size = sizeof(double), .start = 0.0 },
+    { .name = "w", .type = VAR_REAL, .role = VAR_ALGEBRAIC, .offset = 0, .size = sizeof(double), .start = 0.0 },
+};
+
+static const modelDefinition CUBIC_LAG = {
+    .name                 = "cubic_lag",
+    .variables            = CUBIC_LAG_VARIABLES,
+    .numberOfVariables    = ARRAY_LEN(CUBIC_LAG_VARIABLES),
+    .numberOfStates       = 1,
+    .numberOfAlgebraics   = 1,
+    .getStateDerivatives  = cubicLagSystem,
+    .getOutputs           = nothing,
+    .getAlgebraicResidual = cubicResidual,
+    .integrator           = &DORMAND_PRINCE_5,
+    .maxStepSize          = 1.0,
+};
+
 /***************************************************
  * Oracles
  ***************************************************/
@@ -825,6 +857,35 @@ void test_simulateTo_ros34pw2_shortensAStepWhoseStageHasNoSolution(void)
     assertDecayCompletes(&DECAY_ROS34PW2, 1e-4);
 }
 
+/* x(2) of the cubic lag, one call at the tolerance rtol */
+static double cubicLagAt2(double rtol)
+{
+    modelInstance* m = newModel(&CUBIC_LAG);
+    m->relTol = rtol;
+    TEST_ASSERT_EQUAL(SIM_OK, initializeModel(m));
+
+    simStatus status = simulateTo(m, 2.0);
+    char context[MODEL_MESSAGE_SIZE + 32];
+    snprintf(context, sizeof(context), "rtol %g: %s", rtol, m->message);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(SIM_OK, status, context);
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("", m->message, context);
+
+    double x = m->states[0];
+    freeModel(m);
+    return x;
+}
+
+void test_simulateTo_atTolerancesBelowTheRoundingOfTheNewtonBound_solvesTheAlgebraicEquations(void)
+{
+    /* Without the floor of the Newton bound the solution failed at 1e-13 at
+       t = 0.022 ("no step that reduces its correction") and passed at 2e-13
+       (measured). 1e-16 is used as 100 * DBL_EPSILON. Measured with the
+       floor: x(2) at 1e-13 and 1e-16 within 1.5e-15 of x(2) at 1e-12 */
+    double reference = cubicLagAt2(1e-12);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-10, reference, cubicLagAt2(1e-13));
+    TEST_ASSERT_DOUBLE_WITHIN(1e-10, reference, cubicLagAt2(1e-16));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -862,6 +923,7 @@ int main(void)
     RUN_TEST(test_simulateTo_discardsAFailedSolution_andRollsBack);
     RUN_TEST(test_simulateTo_dormandPrince5_shortensAStepWhoseStageHasNoSolution);
     RUN_TEST(test_simulateTo_ros34pw2_shortensAStepWhoseStageHasNoSolution);
+    RUN_TEST(test_simulateTo_atTolerancesBelowTheRoundingOfTheNewtonBound_solvesTheAlgebraicEquations);
 
     return UNITY_END();
 }

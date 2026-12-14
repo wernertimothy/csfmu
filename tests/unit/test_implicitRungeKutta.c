@@ -174,6 +174,20 @@ static void protheroRobinson(modelInstance* m)
     m->stateDerivatives[0] = -1e6 * (m->states[0] - cos(m->time)) - sin(m->time);
 }
 
+/* dx/dt = -x^3 + sin(t): nonlinear, so Newton's method needs several
+   iterations, whose last increments are at the rounding of x */
+static void forcedCubic(modelInstance* m)
+{
+    double x = m->states[0];
+    m->stateDerivatives[0] = -x * x * x + sin(m->time);
+}
+
+static void forcedCubicJacobian(modelInstance* m)
+{
+    jacobianCalls++;
+    m->jacobian[0] = -3.0 * m->states[0] * m->states[0];
+}
+
 /* dx/dt = -1e8 * atan(x): from x = 10 with h = 0.01 the Newton iterates
    jump between about +-1.6e6 and never converge */
 static void arctangent(modelInstance* m)
@@ -371,6 +385,29 @@ void test_robertson_keepsItsLinearInvariant(void)
     TEST_ASSERT_TRUE(worst <= 1e-13);
 }
 
+/* x(10) of dx/dt = -x^3 + sin(t), x(0) = 1, backward Euler in steps of 0.01
+   at the tolerance rtol */
+static double forcedCubicAt10(double rtol)
+{
+    instantiate(forcedCubic, forcedCubicJacobian, &BACKWARD_EULER, 0.01);
+    model->states[0] = 1.0;
+    model->relTol = rtol;
+    simStatus status = simulateTo(model, 10.0);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(SIM_OK, status, model->message);
+    return model->states[0];
+}
+
+void test_backwardEuler_atTolerancesBelowTheRoundingOfTheNewtonBound_converges(void)
+{
+    /* Without the floor of the Newton bound the step at t = 0.91 did not
+       converge in 10 iterations at 1e-13, and every step did at 2e-13
+       (measured). 1e-16 is used as 100 * DBL_EPSILON. Measured with the
+       floor: x(10) at 1e-13 and 1e-16 equal to x(10) at 1e-12 */
+    double reference = forcedCubicAt10(1e-12);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-10, reference, forcedCubicAt10(1e-13));
+    TEST_ASSERT_DOUBLE_WITHIN(1e-10, reference, forcedCubicAt10(1e-16));
+}
+
 /***************************************************
  * Failures and refusals
  ***************************************************/
@@ -466,6 +503,7 @@ int main(void)
 
     RUN_TEST(test_lStableMethods_dampTheFastTransientInOneStep);
     RUN_TEST(test_robertson_keepsItsLinearInvariant);
+    RUN_TEST(test_backwardEuler_atTolerancesBelowTheRoundingOfTheNewtonBound_converges);
 
     RUN_TEST(test_newtonThatDoesNotConverge_isDiscardedAndRolledBack);
     RUN_TEST(test_stateEquationThatIsNotFinite_isDiscarded);

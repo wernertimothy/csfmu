@@ -281,7 +281,9 @@ simStatus embeddedRungeKuttaStep(modelInstance* model, const butcherTableau* tab
  * - The stage has converged when the Newton increment is at most 1e-3 in the
  *   scaled RMS norm of embeddedRungeKuttaStep() (with the relative tolerance
  *   model->relTol and atol_i = 0.01 * rtol * nominal_i): far below the
- *   tolerance. At most 10 iterations.
+ *   tolerance. Below rtol = 2.2e-12 the bound is 10 * DBL_EPSILON / rtol
+ *   instead, so that it stays above the rounding of the states. At most 10
+ *   iterations.
  *
  * On return the states and model->time are at t + h. The method is not
  * adaptive: a step it cannot complete is discarded, and a shorter

@@ -10,6 +10,12 @@
 #define ALGEBRAIC_NEWTON_MAX_ITERATIONS 10
 #define ALGEBRAIC_NEWTON_TOLERANCE      1e-3
 
+/* ... and the same floor above rounding: the bound is at least
+   ALGEBRAIC_NEWTON_ROUNDING_FLOOR * DBL_EPSILON / rtol (as RADAU5), since
+   1e-3 * rtol * |w| is less than one ulp of w for rtol below about 2e-13.
+   The floor takes over below rtol = 2.2e-12 */
+#define ALGEBRAIC_NEWTON_ROUNDING_FLOOR 10.0
+
 /* Smallest damping factor of a Newton step: the step is halved at most 10
    times (1, 1/2, ..., 1/1024) */
 #define ALGEBRAIC_MIN_DAMPING (1.0 / 1024.0)
@@ -198,12 +204,18 @@ static simStatus dampedNewtonStep(modelInstance* model, const double* iterate, c
  *   not see the algebraic variables move (an error of percent instead of
  *   about 1e-8 in a Jacobian, measured on a diode network)
  * - The increment is measured in the scaled root mean square norm of the
- *   integrators: dw_i / (atol_i + rtol * |w_i|) at the new iterate. With the
- *   finite-difference dg/dw (exact to about 1e-9 relative) every iteration
- *   reduces the error by about that factor, so the error left after the
- *   last increment is far below the bound; it is also why a linear equation
- *   takes three iterations from a far guess (the bound of about 3e-10 at
- *   rtol 1e-6 is below the error of the first step)
+ *   integrators: dw_i / (atol_i + rtol * |w_i|) at the new iterate, and the
+ *   bound is ALGEBRAIC_NEWTON_TOLERANCE, or 10 * DBL_EPSILON / rtol where
+ *   that is larger. Without that floor the bound falls below the rounding of
+ *   w for rtol below about 2e-13, and the damping cannot see a reduction
+ *   there either: 0 = w + w^3 - sin(10t) with DORMAND_PRINCE_5 was solved at
+ *   rtol 2e-13 and failed at 1e-13 ("no step that reduces its correction",
+ *   measured)
+ * - With the finite-difference dg/dw (exact to about 1e-9 relative) every
+ *   iteration reduces the error by about that factor, so the error left
+ *   after the last increment is far below the bound; it is also why a
+ *   linear equation takes three iterations from a far guess (the bound of
+ *   about 3e-10 at rtol 1e-6 is below the error of the first step)
  * - A converged increment is applied in full; only an iteration that goes
  *   on is damped. The last iteration is not, as nothing follows it
  * - Damping makes Newton's method converge from far away where the full
@@ -229,6 +241,7 @@ simStatus evaluateAlgebraics(modelInstance* model)
     }
 
     double rtol = fmax(model->relTol, MIN_RELATIVE_TOLERANCE);
+    double tolerance = fmax(ALGEBRAIC_NEWTON_TOLERANCE, ALGEBRAIC_NEWTON_ROUNDING_FLOOR * DBL_EPSILON / rtol);
     double* w = model->algebraics;
     double* base = algebraicVector(model, ALGEBRAIC_BASE_RESIDUALS);
     double* increment = algebraicVector(model, ALGEBRAIC_INCREMENT);
@@ -273,7 +286,7 @@ simStatus evaluateAlgebraics(modelInstance* model)
                                          "t = %.16g.", model->time);
             break;
         }
-        if (norm <= ALGEBRAIC_NEWTON_TOLERANCE) {
+        if (norm <= tolerance) {
             return SIM_OK;
         }
         if (iteration == ALGEBRAIC_NEWTON_MAX_ITERATIONS) {

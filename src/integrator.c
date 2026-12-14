@@ -27,6 +27,12 @@
 #define NEWTON_MAX_ITERATIONS 10
 #define NEWTON_TOLERANCE      1e-3
 
+/* ... but at least NEWTON_ROUNDING_FLOOR * DBL_EPSILON / rtol (as RADAU5):
+   1e-3 * rtol * |x| is less than one ulp of x for rtol below about 2e-13,
+   where the increment, which carries the rounding of the residual, passes
+   only by chance. The floor takes over below rtol = 2.2e-12 */
+#define NEWTON_ROUNDING_FLOOR 10.0
+
 /* Coefficient a_ij of a tableau, i and j counted from 0 */
 static double coefficient(const butcherTableau* tableau, size_t i, size_t j)
 {
@@ -200,6 +206,13 @@ simStatus explicitRungeKuttaStep(modelInstance* model, const butcherTableau* tab
 static double relativeTolerance(const modelInstance* model)
 {
     return fmax(model->relTol, MIN_RELATIVE_TOLERANCE);
+}
+
+/* The bound of the Newton increment at the relative tolerance rtol, in the
+   scaled norm: NEWTON_TOLERANCE, or the floor above rounding if larger */
+static double newtonTolerance(double rtol)
+{
+    return fmax(NEWTON_TOLERANCE, NEWTON_ROUNDING_FLOOR * DBL_EPSILON / rtol);
 }
 
 /* Scale of state i for the error norm: atol_i + rtol * magnitude, with the
@@ -608,7 +621,11 @@ static simStatus checkDiagonallyImplicitTableau(modelInstance* model, const butc
  *   model->iterationMatrix; it is measured in the scaled RMS norm of the
  *   error estimate of the adaptive methods (errorScale(), with the tolerance
  *   model->relTol), and the stage is converged when it is at most
- *   NEWTON_TOLERANCE
+ *   NEWTON_TOLERANCE, or 10 * DBL_EPSILON / rtol where that is larger
+ *   (newtonTolerance()). Without that floor the bound falls below the
+ *   rounding of X for rtol below about 2e-13: backward Euler on
+ *   dx/dt = -x^3 + sin(t) in steps of 0.01 converged at rtol 2e-13 and did
+ *   not at 1e-13 (measured)
  * - The stage k_i = (X - z) / (h*a_ii) is reconstructed from X rather than
  *   evaluated as f(t_i, X), which would amplify the remaining Newton error
  *   by the stiffness
@@ -624,6 +641,7 @@ static simStatus solveImplicitStage(modelInstance* model, size_t stage, size_t s
     double* increment = implicitVector(model, stages + 2);
     double* matrix = model->iterationMatrix;
     double factor = h * diagonal;
+    double tolerance = newtonTolerance(rtol);
 
     memcpy(model->states, explicitPart, nx * sizeof(double));
 
@@ -656,7 +674,7 @@ static simStatus solveImplicitStage(modelInstance* model, size_t stage, size_t s
             return modelDiscard(model, "The Newton iteration of stage %zu is not finite at t = %.16g.", stage + 1,
                                 model->time);
         }
-        if (norm <= NEWTON_TOLERANCE) {
+        if (norm <= tolerance) {
             double* k = implicitVector(model, 1 + stage);
             for (size_t i = 0; i < nx; i++) {
                 k[i] = (model->states[i] - explicitPart[i]) / factor;
