@@ -75,7 +75,10 @@ extern "C" {
  *   rtol = model->relTol and atol_i = 0.01 * rtol * nominal_i (the
  *   tolerances of the integrators). Below rtol = 2.2e-12 the bound is
  *   10 * DBL_EPSILON / rtol instead, so that it stays above the rounding of
- *   w. It takes at most 10 iterations.
+ *   w. It takes at most 50 iterations, more than the 10 of a stage of an
+ *   implicit integrator: many solutions have no step that a failure could
+ *   shorten (the initialization, the first solution after a set or an
+ *   event), and a jump of an input can take more than 10.
  * - An iteration that has not converged is damped where the full step
  *   overshoots (Deuflhard's natural monotonicity test): the step
  *   w + lambda * dw is taken with the largest lambda of 1, 1/2, ..., 1/1024

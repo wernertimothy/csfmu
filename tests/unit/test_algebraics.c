@@ -220,14 +220,16 @@ static void residualWithoutRoot(modelInstance* m)
     m->algebraicResiduals[0] = w * w + 1.0;
 }
 
-/* g = w*|w|^(2/3): Newton's method shortens w by 0.4 per iteration (the root
-   0 is not simple), so every full step is accepted, but it converges too
-   slowly */
+/* g = w^9: Newton's method shortens w by 1/9 per iteration (the root 0 is
+   not simple), so every full step is accepted (the simplified correction
+   is (8/9)^9 = 0.35 times the increment), but it converges too slowly: after
+   50 iterations w is still (8/9)^50 = 2.8e-3 */
 static void residualConvergingSlowly(modelInstance* m)
 {
     double w = m->algebraics[0];
+    double square = w * w;
     residualCalls++;
-    m->algebraicResiduals[0] = w * cbrt(w * w);
+    m->algebraicResiduals[0] = w * (square * square) * (square * square);
 }
 
 #define BROKEN_FIELDS                                           \
@@ -529,8 +531,8 @@ void test_solve_discardsAnIterationThatDoesNotConverge(void)
 
     TEST_ASSERT_EQUAL(SIM_DISCARD, evaluateAlgebraics(m));
 
-    TEST_ASSERT_NOT_NULL(strstr(m->message, "did not converge in 10 iterations"));
-    TEST_ASSERT_EQUAL_INT(1 + 10 + 9, residualCalls);
+    TEST_ASSERT_NOT_NULL(strstr(m->message, "did not converge in 50 iterations"));
+    TEST_ASSERT_EQUAL_INT(1 + 50 + 49, residualCalls);
     TEST_ASSERT_EQUAL_DOUBLE(1.0, m->algebraics[0]);
     freeModel(m);
 }
@@ -768,6 +770,30 @@ void test_initializeModel_doesNotSolveAfterAFailedInitialize(void)
     freeModel(m);
 }
 
+void test_initializeModel_convergesFromAGuessOnTheSteepSideOfTheDiode(void)
+{
+    /* Above the forward voltage the exponential makes Newton's method walk
+       down by about V_T per iteration. Measured: 21 to 23 iterations from a
+       guess of 1 V and 41 to 43 from 1.5 V (failed with a limit of 10),
+       4 to 10 from the guesses up to 0.6 V */
+    static const double SOURCES[] = { 5.0, 12.0, 24.0 };
+    static const double GUESSES[] = { -1.0, 0.0, 0.3, 0.6, 1.0, 1.5 };
+    ((Params*)model->params)->diode = true;
+
+    for (size_t i = 0; i < ARRAY_LEN(SOURCES); i++) {
+        for (size_t j = 0; j < ARRAY_LEN(GUESSES); j++) {
+            beginInitialization(model);
+            setValues(model, SOURCES[i], 0.0, GUESSES[j]);
+
+            char context[MODEL_MESSAGE_SIZE + 64];
+            simStatus status = initializeModel(model);
+            snprintf(context, sizeof(context), "u = %g V from %g V: %s", SOURCES[i], GUESSES[j], model->message);
+            TEST_ASSERT_EQUAL_INT_MESSAGE(SIM_OK, status, context);
+            TEST_ASSERT_DOUBLE_WITHIN_MESSAGE(1e-12, diodeNodeVoltage(SOURCES[i], 0.0), model->algebraics[0], context);
+        }
+    }
+}
+
 void test_initializeModel_reportsAFailedSolution_andKeepsTheGuess(void)
 {
     setValues(model, NAN, 0.6, 0.7);
@@ -820,6 +846,35 @@ void test_simulateTo_discardsAFailedSolution_andRollsBack(void)
     TEST_ASSERT_EQUAL_DOUBLE(1.0, m->time);
     TEST_ASSERT_EQUAL_DOUBLE(vC, m->states[0]);
     TEST_ASSERT_EQUAL_DOUBLE(vN, m->algebraics[0]);
+    freeModel(m);
+}
+
+/* The diode network initialized at a source of 50 V with the capacitor at
+   0.55 V, then the source set to 0.5 V: the next solution starts far above
+   the diode's forward voltage, and no step can be shortened for it */
+static modelInstance* diodeNetworkAfterAJumpFrom50To0_5V(void)
+{
+    modelInstance* m = newModel(&NETWORK_ROS34PW2);
+    ((Params*)m->params)->diode = true;
+    setValues(m, 50.0, 0.55, 0.0);
+    TEST_ASSERT_EQUAL(SIM_OK, initializeModel(m));
+    ((Inputs*)m->inputs)->u = 0.5;
+    return m;
+}
+
+void test_jumpOfTheInput_farAboveTheForwardVoltage_isSolvedForTheOutputs_andAtTheStartOfAStep(void)
+{
+    /* Measured: the solution takes 11 iterations; with a limit of 10 both
+       calls failed, and so would the FMU: fmi2Error when the outputs are
+       read after the set, fmi2Discard for every step after it */
+    modelInstance* m = diodeNetworkAfterAJumpFrom50To0_5V();
+    TEST_ASSERT_EQUAL_INT_MESSAGE(SIM_OK, evaluateOutputs(m), m->message);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-12, diodeNodeVoltage(0.5, 0.55), ((Outputs*)m->outputs)->node);
+    freeModel(m);
+
+    m = diodeNetworkAfterAJumpFrom50To0_5V();
+    TEST_ASSERT_EQUAL_INT_MESSAGE(SIM_OK, simulateTo(m, 0.1), m->message);
+    TEST_ASSERT_EQUAL_STRING("", m->message);
     freeModel(m);
 }
 
@@ -917,10 +972,12 @@ int main(void)
     RUN_TEST(test_initializeModel_startsEveryRunFromTheSameGuess);
     RUN_TEST(test_initializeModel_takesNewGuessesAfterBeginInitialization);
     RUN_TEST(test_initializeModel_doesNotSolveAfterAFailedInitialize);
+    RUN_TEST(test_initializeModel_convergesFromAGuessOnTheSteepSideOfTheDiode);
     RUN_TEST(test_initializeModel_reportsAFailedSolution_andKeepsTheGuess);
 
     RUN_TEST(test_simulateTo_withFiniteDifferencesThroughTheSolution_followsTheAnalyticSolution);
     RUN_TEST(test_simulateTo_discardsAFailedSolution_andRollsBack);
+    RUN_TEST(test_jumpOfTheInput_farAboveTheForwardVoltage_isSolvedForTheOutputs_andAtTheStartOfAStep);
     RUN_TEST(test_simulateTo_dormandPrince5_shortensAStepWhoseStageHasNoSolution);
     RUN_TEST(test_simulateTo_ros34pw2_shortensAStepWhoseStageHasNoSolution);
     RUN_TEST(test_simulateTo_atTolerancesBelowTheRoundingOfTheNewtonBound_solvesTheAlgebraicEquations);

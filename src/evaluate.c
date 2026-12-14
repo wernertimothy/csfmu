@@ -6,8 +6,16 @@
 
 /* Newton's method for the algebraic equations: the rules of the implicit
    integrators (integrator.c), which measure the increment in the same
-   scaled norm and stop at the same bound */
-#define ALGEBRAIC_NEWTON_MAX_ITERATIONS 10
+   scaled norm and stop at the same bound, but with more iterations. Their
+   10 suit a stage, which a shorter step can rescue. Many solutions have no
+   step to shorten: the initialization, the first solution after the master
+   sets an input or a parameter (at the start of a step, or for the outputs
+   it reads) and after an event. There a jump of an input or a rough guess
+   can need far more iterations: on the diode network of rc_network_dae, 12
+   for jumps of the source between -50 and 50 V, and 17 to 43 from a guess
+   of 1 to 1.5 V at 5 to 24 V (measured). A solution that converges in 10
+   iterations is unchanged by the larger limit */
+#define ALGEBRAIC_NEWTON_MAX_ITERATIONS 50
 #define ALGEBRAIC_NEWTON_TOLERANCE      1e-3
 
 /* ... and the same floor above rounding: the bound is at least

@@ -21,8 +21,10 @@
 #define MIN_RELATIVE_TOLERANCE (100.0 * DBL_EPSILON)
 
 /* Newton iteration of diagonallyImplicitRungeKuttaStep(): at most this many
-   iterations per stage (as the algebraic equations of P3.4), converged when
-   the increment is at most NEWTON_TOLERANCE in the scaled norm of the error
+   iterations per stage (a stage that does not converge discards the step,
+   and a shorter one may succeed; the algebraic equations, which often have
+   no step to shorten, allow 50, see evaluate.c), converged when the
+   increment is at most NEWTON_TOLERANCE in the scaled norm of the error
    estimate, i.e. 1e-3 of the tolerance */
 #define NEWTON_MAX_ITERATIONS 10
 #define NEWTON_TOLERANCE      1e-3

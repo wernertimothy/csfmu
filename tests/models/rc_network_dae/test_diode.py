@@ -9,8 +9,8 @@ so it holds the node near that voltage. After a step of the source the full
 Newton step overshoots the forward voltage, and the solver damps it: without
 damping, the jump from 1 to 5 V would take 32 iterations with the capacitor
 discharged and 12 to 17 with it charged to 0.2 ... 0.4 V (as at t = 1 below),
-a start at 0 V with 5 V applied 84 (measured in Python), more than the 10 the
-solver allows.
+a start at 0 V with 5 V applied 84 (measured in Python). Damped, the jump
+takes 5 or 6 (measured in C).
 
 There is no closed-form solution. The oracles: the node voltage solves the
 algebraic equation (a bisection in Python, and the residual), and the
