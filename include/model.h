@@ -400,10 +400,14 @@ typedef void (*algebraicResidualFn)(modelInstance* model);
  * discarded and rolled back.
  *
  * The function is called once per evaluation of the state equation, right
- * after it. It reads what the state equation reads (the time, the states, the
- * algebraic variables, the inputs, the parameters, the discrete states and the
- * internals), never the outputs or the local variables, and changes nothing
- * but model->massMatrix. A Jacobian or time derivative the model provides
+ * after it, but only at finite states: at the stage of a trial step that
+ * overshot to states that are not finite, the state derivatives are NaN
+ * without it, and the integrator treats them as a NaN of the state equation
+ * of a model without a mass matrix. It reads what the state equation reads
+ * (the time, the states, the algebraic variables, the inputs, the
+ * parameters, the discrete states and the internals), never the outputs or
+ * the local variables, and changes nothing but model->massMatrix. A
+ * Jacobian or time derivative the model provides
  * (jacobianFn, timeDerivativeFn) is that of the solved dx/dt = M^-1 * f.
  *
  * @param model Pointer to the model instance

@@ -110,7 +110,10 @@ simStatus evaluateAlgebraics(modelInstance* model);
  * equation writes the right-hand side f, and the function then solves
  * M * dx/dt = f: it calls the model's getMassMatrix, decomposes M by LU with
  * partial pivoting (luDecompose() in linalg.h) and overwrites
- * model->stateDerivatives with dx/dt = M^-1 * f.
+ * model->stateDerivatives with dx/dt = M^-1 * f. At states that are not
+ * finite (the stage of a trial step that overshot), M is not evaluated:
+ * model->stateDerivatives is NaN, as the state equation of the same model
+ * without a mass matrix would give there, and the function returns SIM_OK.
  *
  * @param model Pointer to the model instance
  *
@@ -118,8 +121,9 @@ simStatus evaluateAlgebraics(modelInstance* model);
  *         is then not called): SIM_DISCARD for a numerical failure,
  *         SIM_ERROR with the reason in model->message. With a mass matrix
  *         also SIM_DISCARD with the reason in model->message if M is singular
- *         or not finite (model->stateDerivatives then holds f, not dx/dt),
- *         and SIM_ERROR if the instance has no work memory for M
+ *         or not finite at finite states (model->stateDerivatives then holds
+ *         f, not dx/dt), and SIM_ERROR if the instance has no work memory
+ *         for M
  */
 simStatus evaluateDerivatives(modelInstance* model);
 

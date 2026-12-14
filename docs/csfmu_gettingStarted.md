@@ -763,6 +763,7 @@ The model definition names the mass matrix function:
 
 - After every evaluation of the state equation, the FMU decomposes `M` by LU with partial pivoting and solves `M·dx/dt = f`. The integrators, the [Jacobian](#jacobian-optional), the [time derivative](#time-derivative-optional) and the location of [state events](#state-events) all see the solved derivatives. That costs one decomposition of an `nx × nx` matrix per evaluation, little for the few states of a mechanism.
 - If `M` is singular or not finite there, the communication step is discarded and the FMU rolls back, as for any numerical failure. The methods with step-size control (`DORMAND_PRINCE_5`, `ROS34PW2`) first try a shorter step when it happens at a stage of a step.
+- Your mass matrix is only called at finite states. A trial step that overshoots can give a stage NaN states. There the derivatives are NaN without calling `M`, and the integrator handles them as it would without a mass matrix: the methods with step-size control try a shorter step.
 - A model with [algebraic equations](#algebraic-equations) has them solved first, so its mass matrix may read the algebraic variables.
 
 `double_pendulum_on_cart` keeps its energy and its horizontal momentum, computed from the positions and velocities of the two masses and not from `M(q)`, to within `3e-7` J and `5e-8` N·s over 10 s of chaotic motion at the step `1e-3`, and both drifts shrink with the order of the integrator, 4.

@@ -22,9 +22,14 @@
  * with the states (x, th, v, w) and the unit rows dx/dt = v, dth/dt = w. The
  * parameter scale multiplies the 2x2 block, so a test can make the mass matrix
  * singular (0) or not finite (NaN).
+ *
+ * A decay whose trial stages overshoot into NaN, written once without and once
+ * with a mass matrix, checks that a NaN that comes in with the states is
+ * passed on as without a mass matrix, and not reported as a failure of M.
  */
 
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 #include "unity.h"
 #include "model.h"
@@ -246,6 +251,62 @@ static const modelDefinition WITH_ALGEBRAIC_MASS = {
 };
 
 /***************************************************
+ * A decay whose trial stages overshoot into NaN:
+ *     dx/dt = -k*sqrt(x)^2 = -k*x for x >= 0, NaN for x < 0
+ * once as an ODE and once with the mass matrix M = 1 + 0*x, which is 1 at
+ * every finite x (so the solution leaves f as it is, bit for bit) and NaN at
+ * a state that is not finite. With steps of up to 1 s the integrators try
+ * stages beyond x = 0: their f is NaN, and the stages after them have NaN
+ * states
+ ***************************************************/
+
+#define DECAY_RATE 10.0
+
+static int decayMassMatrixCalls;           /* calls of the decay's mass matrix */
+static int decayMassMatrixCallsNotFinite;  /* the calls among them at a state that is not finite */
+
+static void decaySystem(modelInstance* m)
+{
+    double root = sqrt(m->states[0]);
+    m->stateDerivatives[0] = -DECAY_RATE * root * root;
+}
+
+static void decayMassMatrix(modelInstance* m)
+{
+    decayMassMatrixCalls++;
+    if (!isfinite(m->states[0])) {
+        decayMassMatrixCallsNotFinite++;
+    }
+    m->massMatrix[0] = 1.0 + 0.0 * m->states[0];
+}
+
+static const modelVariable DECAY_VARIABLES[] = {
+    { .name = "x", .type = VAR_REAL, .role = VAR_STATE, .offset = 0, .size = sizeof(double), .start = 1.0 },
+};
+
+#define DECAY_FIELDS                                   \
+    .variables           = DECAY_VARIABLES,            \
+    .numberOfVariables   = ARRAY_LEN(DECAY_VARIABLES), \
+    .numberOfStates      = 1,                          \
+    .getStateDerivatives = decaySystem,                \
+    .getOutputs          = noOutputs,                  \
+    .maxStepSize         = 1.0
+
+static const modelDefinition DECAY_DORMAND_PRINCE_5 = { .name = "decay_dopri5", DECAY_FIELDS,
+                                                        .integrator = &DORMAND_PRINCE_5 };
+static const modelDefinition DECAY_DORMAND_PRINCE_5_MASS = { .name = "decay_dopri5_mass", DECAY_FIELDS,
+                                                             .getMassMatrix = decayMassMatrix,
+                                                             .integrator = &DORMAND_PRINCE_5 };
+static const modelDefinition DECAY_ROS34PW2 = { .name = "decay_ros34pw2", DECAY_FIELDS, .integrator = &ROS34PW2 };
+static const modelDefinition DECAY_ROS34PW2_MASS = { .name = "decay_ros34pw2_mass", DECAY_FIELDS,
+                                                     .getMassMatrix = decayMassMatrix, .integrator = &ROS34PW2 };
+static const modelDefinition DECAY_RUNGE_KUTTA_4 = { .name = "decay_rk4", DECAY_FIELDS,
+                                                     .integrator = &RUNGE_KUTTA_4 };
+static const modelDefinition DECAY_RUNGE_KUTTA_4_MASS = { .name = "decay_rk4_mass", DECAY_FIELDS,
+                                                          .getMassMatrix = decayMassMatrix,
+                                                          .integrator = &RUNGE_KUTTA_4 };
+
+/***************************************************
  * Helpers
  ***************************************************/
 
@@ -419,6 +480,92 @@ void test_simulateTo_discardsASingularMassMatrix_andRollsBack(void)
     TEST_ASSERT_EQUAL_MEMORY(states, model->states, sizeof(states));
 }
 
+void test_evaluateDerivatives_atStatesThatAreNotFinite_givesNaN_withoutTheMassMatrix(void)
+{
+    /* The states of a trial stage that overshot: the NaN comes in with them,
+       so it is passed on as the state equation alone would, and M is neither
+       evaluated nor blamed */
+    setState(model, 0.0, NAN, 0.0, 2.0, 1.0);
+
+    TEST_ASSERT_EQUAL(SIM_OK, evaluateDerivatives(model));
+
+    TEST_ASSERT_EQUAL(0, massMatrixCalls);
+    TEST_ASSERT_EQUAL_STRING("", model->message);
+    for (size_t i = 0; i < 4; i++) {
+        TEST_ASSERT_TRUE(isnan(model->stateDerivatives[i]));
+    }
+}
+
+/* One call of both forms of the decay over [0, tEnd] at the tolerance rtol:
+   the same status, message, time and states, bit for bit, and the mass
+   matrix is evaluated, but never at a state that is not finite. Returns the
+   instance with the mass matrix, for the checks of the caller */
+static modelInstance* simulateDecayInBothForms(const modelDefinition* ode, const modelDefinition* withMass,
+                                               double rtol, double tEnd)
+{
+    modelInstance* plain = newModel(ode);
+    modelInstance* m = newModel(withMass);
+    plain->relTol = rtol;
+    m->relTol = rtol;
+    TEST_ASSERT_EQUAL(SIM_OK, initializeModel(plain));
+    TEST_ASSERT_EQUAL(SIM_OK, initializeModel(m));
+    decayMassMatrixCalls = 0;
+    decayMassMatrixCallsNotFinite = 0;
+
+    simStatus status = simulateTo(plain, tEnd);
+    simStatus statusWithMass = simulateTo(m, tEnd);
+
+    char context[2 * MODEL_MESSAGE_SIZE + 64];
+    snprintf(context, sizeof(context), "%s at rtol %g: '%s' without, '%s' with the mass matrix", withMass->name,
+             rtol, plain->message, m->message);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(status, statusWithMass, context);
+    TEST_ASSERT_EQUAL_STRING_MESSAGE(plain->message, m->message, context);
+    TEST_ASSERT_TRUE_MESSAGE(plain->time == m->time, context);
+    TEST_ASSERT_EQUAL_MEMORY_MESSAGE(plain->states, m->states, sizeof(double), context);
+    TEST_ASSERT_TRUE_MESSAGE(decayMassMatrixCalls > 0, context);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, decayMassMatrixCallsNotFinite, context);
+
+    freeModel(plain);
+    return m;
+}
+
+/* The adaptive methods reject the attempts whose stages overshoot, and the
+   solution decays to x(3) = exp(-30), within the absolute tolerance
+   0.01 * rtol * nominal (1) */
+static void assertDecayCompletesAsWithoutAMassMatrix(const modelDefinition* ode, const modelDefinition* withMass,
+                                                     double rtol)
+{
+    modelInstance* m = simulateDecayInBothForms(ode, withMass, rtol, 3.0);
+
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("", m->message, withMass->name);
+    TEST_ASSERT_TRUE_MESSAGE(m->time == 3.0, withMass->name);
+    TEST_ASSERT_TRUE_MESSAGE(m->states[0] >= 0.0, withMass->name);
+    TEST_ASSERT_DOUBLE_WITHIN_MESSAGE(0.01 * rtol, exp(-3.0 * DECAY_RATE), m->states[0], withMass->name);
+    freeModel(m);
+}
+
+void test_simulateTo_adaptive_stageThatOvershoots_behavesAsWithoutAMassMatrix(void)
+{
+    assertDecayCompletesAsWithoutAMassMatrix(&DECAY_DORMAND_PRINCE_5, &DECAY_DORMAND_PRINCE_5_MASS, 1e-3);
+    assertDecayCompletesAsWithoutAMassMatrix(&DECAY_DORMAND_PRINCE_5, &DECAY_DORMAND_PRINCE_5_MASS, 1e-4);
+    assertDecayCompletesAsWithoutAMassMatrix(&DECAY_ROS34PW2, &DECAY_ROS34PW2_MASS, 1e-3);
+    assertDecayCompletesAsWithoutAMassMatrix(&DECAY_ROS34PW2, &DECAY_ROS34PW2_MASS, 1e-4);
+}
+
+void test_simulateTo_rungeKutta4_stageThatOvershoots_discardsAsWithoutAMassMatrix(void)
+{
+    /* One step of 1 s: stage 2 is at x = 1 - 0.5 * 10 = -4, where f is NaN,
+       and stages 3 and 4 have NaN states. A fixed step has no shorter step to
+       try, so the step ends with a state that is not finite, and the call is
+       rolled back, with the reason of the model without a mass matrix */
+    modelInstance* m = simulateDecayInBothForms(&DECAY_RUNGE_KUTTA_4, &DECAY_RUNGE_KUTTA_4_MASS, 1e-6, 1.0);
+
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(m->message, "State 'x' is not finite at t = 1."), m->message);
+    TEST_ASSERT_EQUAL_DOUBLE(0.0, m->time);
+    TEST_ASSERT_EQUAL_DOUBLE(1.0, m->states[0]);
+    freeModel(m);
+}
+
 void test_evaluateDerivatives_refusesAnInstanceWithoutItsMemory(void)
 {
     modelInstance* m = newModel(&EXPLICIT);
@@ -474,6 +621,9 @@ int main(void)
     RUN_TEST(test_evaluateDerivatives_discardsASingularMassMatrix_andLeavesTheRightHandSide);
     RUN_TEST(test_evaluateDerivatives_discardsAMassMatrixThatIsNotFinite);
     RUN_TEST(test_simulateTo_discardsASingularMassMatrix_andRollsBack);
+    RUN_TEST(test_evaluateDerivatives_atStatesThatAreNotFinite_givesNaN_withoutTheMassMatrix);
+    RUN_TEST(test_simulateTo_adaptive_stageThatOvershoots_behavesAsWithoutAMassMatrix);
+    RUN_TEST(test_simulateTo_rungeKutta4_stageThatOvershoots_discardsAsWithoutAMassMatrix);
     RUN_TEST(test_evaluateDerivatives_refusesAnInstanceWithoutItsMemory);
 
     RUN_TEST(test_massMatrix_seesTheSolvedAlgebraicVariables);

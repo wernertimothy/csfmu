@@ -299,13 +299,21 @@ simStatus evaluateAlgebraics(modelInstance* model)
  * - The state equation has written the right-hand side f into
  *   model->stateDerivatives; M * dx/dt = f is solved there in place, so the
  *   vector holds dx/dt on return
+ * - States that are not finite (the stage of a trial step that overshot) are
+ *   no failure of the matrix: M is not evaluated, dx/dt is NaN, as the state
+ *   equation of the same model without a mass matrix would give there, and
+ *   the integrator decides as it does for that NaN (a rejected attempt, or a
+ *   state that is not finite at the end of the step). So getMassMatrix is
+ *   called at finite states only. A NaN in f at finite states needs no such
+ *   rule: the solution spreads it to every component of dx/dt
  * - LU with partial pivoting (luDecompose()), decomposed again at every call:
  *   M depends on the states, which change at every stage. A pivot that is
  *   exactly 0 or not finite (also a NaN or an infinite entry of M, which
- *   always reaches a pivot) is a numerical failure: SIM_DISCARD, and the
- *   caller rolls back. A matrix that is only close to singular is solved, as
- *   luDecompose() leaves the judgment to the caller; the integrator's error
- *   estimate or the check of the states sees what follows from it
+ *   always reaches a pivot) is a failure of M at finite states, a numerical
+ *   failure: SIM_DISCARD, and the caller rolls back. A matrix that is only
+ *   close to singular is solved, as luDecompose() leaves the judgment to the
+ *   caller; the integrator's error estimate or the check of the states sees
+ *   what follows from it
  * - The work memory is checked, so an instance created from another
  *   definition gets an error instead of a write through NULL
  */
@@ -317,6 +325,13 @@ static simStatus solveMassMatrix(modelInstance* model)
     if (nx > 0 && (!model->massMatrix || !model->massMatrixPivots)) {
         return modelError(model, "The instance has no memory for the mass matrix: create it with newModel() from "
                                  "the definition it simulates.");
+    }
+
+    if (modelFirstNonFiniteState(model) < nx) {
+        for (size_t i = 0; i < nx; i++) {
+            model->stateDerivatives[i] = NAN;
+        }
+        return SIM_OK;
     }
 
     def->getMassMatrix(model);
