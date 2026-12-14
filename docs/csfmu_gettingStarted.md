@@ -301,6 +301,8 @@ void lorenzAttractorOutputs(modelInstance* model)
 }
 ```
 
+The output equation does not read `model->stateDerivatives`: the FMU does not evaluate the state equation for the outputs, so the vector holds whatever the integrator left there (with `RUNGE_KUTTA_4` its last stage, not the derivatives at the communication point), and it does not follow an input that is set after the step. An output that is a derivative, such as an acceleration, computes it with a helper function that the state equation calls too (as `heatLoss` in [Local variables](#local-variables)).
+
 #### Local variables
 
 Some values are worth looking at, but are no signal another model connects to: a heat flow, an error term, an intermediate result. Declare them in a struct `Locals` and compute them in the output equation, together with the outputs. They are published with `causality="local"`: the integration tool can read and plot them, but it can never set them, and they do not appear in the `ModelStructure`.

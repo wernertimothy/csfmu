@@ -173,6 +173,14 @@ typedef struct integratorDef {
  * set since the last call), never at the stages of the integrator, so the
  * state equation must not read the locals.
  *
+ * It must not read model->stateDerivatives either: the state equation is
+ * not evaluated for the outputs, so the vector holds what the integrator
+ * left there (with RUNGE_KUTTA_4 its last stage, at x + h*k3, not the
+ * derivatives at the communication point), and it does not follow a
+ * variable that is set after the step. An output that needs a derivative
+ * (e.g. an acceleration) computes it with a helper function that the state
+ * equation calls too.
+ *
  * @param model Pointer to the model instance containing current states and inputs
  */
 typedef void (*outputsFn)(modelInstance* model);
