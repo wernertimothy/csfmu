@@ -11,7 +11,7 @@
  *
  * The forced_pt1 FMU itself is integrated with RUNGE_KUTTA_4; the integrator
  * is fixed per FMU at build time, so the adaptive method is checked here on
- * its equation (ROADMAP D33). maxStepSize is 5, so the step size is chosen
+ * its equation. maxStepSize is 5, so the step size is chosen
  * by the error estimate and not capped.
  */
 
@@ -82,7 +82,7 @@ static void unitMassMatrix(modelInstance* m)
 /* Heun-Euler 2(1): the smallest embedded method, not first same as last
    (its last row of a is not b), and the example of
    docs/csfmu_gettingStarted.md. A test fixture, not a built-in method, as
-   the methods of test_rungeKutta.c (ROADMAP D23) */
+   the methods of test_rungeKutta.c */
 static const double HEUN_EULER_A[]     = { 0.0, 0.0, 1.0, 0.0 };
 static const double HEUN_EULER_B[]     = { 0.5, 0.5 };
 static const double HEUN_EULER_B_HAT[] = { 1.0, 0.0 };

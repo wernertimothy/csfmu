@@ -35,7 +35,7 @@ PUSH_START, PUSH_END, PUSH_FORCE = (
 END = 600  # 6 s
 
 # Measured: the FMU and the oracle agree to 8.9e-15 (50 and 10 Hz) and 3.7e-13
-# (5 Hz, through the fall) on arm64; the margin covers other platforms (D12)
+# (5 Hz, through the fall) on arm64; the margin covers other platforms
 TOLERANCE = 1e-9
 
 STATES = ("state_x", "state_v", "state_psi", "state_omega")

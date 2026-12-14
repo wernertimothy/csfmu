@@ -11,7 +11,7 @@
  * with one state (f at the start, one finite-difference column of the
  * Jacobian, df/dt by a finite difference in time, 3 stages).
  *
- * Two things used to break that (P3P.1):
+ * Two things used to break that:
  * - In about half of the calls (k + 1) * 1e-3 - k * 1e-3 is one rounding step
  *   longer than 1e-3. A full step then left a step of about 1e-15 s, and the
  *   step-size guess it left (5 times that) took about 18 steps to grow back.
@@ -19,7 +19,7 @@
  *   before a communication point) left a guess of 5 times its own length, so
  *   the next call took more than one step.
  *
- * The integrator is fixed per FMU at build time (ROADMAP D4), so both methods
+ * The integrator is fixed per FMU at build time, so both methods
  * are checked here, on two definitions that differ only in their integrator
  * (the work memory is sized for one descriptor).
  */

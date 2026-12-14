@@ -5,7 +5,7 @@
  *
  * Besides the built-in backward Euler, the engine runs three tableaus that
  * are test fixtures, not built-in methods (as the methods of
- * test_rungeKutta.c, ROADMAP D23), chosen for the paths they exercise:
+ * test_rungeKutta.c), chosen for the paths they exercise:
  *
  *     implicit midpoint   1 stage, a_11 = 1/2 at c_1 = 1/2         order 2
  *     trapezoidal rule    an explicit first stage, then implicit    order 2, A- but not L-stable

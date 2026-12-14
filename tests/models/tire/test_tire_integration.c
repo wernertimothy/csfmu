@@ -12,7 +12,7 @@
  *   step of the model fails, while LINEARLY_IMPLICIT_EULER reaches the
  *   steady state. With the default sigma both reach it.
  *
- * The integrator is fixed per FMU at build time (ROADMAP D4), so the methods
+ * The integrator is fixed per FMU at build time, so the methods
  * are compared here, where the definition can be copied. Every copy sets its
  * integrator and step itself (copyWith()), so the test checks the model's
  * equations and these methods whatever integrator the model is built with.

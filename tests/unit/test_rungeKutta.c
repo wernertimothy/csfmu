@@ -20,7 +20,7 @@
  * Test fixtures, not built-in methods: each one is chosen for a path of the
  * engine it exercises (midpoint: a zero weight; Kutta 3: a negative
  * coefficient; 3/8 rule: a full lower triangle with negative entries).
- * A built-in method is added when a model needs it (ROADMAP D23).
+ * A built-in method is added when a model needs it.
  ***************************************************/
 
 /* Explicit midpoint method, order 2: the example of docs/csfmu_gettingStarted.md */

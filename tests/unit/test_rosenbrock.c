@@ -780,7 +780,7 @@ void test_timeDerivativeThatIsNotFinite_isDiscardedAtOnce(void)
 
 void test_discardedStage_isARejectionWithTheSmallestFactor(void)
 {
-    /* P3P.8: the attempt of 0.1 fails at its second stage (evaluation 2,
+    /* The attempt of 0.1 fails at its second stage (evaluation 2,
        after f at the start): it is repeated with 0.2 * 0.1, the smallest
        factor, as one whose error is not finite. The repetition is the step a
        fresh start with that guess takes, bit for bit */

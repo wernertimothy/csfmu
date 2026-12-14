@@ -10,8 +10,8 @@
  * -3000 at x1 = 2, so RUNGE_KUTTA_4 is stable only for steps below about
  * 1e-3, while the solution changes over hundreds of seconds (the period is
  * 1614.40, SciPy's Radau at rtol = 1e-9). With steps of 1 it blows up and
- * the step is discarded (P0.3); ROS34PW2 completes the period in fewer than
- * 1e4 steps. The integrator is fixed per FMU at build time (ROADMAP D4), so
+ * the step is discarded; ROS34PW2 completes the period in fewer than
+ * 1e4 steps. The integrator is fixed per FMU at build time, so
  * the two are compared here, on two definitions that differ only in their
  * integrator (the work memory is sized for one descriptor).
  *
