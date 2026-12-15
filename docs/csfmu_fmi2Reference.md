@@ -1576,6 +1576,8 @@ dy/dv_j = (y(v + delta_j * e_j) - y(v)) / delta_j,   delta_j = sqrt(eps) * max(|
 
 with the `nominal` of the known (1 if it has none). The error of a derivative is about `sqrt(eps) * |y| / max(|v_j|, nominal_j)`, about 1e-8 when output and known have the same scale. It is relative to the size of the output, not of the derivative: a small derivative of a large output is less accurate relative to itself (the node voltage of `rc_network_dae` with the diode, held near 0.55 V, has the slope 0.0056 with respect to a source of 5 V, measured to 5e-7 relative). In Initialization Mode every column is an initialization run for the perturbed values; after it, every column is one evaluation of the output equation, which solves the algebraic equations first.
 
+After the initialization a model can compute the derivatives itself, for the whole direction in one call (`.getOutputDirectionalDerivative`, see [Directional derivative of the outputs](csfmu_gettingStarted.md#directional-derivative-of-the-outputs-optional)). `pi_controller` does, so its derivatives are exactly its gains there. In Initialization Mode the FMU always uses the forward differences.
+
 #### Parameters
 | Name | Type | Description |
 |------|------|-------------|
@@ -1613,7 +1615,8 @@ fmi2GetDirectionalDerivative(fmu, &VR_u, 1, &VR_Kp, 1, &dKp, &du);
 fmi2ExitInitializationMode(fmu);
 fmi2DoStep(fmu, 0.0, 0.1, fmi2True);
 
-// after a step: the row of u, du/dr = Kp and du/dy_m = -Kp, one column at a time
+// after a step: the row of u, du/dr = Kp and du/dy_m = -Kp (exact: the model
+// computes them itself), one column at a time
 const fmi2ValueReference knowns[] = {VR_r, VR_y_m};
 fmi2Real row[2];
 for (int j = 0; j < 2; j++) {
@@ -1631,7 +1634,7 @@ With FMPy: `fmu.getDirectionalDerivative([vr_u], [vr_r, vr_y_m], [1.0, 0.0])` re
 
 #### Notes
 - **Exact zeros from the published dependencies**: After the initialization an output gets exactly 0 from an input that is not among its `dependencies` in `<Outputs>` (`.dependsOn` of the model definition), and a known that none of the requested outputs depends on costs nothing. In Initialization Mode every initial unknown may depend on every known (`<InitialUnknowns>` publish no dependencies)
-- **Cost**: one evaluation at the current values plus one per known with a nonzero entry in `dvKnown`; in Initialization Mode each is an initialization run. A zero entry costs nothing
+- **Cost**: one evaluation at the current values plus one per known with a nonzero entry in `dvKnown`; in Initialization Mode each is an initialization run. A zero entry costs nothing. A model that computes the derivatives itself is called once after the initialization, after the solution of its algebraic equations if it has any
 - **The FMU is unchanged**: every variable, the FMU state and the next step are the same as without the call
 - **Call sequence**: after the initialization the standard asks for the derivative after `fmi2DoStep`, before new inputs are set (FMI 2.0.5, section 4.2.4). Like a read, a call after a set between steps answers for the inputs that are set
 - **Forward differences, no bounds**: a known at its `max` is perturbed beyond it

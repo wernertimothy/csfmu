@@ -138,6 +138,7 @@ void test_newModel_bindsFunctionPointers(void) {
     TEST_ASSERT_TRUE(model->integrator == &FORWARD_EULER);
     TEST_ASSERT_NULL(model->getJacobian);  /* no Jacobian: finite differences */
     TEST_ASSERT_NULL(model->getTimeDerivative);  /* no time derivative: finite differences */
+    TEST_ASSERT_NULL(model->getOutputDirectionalDerivative);  /* none of its own: finite differences */
 }
 
 void test_newModel_appliesStartValuesOfAllTypes(void) {

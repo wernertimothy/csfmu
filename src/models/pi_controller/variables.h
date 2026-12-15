@@ -36,6 +36,9 @@ void piControllerSystem(modelInstance* model);
 /* output equation */
 void piControllerOutputs(modelInstance* model);
 
+/* directional derivative of the outputs (optional) */
+void piControllerOutputDirectionalDerivative(modelInstance* model);
+
 #ifdef __cplusplus
 }
 #endif

@@ -92,6 +92,12 @@ target_include_directories(test_fmi2_discreteStates PRIVATE ${CMAKE_SOURCE_DIR}/
 csfmu_unit_test(test_fmi2_directionalDerivative ${CMAKE_SOURCE_DIR}/src/fmi2Functions.c)
 target_include_directories(test_fmi2_directionalDerivative PRIVATE ${CMAKE_SOURCE_DIR}/external/fmi2/src)
 
+# The model's own directional derivative of the outputs: used after the
+# initialization, in every state from stepComplete on; Initialization Mode
+# keeps the finite differences
+csfmu_unit_test(test_fmi2_ownDirectionalDerivative ${CMAKE_SOURCE_DIR}/src/fmi2Functions.c)
+target_include_directories(test_fmi2_ownDirectionalDerivative PRIVATE ${CMAKE_SOURCE_DIR}/external/fmi2/src)
+
 # Resource folder: fmuResourceLocation (file URI) becomes model->resourcePath,
 # other locations leave the model without one, never failing the instantiation
 csfmu_unit_test(test_fmi2_resources ${CMAKE_SOURCE_DIR}/src/fmi2Functions.c)

@@ -7,12 +7,12 @@ inputs are constant: du/dr = Kp, du/dy_m = -Kp, de/dr = 1, de/dy_m = -1. In
 Initialization Mode the parameters and the state x_I (initial="exact") are
 knowns too: du/dKp = e, du/dKi = x_I, du/dx_I = Ki.
 
-The FMU computes them by forward differences. Their error is the rounding of
-u divided by the increment of the known, sqrt(eps)*max(|known|, nominal).
-Measured: exact after the initialization at the values of these tests;
-6.0e-9 (du/dKp) and 1.2e-8 (du/dKi) in Initialization Mode, where u = 2.5
-and the increment of Kp = 2 is 3e-8; 2.1e-7 with r up to 491 and u about
-2800.
+After the initialization the model computes them itself
+(piControllerOutputDirectionalDerivative), so they are exact. In
+Initialization Mode the FMU computes them by forward differences. Their error
+is the rounding of u divided by the increment of the known,
+sqrt(eps)*max(|known|, nominal). Measured: 6.0e-9 (du/dKp) and 1.2e-8
+(du/dKi), where u = 2.5 and the increment of Kp = 2 is 3e-8.
 """
 
 import pytest
@@ -31,7 +31,7 @@ def derivative(fmu, vr, unknown: str, known: str) -> float:
 
 
 def test_outputs_follow_the_inputs_with_the_gain(initialized_fmu, vr) -> None:
-    """du/dr = Kp and du/dy_m = -Kp at every communication point.
+    """du/dr = Kp and du/dy_m = -Kp exactly at every communication point.
 
     Each derivative is asked after fmi2DoStep, before the next set (FMI 2.0.5,
     section 4.2.4).
@@ -40,10 +40,10 @@ def test_outputs_follow_the_inputs_with_the_gain(initialized_fmu, vr) -> None:
     for k in range(10):
         fmu.doStep(currentCommunicationPoint=0.1 * k, communicationStepSize=0.1)
 
-        assert derivative(fmu, vr, "u", "r") == pytest.approx(KP, abs=TOLERANCE)
-        assert derivative(fmu, vr, "u", "y_m") == pytest.approx(-KP, abs=TOLERANCE)
-        assert derivative(fmu, vr, "e", "r") == pytest.approx(1.0, abs=TOLERANCE)
-        assert derivative(fmu, vr, "e", "y_m") == pytest.approx(-1.0, abs=TOLERANCE)
+        assert derivative(fmu, vr, "u", "r") == KP
+        assert derivative(fmu, vr, "u", "y_m") == -KP
+        assert derivative(fmu, vr, "e", "r") == 1.0
+        assert derivative(fmu, vr, "e", "y_m") == -1.0
 
         fmu.setReal([vr("r"), vr("y_m")], [1.0 + 0.5 * k, 0.25 * k])
 
@@ -60,8 +60,8 @@ def test_equal_change_of_reference_and_measurement_leaves_the_outputs(
         [vr("u"), vr("e")], [vr("r"), vr("y_m")], [1.0, 1.0]
     )
 
-    assert du == pytest.approx(0.0, abs=TOLERANCE)
-    assert de == pytest.approx(0.0, abs=TOLERANCE)
+    assert du == 0.0
+    assert de == 0.0
 
 
 def test_initialization_mode_differentiates_by_parameters_and_the_state(

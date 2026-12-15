@@ -19,6 +19,10 @@
  * The forward difference of u^2 at u = 0 is ((0 + delta)^2 - 0)/delta =
  * delta, so there a column is the increment itself.
  *
+ * A second definition gives the same model its own derivative of the outputs
+ * (see outputDirectionalDerivativeFn), the exact one with the declared zeros,
+ * to test that it replaces the columns after the initialization only.
+ *
  * The derivative of a model with algebraic equations is tested in
  * test_algebraics.c, with its resistor network.
  */
@@ -135,6 +139,35 @@ static const modelDefinition MODEL = {
     .maxStepSize          = 0.1,
 };
 
+/* The model's own derivative of the outputs: exact, with the declared zeros
+   (gained reads u2 but does not declare it). It counts its calls and keeps
+   the direction it was given, and whether the derivative block was zeroed
+   for it */
+static int ownCalls;
+static Inputs ownDirection;
+static bool ownBlockWasZero;
+
+static void ownDerivative(modelInstance* m)
+{
+    const Params* p  = m->params;
+    const Inputs* in = m->inputs;
+    const Inputs* du = m->inputDirection;
+    Outputs*      dy = m->outputDirectionalDerivative;
+    Outputs       zero;
+
+    memset(&zero, 0, sizeof(zero));
+    ownCalls++;
+    ownDirection = *du;
+    ownBlockWasZero = memcmp(dy, &zero, sizeof(zero)) == 0;
+    dy->squares = 2.0 * in->u * du->u + 2.0 * in->v * du->v;
+    dy->gained  = p->gain * du->u;
+    dy->shifted = 0.0;
+    dy->started = 0.0;
+    dy->sum     = du->u + du->v + du->u2;
+}
+
+static modelDefinition withOwnDerivative;  /* MODEL with ownDerivative, see useOwnDerivative() */
+
 static modelInstance* model;
 static void* before;  /* model data before a call */
 static void* after;   /* model data after it */
@@ -165,6 +198,23 @@ static void initialized(void)
     TEST_ASSERT_EQUAL(SIM_OK, evaluateOutputs(model));
     outputCalls = 0;
     initializeCalls = 0;
+    ownCalls = 0;
+}
+
+/* Replaces the instance of setUp() with one of the test model with its own
+   derivative, at the inputs u = 1.5, v = -0.5 and u2 = 4; tearDown() frees it */
+static void useOwnDerivative(void)
+{
+    withOwnDerivative = MODEL;
+    withOwnDerivative.getOutputDirectionalDerivative = ownDerivative;
+    freeModel(model);
+    model = newModel(&withOwnDerivative);
+    TEST_ASSERT_NOT_NULL(model);
+
+    Inputs* in = model->inputs;
+    in->u = 1.5;
+    in->v = -0.5;
+    in->u2 = 4.0;
 }
 
 /* The derivative of one unknown with respect to one known, seed 1 */
@@ -463,6 +513,145 @@ void test_initialization_failedColumnPassesTheStatusOnAndRestoresTheModelData(vo
 }
 
 /***************************************************
+ * The model's own derivative
+ ***************************************************/
+
+void test_own_directionAndDerivativeAreAllocatedOnlyForAModelWithItsOwn(void)
+{
+    TEST_ASSERT_NULL(model->getOutputDirectionalDerivative);
+    TEST_ASSERT_NULL(model->inputDirection);
+    TEST_ASSERT_NULL(model->outputDirectionalDerivative);
+
+    useOwnDerivative();
+    TEST_ASSERT_TRUE(model->getOutputDirectionalDerivative == ownDerivative);
+    TEST_ASSERT_NOT_NULL(model->inputDirection);
+    TEST_ASSERT_NOT_NULL(model->outputDirectionalDerivative);
+    TEST_ASSERT_EQUAL(modelDataSize(&MODEL), modelDataSize(&withOwnDerivative));  /* work memory only */
+
+    /* bound on the instance, like the output equation */
+    model->getOutputDirectionalDerivative = NULL;
+    resetModel(model);
+    TEST_ASSERT_TRUE(model->getOutputDirectionalDerivative == ownDerivative);
+}
+
+void test_own_isCalledOnceInsteadOfTheColumns(void)
+{
+    useOwnDerivative();
+    initialized();
+    unsigned int unknowns[] = { SQUARES, GAINED, SUM };
+    unsigned int knowns[] = { U, V, U2 };
+    double seeds[] = { 1.0, 2.0, 3.0 };
+    double results[3];
+
+    TEST_ASSERT_EQUAL(SIM_OK, evaluateDirectionalDerivative(model, false, unknowns, 3, knowns, 3, seeds, results));
+
+    TEST_ASSERT_EQUAL(1, ownCalls);
+    TEST_ASSERT_EQUAL(0, outputCalls);
+    TEST_ASSERT_EQUAL_DOUBLE(2.0 * 1.5 * 1.0 + 2.0 * -0.5 * 2.0, results[0]);
+    TEST_ASSERT_EQUAL_DOUBLE(2.0 * 1.0, results[1]);
+    TEST_ASSERT_EQUAL_DOUBLE(1.0 + 2.0 + 3.0, results[2]);
+}
+
+void test_own_directionHoldsTheSeedsOfTheColumns_andBothBlocksAreZeroedFirst(void)
+{
+    useOwnDerivative();
+    initialized();
+    memset(model->inputDirection, 0xFF, sizeof(Inputs));  /* what an earlier call might leave */
+    memset(model->outputDirectionalDerivative, 0xFF, sizeof(Outputs));
+
+    /* u twice (the seeds add up), v with the seed 0, and u2, which the only
+       unknown does not depend on, so a finite difference takes no column */
+    unsigned int unknown = GAINED;
+    unsigned int knowns[] = { U, V, U, U2 };
+    double seeds[] = { 1.0, 0.0, 2.0, 5.0 };
+    double result = UNTOUCHED;
+
+    TEST_ASSERT_EQUAL(SIM_OK, evaluateDirectionalDerivative(model, false, &unknown, 1, knowns, 4, seeds, &result));
+
+    TEST_ASSERT_EQUAL(1, ownCalls);
+    TEST_ASSERT_TRUE(ownBlockWasZero);
+    TEST_ASSERT_TRUE(ownDirection.u == 3.0);
+    TEST_ASSERT_TRUE(ownDirection.v == 0.0);
+    TEST_ASSERT_TRUE(ownDirection.u2 == 0.0);
+    TEST_ASSERT_EQUAL_DOUBLE(2.0 * 3.0, result);
+}
+
+void test_own_agreesWithTheFiniteDifferences(void)
+{
+    useOwnDerivative();
+    initialized();
+    unsigned int unknowns[] = { GAINED, SHIFTED, SUM };
+    unsigned int knowns[] = { U, V, U2 };
+    double seeds[] = { 1.0, 2.0, 3.0 };
+    double own[3];
+    double differences[3];
+
+    TEST_ASSERT_EQUAL(SIM_OK, evaluateDirectionalDerivative(model, false, unknowns, 3, knowns, 3, seeds, own));
+    model->getOutputDirectionalDerivative = NULL;  /* the same instance by finite differences */
+    TEST_ASSERT_EQUAL(SIM_OK, evaluateDirectionalDerivative(model, false, unknowns, 3, knowns, 3, seeds,
+                                                            differences));
+
+    TEST_ASSERT_DOUBLE_WITHIN(SLOPE_TOLERANCE * fabs(own[0]), own[0], differences[0]);
+    TEST_ASSERT_TRUE(own[1] == 0.0 && differences[1] == 0.0);
+    TEST_ASSERT_DOUBLE_WITHIN(SLOPE_TOLERANCE * fabs(own[2]), own[2], differences[2]);
+}
+
+void test_own_isNotUsedDuringTheInitialization(void)
+{
+    useOwnDerivative();
+    initialized();
+
+    TEST_ASSERT_DOUBLE_WITHIN(SLOPE_TOLERANCE, 1.0, derivative(true, SUM, U2));
+    TEST_ASSERT_EQUAL(0, ownCalls);
+    TEST_ASSERT_EQUAL(2, initializeCalls);  /* the unperturbed point and the column */
+}
+
+void test_own_isNotCalledWithoutAColumn(void)
+{
+    useOwnDerivative();
+    initialized();
+    unsigned int unknown = SUM;
+    unsigned int known = U;
+    double seed = 0.0;
+    double result = UNTOUCHED;
+
+    TEST_ASSERT_EQUAL(SIM_OK, evaluateDirectionalDerivative(model, false, &unknown, 1, &known, 1, &seed, &result));
+    TEST_ASSERT_TRUE(result == 0.0);
+    TEST_ASSERT_TRUE(derivative(false, SHIFTED, U) == 0.0);  /* shifted depends on no input */
+    TEST_ASSERT_EQUAL(0, ownCalls);
+}
+
+void test_own_modelDataAreUnchangedBitForBit(void)
+{
+    useOwnDerivative();
+    initialized();
+    keepModelData();
+
+    derivative(false, SQUARES, U);
+
+    TEST_ASSERT_EQUAL(1, ownCalls);
+    assertModelDataUnchanged();
+}
+
+void test_own_withoutItsWorkMemoryIsRefused(void)
+{
+    /* the instance of a definition without it gets it set afterwards: newModel()
+       allocated no direction and no derivative */
+    initialized();
+    model->getOutputDirectionalDerivative = ownDerivative;
+    keepModelData();
+    unsigned int unknown = SUM;
+    unsigned int known = U;
+    double seed = 1.0;
+    double result = UNTOUCHED;
+
+    TEST_ASSERT_EQUAL(SIM_ERROR, evaluateDirectionalDerivative(model, false, &unknown, 1, &known, 1, &seed, &result));
+    TEST_ASSERT_NOT_NULL(strstr(model->message, "work memory"));
+    TEST_ASSERT_EQUAL(0, ownCalls);
+    assertModelDataUnchanged();
+}
+
+/***************************************************
  * Refused unknowns and knowns
  ***************************************************/
 
@@ -581,6 +770,15 @@ int main(void)
     RUN_TEST(test_initialization_modelDataAreUnchangedBitForBit);
     RUN_TEST(test_initialization_beforeTheFirstRunEveryColumnStartsTheSameWay);
     RUN_TEST(test_initialization_failedColumnPassesTheStatusOnAndRestoresTheModelData);
+
+    RUN_TEST(test_own_directionAndDerivativeAreAllocatedOnlyForAModelWithItsOwn);
+    RUN_TEST(test_own_isCalledOnceInsteadOfTheColumns);
+    RUN_TEST(test_own_directionHoldsTheSeedsOfTheColumns_andBothBlocksAreZeroedFirst);
+    RUN_TEST(test_own_agreesWithTheFiniteDifferences);
+    RUN_TEST(test_own_isNotUsedDuringTheInitialization);
+    RUN_TEST(test_own_isNotCalledWithoutAColumn);
+    RUN_TEST(test_own_modelDataAreUnchangedBitForBit);
+    RUN_TEST(test_own_withoutItsWorkMemoryIsRefused);
 
     RUN_TEST(test_afterTheInitialization_onlyRealOutputsAreUnknowns);
     RUN_TEST(test_afterTheInitialization_onlyRealInputsAreKnowns);

@@ -423,6 +423,52 @@ typedef void (*algebraicResidualFn)(modelInstance* model);
 typedef void (*massMatrixFn)(modelInstance* model);
 
 /**
+ * @brief Function pointer type for computing a directional derivative of the outputs.
+ *
+ * Integration tools ask for the partial derivatives of the outputs with
+ * respect to the inputs, e.g. to solve an algebraic loop between models.
+ * Without this function they are computed by finite differences of the
+ * output equation (see evaluateDirectionalDerivative() in evaluate.h), one
+ * evaluation per input. A model that knows them computes them here, along a
+ * direction du of the inputs, in one call:
+ *
+ *     dy = dh/du * du
+ *
+ * The direction is an Inputs struct in model->inputDirection, and the
+ * function writes an Outputs struct into model->outputDirectionalDerivative:
+ * for every Real output, its change per unit step along du. For the outputs
+ * y = Kp*(r - y_m) of a controller:
+ *
+ *     const Params* p  = model->params;
+ *     const Inputs* du = model->inputDirection;
+ *     Outputs*      dy = model->outputDirectionalDerivative;
+ *     dy->y = p->Kp * (du->r - du->y_m);
+ *
+ * The rules:
+ * - It writes every Real output of the struct. The other fields of the
+ *   direction (Integer and Boolean inputs) are 0.
+ * - An output gets exactly 0 from an input it does not depend on
+ *   (.dependsOn), even if the direction moves that input: the dependencies
+ *   the modelDescription.xml publishes hold exactly, as with the finite
+ *   differences.
+ * - With algebraic variables, it is the total derivative along 0 = g, in
+ *   which w moves with u (dw/du = -(dg/dw)^-1 * dg/du), as for the Jacobian
+ *   (see jacobianFn).
+ * - It is called after the initialization only. During the initialization
+ *   the derivatives also follow the parameters and the start values through
+ *   the initialization, and are always computed by finite differences.
+ *
+ * It reads what the output equation reads (the time, the states, the
+ * algebraic variables, solved at the current values, the inputs, the
+ * parameters, the discrete states and the internals) and the direction,
+ * never the outputs, the local variables or the state derivatives, and
+ * changes nothing but model->outputDirectionalDerivative.
+ *
+ * @param model Pointer to the model instance
+ */
+typedef void (*outputDirectionalDerivativeFn)(modelInstance* model);
+
+/**
  * @brief Data type of a model variable.
  *
  * Corresponds to the C type of the struct field the variable lives in.
@@ -584,11 +630,12 @@ typedef struct {
  * Naming of the model's functions: a function that computes a quantity is
  * named get<Quantity> (getStateDerivatives, getOutputs, getJacobian,
  * getTimeDerivative, getEventIndicators, getAlgebraicResidual,
- * getMassMatrix), as in FMI (fmi2GetDerivatives), here and in the model
- * instance, where the plain name is the quantity itself
- * (model->stateDerivatives, model->outputs, model->jacobian,
- * model->timeDerivative, model->eventIndicators, model->algebraicResiduals,
- * model->massMatrix), and getNextTimeEvent. A
+ * getMassMatrix, getOutputDirectionalDerivative), as in FMI
+ * (fmi2GetDerivatives), here and in the model instance, where the plain name
+ * is the quantity itself (model->stateDerivatives, model->outputs,
+ * model->jacobian, model->timeDerivative, model->eventIndicators,
+ * model->algebraicResiduals, model->massMatrix,
+ * model->outputDirectionalDerivative), and getNextTimeEvent. A
  * function that performs an action is named by the action
  * (calculateParameters, initialize, discreteUpdate, eventUpdate).
  */
@@ -669,6 +716,14 @@ typedef struct {
                                       right-hand side f, and the simulation solves for dx/dt.
                                       NULL = no mass matrix (M = I) */
 
+    outputDirectionalDerivativeFn getOutputDirectionalDerivative;  /**< dy = dh/du * du after the
+                                                                        initialization (optional, see
+                                                                        outputDirectionalDerivativeFn):
+                                                                        NULL = finite differences of the
+                                                                        output equation (see
+                                                                        evaluateDirectionalDerivative() in
+                                                                        evaluate.h) */
+
     modelExperiment defaultExperiment;  /**< Suggested simulation settings */
 } modelDefinition;
 
@@ -704,7 +759,9 @@ typedef struct {
  *   for an integrator that needs it (.needsJacobian; the same rules apply)
  * - A buffer for rolling back a failed step (see stepStart), which the
  *   directional derivatives use too (see evaluateDirectionalDerivative())
- * - Work memory for the directional derivatives (see derivativeBase)
+ * - Work memory for the directional derivatives (see derivativeBase), and
+ *   for the model's own directional derivative of the outputs (see
+ *   outputDirectionalDerivativeFn), allocated only for a model that has one
  * - Function pointers for model equations and integration
  * - A message buffer that explains the last error (see modelError())
  * - The path of the folder with the model's data files (see resourcePath)
@@ -788,6 +845,10 @@ struct modelInstance {
     timeDerivativeFn getTimeDerivative;      /**< Function to compute df/dt (the definition's, bound by
                                                   resetModel()), NULL = finite differences in time. A caller that
                                                   replaces getStateDerivatives replaces or clears it, too */
+    outputDirectionalDerivativeFn getOutputDirectionalDerivative;  /**< Function to compute dh/du * du (the
+                                                  definition's, bound by resetModel()), NULL = finite differences
+                                                  of the output equation. A caller that replaces getOutputs
+                                                  replaces or clears it, too */
     char message[MODEL_MESSAGE_SIZE];        /**< Reason of the last SIM_ERROR or SIM_DISCARD (see modelError(), modelDiscard()), "" if
                                                   none. Cleared by resetModel(), not part of the model data */
     char* resourcePath;                      /**< Absolute path of the folder with the model's data files
@@ -871,6 +932,15 @@ struct modelInstance {
                                                   [def->sizeOfParams + def->sizeOfOutputs bytes]: the parameter
                                                   block and then the output block at the unperturbed point.
                                                   Neither reset by resetModel() nor part of the model data */
+    void* inputDirection;                    /**< The direction du of the inputs [def->sizeOfInputs bytes], an
+                                                  Inputs struct, written by evaluateDirectionalDerivative() for
+                                                  getOutputDirectionalDerivative (see
+                                                  outputDirectionalDerivativeFn). Work memory like
+                                                  derivativeBase: NULL if the definition has no
+                                                  getOutputDirectionalDerivative */
+    void* outputDirectionalDerivative;       /**< dy = dh/du * du [def->sizeOfOutputs bytes], an Outputs struct,
+                                                  written by getOutputDirectionalDerivative. Work memory like
+                                                  inputDirection */
 };
 
 /**

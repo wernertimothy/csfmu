@@ -98,6 +98,9 @@ static size_t algebraicDataSize(const modelDefinition* def)
  *   (derivativeBase: a parameter block and an output block), so that they
  *   allocate nothing when they are called; a model without parameters and
  *   outputs gets none
+ * - A model with its own directional derivative of the outputs
+ *   (getOutputDirectionalDerivative) gets the direction (an input block) and
+ *   the derivative (an output block); a model without one gets neither
  * - The nominal values of the states and the algebraic variables are looked
  *   up in the variable table once here (modelStateNominal() and
  *   modelAlgebraicNominal() search it), so that an error norm or a finite
@@ -133,6 +136,7 @@ modelInstance* newModel(const modelDefinition* def)
     size_t numberOfAlgebraics = def->numberOfAlgebraics;
     size_t sizeOfAlgebraics = numberOfAlgebraics * sizeof(double);
     size_t massMatrixOrder = def->getMassMatrix ? def->numberOfStates : 0;
+    bool ownDirectionalDerivative = def->getOutputDirectionalDerivative != NULL;
     if (!allocateBlock(&model->params, def->sizeOfParams) ||
         !allocateBlock(&model->inputs, def->sizeOfInputs) ||
         !allocateBlock(&model->outputs, def->sizeOfOutputs) ||
@@ -168,7 +172,9 @@ modelInstance* newModel(const modelDefinition* def)
         !allocateBlock((void**)&model->algebraicScratch, ALGEBRAIC_SCRATCH_VECTORS * sizeOfAlgebraics) ||
         !allocateBlock((void**)&model->massMatrix, massMatrixOrder * massMatrixOrder * sizeof(double)) ||
         !allocateBlock((void**)&model->massMatrixPivots, massMatrixOrder * sizeof(size_t)) ||
-        !allocateBlock(&model->derivativeBase, def->sizeOfParams + def->sizeOfOutputs)) {
+        !allocateBlock(&model->derivativeBase, def->sizeOfParams + def->sizeOfOutputs) ||
+        !allocateBlock(&model->inputDirection, ownDirectionalDerivative ? def->sizeOfInputs : 0) ||
+        !allocateBlock(&model->outputDirectionalDerivative, ownDirectionalDerivative ? def->sizeOfOutputs : 0)) {
         freeModel(model);
         return NULL;
     }
@@ -288,6 +294,7 @@ void resetModel(modelInstance* model)
     model->getOutputs = def->getOutputs;
     model->getJacobian = def->getJacobian;
     model->getTimeDerivative = def->getTimeDerivative;
+    model->getOutputDirectionalDerivative = def->getOutputDirectionalDerivative;
 
     /* No error so far */
     model->message[0] = '\0';
@@ -978,6 +985,8 @@ void freeModel(modelInstance* model)
     free(model->massMatrix);
     free(model->massMatrixPivots);
     free(model->derivativeBase);
+    free(model->inputDirection);
+    free(model->outputDirectionalDerivative);
     free(model->resourcePath);
 
     /* Free the model instance itself */

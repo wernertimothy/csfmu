@@ -50,6 +50,10 @@ const modelDefinition MODEL_DEFINITION = {
     .getStateDerivatives = piControllerSystem,
     .getOutputs          = piControllerOutputs,
 
+    /* derivatives of the outputs with respect to the inputs, along a direction
+     * (optional: NULL = finite differences of the output equation) */
+    .getOutputDirectionalDerivative = piControllerOutputDirectionalDerivative,
+
     /* method for numerical integration (exact here: with the inputs held
      * constant over a step, x_I is linear in time) */
     .integrator  = &RUNGE_KUTTA_4,

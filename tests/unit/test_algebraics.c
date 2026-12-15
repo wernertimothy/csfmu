@@ -3,8 +3,9 @@
  * see include/evaluate.h): Newton's method, its damping and its failures, the entry
  * points that solve them first (evaluateDerivatives, evaluateOutputs,
  * evaluateEventIndicators), the finite-difference Jacobian and the
- * directional derivative of the outputs through the solution, the
- * initialization and simulateTo().
+ * directional derivative of the outputs through the solution (and the
+ * model's own, which reads the solution), the initialization and
+ * simulateTo().
  *
  * The models are copies of the resistor network of src/models/rc_network_dae
  * (unit tests use definitions of their own): the source u feeds the node v_n
@@ -60,7 +61,7 @@ typedef struct { double v_n; } Algebraics;
  ***************************************************/
 
 static int residualCalls;   /* calls of the residual since the last reset of the counter */
-static double seenByDerivatives, seenByOutputs, seenByIndicators, seenByInitialize;
+static double seenByDerivatives, seenByOutputs, seenByIndicators, seenByInitialize, seenByOwnDerivative;
 
 static void networkResidual(modelInstance* m)
 {
@@ -94,6 +95,19 @@ static void networkIndicators(modelInstance* m)
 {
     seenByIndicators = ((const Algebraics*)m->algebraics)->v_n;
     m->eventIndicators[0] = seenByIndicators - 10.0;  /* never crosses */
+}
+
+/* The network's own d(node)/du along g = 0: (1/R1)/(1/R1 + 1/R2 + g3), with
+   g3 = 1/R3 or the conductance of the diode at the solved v_n */
+static void networkOwnDerivative(modelInstance* m)
+{
+    const Params* p  = m->params;
+    double        vN = ((const Algebraics*)m->algebraics)->v_n;
+    double        g3 = p->diode ? SATURATION_CURRENT / THERMAL_VOLTAGE * exp(vN / THERMAL_VOLTAGE) : 1.0 / p->R3;
+
+    seenByOwnDerivative = vN;
+    ((Outputs*)m->outputDirectionalDerivative)->node =
+        (1.0 / p->R1) / (1.0 / p->R1 + 1.0 / p->R2 + g3) * ((const Inputs*)m->inputDirection)->u;
 }
 
 static simStatus nothingToUpdate(modelInstance* m)
@@ -195,6 +209,15 @@ static const modelDefinition NETWORK_ROS34PW2 = {
     NETWORK_FIELDS,
     .integrator  = &ROS34PW2,
     .maxStepSize = 1.0,
+};
+
+/* With its own directional derivative of the output */
+static const modelDefinition NETWORK_WITH_OWN_DERIVATIVE = {
+    .name                           = "network_with_own_derivative",
+    NETWORK_FIELDS,
+    .integrator                     = &WITH_JACOBIAN,
+    .maxStepSize                    = 0.1,
+    .getOutputDirectionalDerivative = networkOwnDerivative,
 };
 
 /* Algebraic variables, but no residual (the build refuses it) */
@@ -434,7 +457,7 @@ void setUp(void)
 {
     model = newModel(&NETWORK);
     residualCalls = 0;
-    seenByDerivatives = seenByOutputs = seenByIndicators = seenByInitialize = NAN;
+    seenByDerivatives = seenByOutputs = seenByIndicators = seenByInitialize = seenByOwnDerivative = NAN;
 }
 
 void tearDown(void)
@@ -794,6 +817,48 @@ void test_directionalDerivative_leavesTheModelData_andRepeatsBitForBit(void)
     free(after);
 }
 
+/* d(node)/du of an instance, with the seed 2 */
+static simStatus nodeDerivativeOf(modelInstance* m, double* result)
+{
+    unsigned int unknown = networkIndex("node");
+    unsigned int known = networkIndex("u");
+    double seed = 2.0;
+
+    return evaluateDirectionalDerivative(m, false, &unknown, 1, &known, 1, &seed, result);
+}
+
+void test_ownDirectionalDerivative_readsTheSolutionAtTheCurrentValues_andSetsItBack(void)
+{
+    /* v_n was solved for another input: the call solves it for the current
+       one before the model's own derivative reads it */
+    modelInstance* m = newModel(&NETWORK_WITH_OWN_DERIVATIVE);
+    TEST_ASSERT_NOT_NULL(m);
+    double stale = linearNodeVoltage(1.0, 0.6);
+    setValues(m, 3.0, 0.6, stale);
+    double result = NAN;
+
+    TEST_ASSERT_EQUAL(SIM_OK, nodeDerivativeOf(m, &result));
+
+    TEST_ASSERT_DOUBLE_WITHIN(1e-15, linearNodeVoltage(3.0, 0.6), seenByOwnDerivative);
+    TEST_ASSERT_EQUAL_DOUBLE(2.0 / 3.0, result);
+    TEST_ASSERT_EQUAL_UINT64(bitsOf(stale), bitsOf(m->algebraics[0]));
+    freeModel(m);
+}
+
+void test_ownDirectionalDerivative_passesAFailedSolutionOn_withoutBeingCalled(void)
+{
+    modelInstance* m = newModel(&NETWORK_WITH_OWN_DERIVATIVE);
+    TEST_ASSERT_NOT_NULL(m);
+    setValues(m, NAN, 0.0, 0.2);
+    double result = NAN;
+
+    TEST_ASSERT_EQUAL(SIM_DISCARD, nodeDerivativeOf(m, &result));
+
+    TEST_ASSERT_TRUE(isnan(seenByOwnDerivative));
+    TEST_ASSERT_EQUAL_UINT64(bitsOf(0.2), bitsOf(m->algebraics[0]));
+    freeModel(m);
+}
+
 void test_finiteDifferenceInTime_ofATimeIndependentNetwork_isRounding(void)
 {
     /* With algebraic equations the difference in time is not exactly 0: the
@@ -1066,6 +1131,8 @@ int main(void)
     RUN_TEST(test_directionalDerivative_ofTheLinearNetwork_isTheVoltageDivider);
     RUN_TEST(test_directionalDerivative_throughTheDiodeEquation_matchesTheReducedDerivative);
     RUN_TEST(test_directionalDerivative_leavesTheModelData_andRepeatsBitForBit);
+    RUN_TEST(test_ownDirectionalDerivative_readsTheSolutionAtTheCurrentValues_andSetsItBack);
+    RUN_TEST(test_ownDirectionalDerivative_passesAFailedSolutionOn_withoutBeingCalled);
     RUN_TEST(test_finiteDifferenceInTime_ofATimeIndependentNetwork_isRounding);
 
     RUN_TEST(test_initializeModel_solvesAfterInitialize);

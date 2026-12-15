@@ -639,6 +639,11 @@ const modelDefinition MODEL_DEFINITION = {
      * here; dx/dt is then solved from them */
     .getMassMatrix = NULL,
 
+    /* derivatives of the outputs with respect to the inputs along a direction,
+     * dy = dh/du * du (optional): NULL = finite differences of the output
+     * equation (an empty function would give 0) */
+    .getOutputDirectionalDerivative = NULL,
+
     /* suggested simulation settings */
     .defaultExperiment = { .startTime = 0.0, .stopTime = 10.0, .tolerance = 1e-6, .stepSize = 0.01 },
 };

@@ -45,3 +45,27 @@ void piControllerOutputs(modelInstance* model)
     out->e = in->r - in->y_m;
     out->u = p->Kp * out->e + p->Ki * x->x_I;
 }
+
+/**
+ * PI controller directional derivative of the outputs: dy = dh/du * du
+ *
+ * The outputs are linear in the inputs, so their derivatives along a
+ * direction (dr, dy_m) of the inputs are exact:
+ *     de = dr - dy_m
+ *     du = Kp*de
+ *
+ * Implementation notes:
+ * - Without it, the FMU computes the same by finite differences of the
+ *   output equation: one evaluation per input, exact only up to rounding
+ * - Both outputs depend on both inputs (.dependsOn = "r y_m"), so no
+ *   derivative has to be 0
+ */
+void piControllerOutputDirectionalDerivative(modelInstance* model)
+{
+    const Params* p  = model->params;
+    const Inputs* du = model->inputDirection;
+    Outputs*      dy = model->outputDirectionalDerivative;
+
+    dy->e = du->r - du->y_m;
+    dy->u = p->Kp * dy->e;
+}

@@ -18,8 +18,8 @@
  * indicators go through evaluateEventIndicators() and the outputs through
  * evaluateOutputs() for the same reason: they depend on the inputs and the
  * algebraic variables like f. So do the directional derivatives of the
- * outputs (evaluateDirectionalDerivative()), which are finite differences of
- * evaluateOutputs().
+ * outputs (evaluateDirectionalDerivative()), which take the model's own or
+ * compute them by finite differences of evaluateOutputs().
  *
  * A model with algebraic equations (see algebraicResidualFn in model.h) has
  * its algebraic variables solved by evaluateAlgebraics() at the start of
@@ -174,20 +174,30 @@ simStatus evaluateOutputs(modelInstance* model);
  *   initialize function too, e.g. a state with .initial = VAR_APPROX that
  *   initialize computes from an input.
  *
- * The derivatives are computed by forward differences, one column per known
- * whose seed is not 0:
+ * After the initialization, a model that computes the derivative itself
+ * (getOutputDirectionalDerivative, see outputDirectionalDerivativeFn in
+ * model.h) is called once instead: the seeds of the inputs form the
+ * direction, and the results are read from the derivative it writes. The
+ * algebraic variables are solved at the current values first
+ * (evaluateAlgebraics()). During the initialization, and for a model without
+ * its own, the derivatives are computed by forward differences, one column
+ * per known whose seed is not 0:
  *
  *     d(unknown)/d(known j) = (unknown(k + delta_j * e_j) - unknown(k)) / delta_j
  *
  * with the increment delta_j = finiteDifferenceIncrement(k_j, nominal_j)
  * (linalg.h), scaled by the nominal of the known (modelVariableNominal()).
- * The result is accurate to about 1e-8 relative to the largest entry. A
- * known with the seed 0 costs nothing. After the initialization, an output
- * gets exactly 0 from an input it does not depend on (modelOutputDependsOn()),
- * and a known that no requested output depends on costs nothing either.
- * The cost is one evaluation for the unperturbed point plus one per column,
- * none if there is no column; during the initialization every evaluation is
- * an initialization run.
+ * The error of a column is about sqrt(eps) * |unknown| / max(|k_j|,
+ * nominal_j), with eps the machine precision: about 1e-8 relative when the
+ * unknown and the known have the same scale, more for a derivative that is
+ * small compared with unknown/known. A known with the seed 0 costs nothing.
+ * After the initialization, an output gets exactly 0 from an input it does
+ * not depend on (modelOutputDependsOn()), and a known that no requested
+ * output depends on costs nothing either. The cost is one evaluation for the
+ * unperturbed point plus one per column, none if there is no column; during
+ * the initialization every evaluation is an initialization run. With the
+ * model's own derivative it is one solution of the algebraic equations and
+ * one call, none if there is no column.
  *
  * Self-contained: it evaluates the unperturbed point itself. Every
  * evaluation starts from the model data the function was called with, which
@@ -206,8 +216,10 @@ simStatus evaluateOutputs(modelInstance* model);
  *
  * @return SIM_OK; SIM_ERROR with the reason in model->message if an index
  *         is no variable or no allowed unknown or known (nothing is then
- *         evaluated and results is unchanged); or the status of an
- *         evaluation that did not return SIM_OK (results is then undefined)
+ *         evaluated and results is unchanged); SIM_ERROR if the model has
+ *         its own derivative but the instance lacks its work memory (see
+ *         modelInstance.inputDirection); or the status of an evaluation that
+ *         did not return SIM_OK (results is then undefined)
  */
 simStatus evaluateDirectionalDerivative(modelInstance* model, bool initialization, const unsigned int unknowns[],
                                         size_t numberOfUnknowns, const unsigned int knowns[], size_t numberOfKnowns,

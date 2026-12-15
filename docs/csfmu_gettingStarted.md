@@ -303,6 +303,33 @@ void lorenzAttractorOutputs(modelInstance* model)
 
 The output equation does not read `model->stateDerivatives`: the FMU does not evaluate the state equation for the outputs, so the vector holds whatever the integrator left there (with `RUNGE_KUTTA_4` its last stage, not the derivatives at the communication point), and it does not follow an input that is set after the step. An output that is a derivative, such as an acceleration, computes it with a helper function that the state equation calls too (as `heatLoss` in [Local variables](#local-variables)).
 
+#### Directional derivative of the outputs (optional)
+
+An integration tool that solves an algebraic loop between FMUs asks for the partial derivatives of the outputs with respect to the inputs, **∂h/∂u**, along a direction (`fmi2GetDirectionalDerivative`, see the [reference](csfmu_fmi2Reference.md#fmi2getdirectionalderivative)). The FMU computes them by finite differences of your output equation: one evaluation at the current values and one more per input, with that input moved by `sqrt(eps) * max(|u_j|, nominal_j)`. You can provide them as a function, with any name:
+```c
+void whateverTheOutputDirectionalDerivative(modelInstance* model);
+```
+It reads a direction `du` of the inputs from `model->inputDirection`, an `Inputs` struct, and writes `dy = ∂h/∂u · du` into `model->outputDirectionalDerivative`, an `Outputs` struct: for every real output, its change per unit step along `du`. The FMU calls it once per request, however many inputs the request moves. Here is the one of the **pi_controller** model (`e = r - y_m`, `u = Kp*e + Ki*x_I`):
+
+```c
+void piControllerOutputDirectionalDerivative(modelInstance* model)
+{
+    const Params* p  = model->params;
+    const Inputs* du = model->inputDirection;
+    Outputs*      dy = model->outputDirectionalDerivative;
+
+    dy->e = du->r - du->y_m;
+    dy->u = p->Kp * dy->e;
+}
+```
+
+Bind it with `.getOutputDirectionalDerivative` in the [model definition](#the-model-definition). With it, the derivatives of `pi_controller` are exactly its gains, `du/dr = Kp` and `du/dy_m = -Kp`; `tests/models/pi_controller/test_directional_derivative.py` checks them. It must be the derivative of your output equation, so change the two together:
+
+- It writes every real output. An output gets exactly 0 from an input it does not declare in `.dependsOn` (see [Direct feedthrough](#direct-feedthrough)), so that the dependencies the FMU publishes hold.
+- It reads what the output equation reads and the direction, never the outputs themselves, and changes nothing else.
+- For a model with [algebraic equations](#algebraic-equations), it is the total derivative along the algebraic equations, in which the algebraic variables move with the inputs, as for the [Jacobian](#jacobian-optional). The FMU solves the algebraic equations at the current values before it calls the function.
+- It is used after the initialization. In initialization mode an integration tool may also ask for the derivatives with respect to the parameters and the start values, through your [initialize function](#initialization), so the FMU computes all of them by finite differences there.
+
 #### Local variables
 
 Some values are worth looking at, but are no signal another model connects to: a heat flow, an error term, an intermediate result. Declare them in a struct `Locals` and compute them in the output equation, together with the outputs. They are published with `causality="local"`: the integration tool can read and plot them, but it can never set them, and they do not appear in the `ModelStructure`.
@@ -995,6 +1022,7 @@ const modelDefinition MODEL_DEFINITION = {
 | `getJacobian` | Optional: the Jacobian of the state equation (see [Jacobian](#jacobian-optional)). Without it, it is computed by finite differences |
 | `getTimeDerivative` | Optional: the time derivative of the state equation (see [Time derivative](#time-derivative-optional)). Without it, it is computed by a finite difference in time. `zeroTimeDerivative` if your equations do not depend on the time |
 | `getMassMatrix` | Optional: the function that computes the mass matrix `M` of `M*dx/dt = f` (see [Mass matrix](#mass-matrix)). The state equation then computes the right-hand side `f`, and the FMU solves for `dx/dt` |
+| `getOutputDirectionalDerivative` | Optional: the derivatives of the outputs with respect to the inputs along a direction (see [Directional derivative of the outputs](#directional-derivative-of-the-outputs-optional)). Without it, they are computed by finite differences of the output equation |
 | `integrator` | Numerical integration method: `&FORWARD_EULER` or `&RUNGE_KUTTA_4` with a fixed step, `&DORMAND_PRINCE_5`, which chooses its step size from the tolerance, and for stiff models `&ROS34PW2` (step size from the tolerance), or `&ROS34PW2_FIXED`, `&LINEARLY_IMPLICIT_EULER` or `&BACKWARD_EULER` (fixed step); see `include/integrator.h` and [Choosing the integrator](#choosing-the-integrator). Or one of your own (see [How to add your own Integrator](#how-to-add-your-own-integrator)) |
 | `maxStepSize` | Maximum internal step size: the step of a fixed-step method, the upper bound of the steps of `DORMAND_PRINCE_5` and `ROS34PW2` |
 | `calculateParameters`, `initialize` | Optional: computes the calculated parameters, and prepares the simulation (see [Initialization](#initialization)). `calculateParameters` is required if the model has calculated parameters |
@@ -1188,7 +1216,7 @@ Only you know what your output equation does, so you declare it with `.dependsOn
 
 If you declare nothing, the `modelDescription.xml` says that the output depends on **all** inputs. That is always safe, but tools may then report algebraic loops that do not exist. Most models compute their outputs from the states only, so `.dependsOn = ""` is the common case. An output that reads an [algebraic variable](#algebraic-equations) declares the inputs that reach that variable through the algebraic equations, although the output equation does not read them itself.
 
-The declaration also decides the partial derivatives the FMU reports to integration tools that solve such loops ([`fmi2GetDirectionalDerivative`](csfmu_fmi2Reference.md#fmi2getdirectionalderivative)). After the initialization an output gets exactly 0 from an input it does not declare, even if your output equation reads it, so an input that you leave out gives a wrong derivative as well as a wrong dependency. The derivatives with respect to the inputs it declares are computed by finite differences of your output equation.
+The declaration also decides the partial derivatives the FMU reports to integration tools that solve such loops ([`fmi2GetDirectionalDerivative`](csfmu_fmi2Reference.md#fmi2getdirectionalderivative)). After the initialization an output gets exactly 0 from an input it does not declare, even if your output equation reads it, so an input that you leave out gives a wrong derivative as well as a wrong dependency. The derivatives with respect to the inputs it declares are computed by finite differences of your output equation, or by your own function (see [Directional derivative of the outputs](#directional-derivative-of-the-outputs-optional)).
 
 The build checks that the names are inputs of your model, and the test suite (`tests/integration/test_feedthrough.py`) checks your declaration against the FMU in both directions:
 
@@ -1211,6 +1239,7 @@ Before building your FMU, verify:
 - [ ] A model with state events sets `.numberOfEventIndicators`, `.getEventIndicators` and `.eventUpdate`
 - [ ] A model with algebraic equations lists every field of `Algebraics` with `ALGEBRAIC()` and sets `.numberOfAlgebraics` and `.getAlgebraicResidual`
 - [ ] A model with a mass matrix sets `.getMassMatrix`, its state equation computes the right-hand side, and its mass matrix function writes every entry
+- [ ] A model with its own directional derivative of the outputs sets `.getOutputDirectionalDerivative`, and the function writes every real output, 0 for an input the output does not declare in `.dependsOn`
 - [ ] All `.start` values make sense for your model
 
 ---

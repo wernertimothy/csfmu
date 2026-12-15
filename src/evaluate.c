@@ -516,6 +516,47 @@ static double unperturbedValue(const modelInstance* model, unsigned int unknown)
     return value;
 }
 
+/* After the initialization, the directional derivative of a model that
+   computes it itself (see outputDirectionalDerivativeFn): the seeds go into
+   the direction, the model's function is called once, and the unknowns are
+   read from the derivative it writes. The algebraic variables are solved at
+   the current values first, from the model data the call started with,
+   which are set back afterwards */
+static simStatus directionalDerivativeOfModel(modelInstance* model, const unsigned int unknowns[],
+                                              size_t numberOfUnknowns, const unsigned int knowns[],
+                                              size_t numberOfKnowns, const double seeds[], double results[])
+{
+    const modelDefinition* def = model->def;
+
+    /* There is a column, so the model has a Real input and a Real output, and
+       both blocks exist if newModel() allocated them */
+    if (!model->inputDirection || !model->outputDirectionalDerivative) {
+        return modelError(model, "The model's directional derivative of the outputs needs its work memory, which "
+                                 "newModel() allocates only for a model definition with "
+                                 ".getOutputDirectionalDerivative.");
+    }
+
+    memset(model->inputDirection, 0, def->sizeOfInputs);
+    memset(model->outputDirectionalDerivative, 0, def->sizeOfOutputs);
+    for (size_t j = 0; j < numberOfKnowns; j++) {
+        if (needsDirectionalColumn(def, false, unknowns, numberOfUnknowns, knowns[j], seeds[j])) {
+            *(double*)((char*)model->inputDirection + def->variables[knowns[j]].offset) += seeds[j];
+        }
+    }
+
+    saveModelData(model, model->stepStart);
+    simStatus status = evaluateAlgebraics(model);
+    if (status == SIM_OK) {
+        model->getOutputDirectionalDerivative(model);
+        for (size_t i = 0; i < numberOfUnknowns; i++) {
+            results[i] = *(const double*)((const char*)model->outputDirectionalDerivative +
+                                          def->variables[unknowns[i]].offset);
+        }
+    }
+    restoreModelData(model, model->stepStart);
+    return status;
+}
+
 /**
  * Implementation notes for evaluateDirectionalDerivative():
  * - All indices are checked before anything is evaluated, so a refused call
@@ -540,6 +581,12 @@ static double unperturbedValue(const modelInstance* model, unsigned int unknown)
  *   (modelOutputDependsOn()) gets nothing from its column, even if its
  *   output equation reads the input: the dependencies the modelDescription.xml
  *   publishes hold exactly
+ * - The model's own derivative is called through
+ *   model->getOutputDirectionalDerivative, like the output equation through
+ *   model->getOutputs, and only after the initialization. Its direction holds
+ *   the seeds of the knowns a finite difference would take a column for, so
+ *   both ways leave out the same knowns; the model's function gives exactly
+ *   0 for an input an output does not depend on by its contract
  */
 simStatus evaluateDirectionalDerivative(modelInstance* model, bool initialization, const unsigned int unknowns[],
                                         size_t numberOfUnknowns, const unsigned int knowns[], size_t numberOfKnowns,
@@ -565,6 +612,11 @@ simStatus evaluateDirectionalDerivative(modelInstance* model, bool initializatio
     }
     if (!anyColumn) {
         return SIM_OK;
+    }
+
+    if (!initialization && model->getOutputDirectionalDerivative) {
+        return directionalDerivativeOfModel(model, unknowns, numberOfUnknowns, knowns, numberOfKnowns, seeds,
+                                            results);
     }
 
     saveModelData(model, model->stepStart);
