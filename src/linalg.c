@@ -112,3 +112,45 @@ double timeDifferenceIncrement(double t)
     double perturbed = t + delta;
     return perturbed - t;
 }
+
+/* Smallest time scale of outputTimeDifferenceIncrement(): its increment is
+   sqrt(eps) = 1.5e-8 near t = 0 */
+#define OUTPUT_TIME_DIFFERENCE_FLOOR 1.0
+
+double outputTimeDifferenceIncrement(double t)
+{
+    double delta = sqrt(DBL_EPSILON * fmax(fabs(t), OUTPUT_TIME_DIFFERENCE_FLOOR));
+    double perturbed = t + delta;
+    return perturbed - t;
+}
+
+/**
+ * Implementation notes for directionDifferenceIncrement():
+ * - An entry of the direction that is not finite is tested for first: a NaN
+ *   fails every ordered comparison, and fmin() returns its other operand, so
+ *   a minimum by either would pass a NaN over without notice (an infinite
+ *   entry would give the increment 0)
+ * - fmax() ignores a NaN in x (it returns the nominal), so a state that is
+ *   NaN does not make the increment NaN; x + delta * direction is NaN there,
+ *   and so is every output that depends on it
+ */
+double directionDifferenceIncrement(size_t n, const double* x, const double* nominals, const double* direction)
+{
+    double delta = 0.0;
+
+    for (size_t i = 0; i < n; i++) {
+        double speed = fabs(direction[i]);
+        if (!isfinite(speed)) {
+            return NAN;
+        }
+        if (speed == 0.0) {
+            continue;
+        }
+
+        double increment = sqrt(DBL_EPSILON) * fmax(fabs(x[i]), nominals[i]) / speed;
+        if (delta == 0.0 || increment < delta) {
+            delta = increment;
+        }
+    }
+    return delta;
+}

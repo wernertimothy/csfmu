@@ -758,8 +758,9 @@ typedef struct {
  *   equation and the solution of linear systems of its size, allocated only
  *   for an integrator that needs it (.needsJacobian; the same rules apply)
  * - A buffer for rolling back a failed step (see stepStart), which the
- *   directional derivatives use too (see evaluateDirectionalDerivative())
- * - Work memory for the directional derivatives (see derivativeBase), and
+ *   directional and time derivatives of the outputs use too (see
+ *   evaluateDirectionalDerivative(), evaluateOutputDerivatives())
+ * - Work memory for the derivatives of the outputs (see derivativeBase), and
  *   for the model's own directional derivative of the outputs (see
  *   outputDirectionalDerivativeFn), allocated only for a model that has one
  * - Function pointers for model equations and integration
@@ -833,8 +834,9 @@ struct modelInstance {
     void* stepStart;                         /**< Model data at the start of the current step, written by
                                                   saveModelData() and used to roll back a failed step
                                                   [modelDataSize(def) bytes]. Not part of the model data.
-                                                  Outside a step, evaluateDirectionalDerivative() keeps
-                                                  the model data of its caller here */
+                                                  Outside a step, evaluateDirectionalDerivative() and
+                                                  evaluateOutputDerivatives() keep the model data of their
+                                                  caller here */
     stateDerivativesFn getStateDerivatives;  /**< Function to compute dx/dt = f(t,x,u) */
     const integratorDef* integrator;         /**< Numerical integration method (the definition's, bound by
                                                   resetModel()) */
@@ -928,9 +930,10 @@ struct modelInstance {
                                                   nor part of the model data */
     size_t* massMatrixPivots;                /**< Row interchanges of the LU decomposition of massMatrix [nx].
                                                   Work memory like massMatrix */
-    void* derivativeBase;                    /**< Work memory of evaluateDirectionalDerivative()
-                                                  [def->sizeOfParams + def->sizeOfOutputs bytes]: the parameter
-                                                  block and then the output block at the unperturbed point.
+    void* derivativeBase;                    /**< Work memory of evaluateDirectionalDerivative() and
+                                                  evaluateOutputDerivatives() [def->sizeOfParams +
+                                                  def->sizeOfOutputs bytes]: the parameter block and then the
+                                                  output block at the unperturbed point.
                                                   Neither reset by resetModel() nor part of the model data */
     void* inputDirection;                    /**< The direction du of the inputs [def->sizeOfInputs bytes], an
                                                   Inputs struct, written by evaluateDirectionalDerivative() for

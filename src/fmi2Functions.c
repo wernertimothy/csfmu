@@ -199,6 +199,11 @@ typedef struct {
  * initialized (FMI 2.0.5, section 4.2.4, state machine table) */
 #define STATE_fmi2GetDirectionalDerivative (stateInitializationMode | stateStepComplete | stateStepFailed | \
                                             stateStepCanceled | stateTerminated | stateError)
+/* The states of the getters but instantiated and Initialization Mode: the
+ * derivatives belong to the simulation (FMI 2.0.5, section 4.2.4, state
+ * machine table) */
+#define STATE_fmi2GetRealOutputDerivatives (stateStepComplete | stateStepFailed | stateStepCanceled | \
+                                            stateTerminated | stateError)
 
 /***************************************************
  * Helper Functions
@@ -2122,8 +2127,12 @@ fmi2Status fmi2GetDirectionalDerivative(
 }
 
 /***************************************************
- * FMI 2.0 Input and Output Derivatives (Not Supported)
+ * FMI 2.0 Input and Output Derivatives
  ***************************************************/
+
+/* The highest order of fmi2GetRealOutputDerivatives: the same as the
+ * maxOutputDerivativeOrder that fmi2ModelDescription.c publishes */
+#define MAX_OUTPUT_DERIVATIVE_ORDER 1
 
 fmi2Status fmi2SetRealInputDerivatives(
     fmi2Component c,
@@ -2140,6 +2149,34 @@ fmi2Status fmi2SetRealInputDerivatives(
     return notSupported(c, __func__);
 }
 
+/**
+ * Get the time derivatives of Real outputs at the current time (FMI 2.0.5,
+ * section 4.2.1)
+ *
+ * Implementation notes:
+ * - Order 1 only: maxOutputDerivativeOrder="1" (section 4.3.1, "Calling of
+ *   fmi2GetRealOutputDerivatives(..) is allowed up to the order defined by
+ *   maxOutputDerivativeOrder"), and order 0 "is not allowed" (section
+ *   4.2.1). Every order is checked before anything is computed, so a
+ *   refused call computes nothing
+ * - The value references are those of the Real outputs; any other is an
+ *   error, and so is a value reference that does not exist
+ * - Allowed where the state machine table of section 4.2.4 allows it:
+ *   stepComplete and terminated, and, "for debugging only" (footnotes 7 and
+ *   8), stepFailed, stepCanceled and the error state. Not in instantiated
+ *   and Initialization Mode
+ * - The outputs are brought up to date first, as by a getter
+ *   (refreshOutputs()). evaluateOutputDerivatives() then computes the total
+ *   derivative in time, with the states along their derivatives and the
+ *   inputs held, by forward differences of the outputs
+ * - The call changes nothing: the model data are restored bit for bit
+ * - The standard's call sequence asks for the derivatives after fmi2DoStep
+ *   ("The returned outputs correspond to the current slave time", section
+ *   4.2.1) and before new inputs are set. Like a read, a call after a set
+ *   between steps answers for the inputs that are set
+ * - A failed evaluation is an error, as for a getter: only fmi2DoStep may
+ *   return fmi2Discard in Co-Simulation (section 2.1.3)
+ */
 fmi2Status fmi2GetRealOutputDerivatives(
     fmi2Component c,
     const fmi2ValueReference vr[],
@@ -2147,12 +2184,41 @@ fmi2Status fmi2GetRealOutputDerivatives(
     const fmi2Integer order[],
     fmi2Real value[])
 {
-    (void)vr;
-    (void)nvr;
-    (void)order;
-    (void)value;
+    myFMU2* myfmu2 = enterFunction(c, STATE_fmi2GetRealOutputDerivatives, __func__);
+    if (!myfmu2) {
+        return fmi2Error;
+    }
 
-    return notSupported(c, __func__);
+    if (nvr > 0 && (!vr || !order || !value)) {
+        return enterErrorState(myfmu2, "%s: invalid value reference, order or value.", __func__);
+    }
+
+    for (size_t k = 0; k < nvr; k++) {
+        if (order[k] < 1) {
+            return enterErrorState(myfmu2, "%s: order %d of value reference %u is not allowed: the first "
+                                           "derivative is order 1.", __func__, (int)order[k], vr[k]);
+        }
+        if (order[k] > MAX_OUTPUT_DERIVATIVE_ORDER) {
+            return enterErrorState(myfmu2, "%s: the derivative of order %d of value reference %u is not "
+                                           "available: maxOutputDerivativeOrder is %d.", __func__,
+                                   (int)order[k], vr[k], MAX_OUTPUT_DERIVATIVE_ORDER);
+        }
+    }
+
+    if (refreshOutputs(myfmu2) != fmi2OK) {
+        return fmi2Error;
+    }
+
+    modelInstance* model = myfmu2->model;
+    model->message[0] = '\0';
+    simStatus status = evaluateOutputDerivatives(model, vr, nvr, value);
+    if (status != SIM_OK) {
+        return enterErrorState(myfmu2, "The output derivatives could not be computed: %s",
+                               model->message[0] != '\0' ? model->message : "an evaluation of the model failed.");
+    }
+
+    logCallMessage(myfmu2, "Output derivatives computed.");
+    return fmi2OK;
 }
 
 /***************************************************

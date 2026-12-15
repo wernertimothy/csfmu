@@ -1,7 +1,8 @@
 /**
  * Test of the dense linear algebra (luDecompose, luSolve) and of the
  * increments of finite differences (finiteDifferenceIncrement,
- * timeDifferenceIncrement), see include/linalg.h.
+ * timeDifferenceIncrement, outputTimeDifferenceIncrement,
+ * directionDifferenceIncrement), see include/linalg.h.
  */
 
 #include <float.h>
@@ -298,6 +299,104 @@ void test_timeDifferenceIncrement_isTheStepThatIsTaken(void)
     }
 }
 
+void test_outputTimeDifferenceIncrement_isBoundedByTheTimeScaleOne(void)
+{
+    /* sqrt(eps) = 2^-26 up to t = 1, where 1 + 2^-26 is exact */
+    TEST_ASSERT_EQUAL_DOUBLE(SQRT_EPSILON, outputTimeDifferenceIncrement(0.0));
+    TEST_ASSERT_EQUAL_DOUBLE(SQRT_EPSILON, outputTimeDifferenceIncrement(1e-9));
+    TEST_ASSERT_EQUAL_DOUBLE(SQRT_EPSILON, outputTimeDifferenceIncrement(1.0));
+    TEST_ASSERT_TRUE(outputTimeDifferenceIncrement(0.0) > timeDifferenceIncrement(0.0));
+}
+
+void test_outputTimeDifferenceIncrement_growsLikeTheTimeDifferenceAboveOne(void)
+{
+    static const double TIMES[] = { 3.0, -3.0, 1e3 + 0.3, 1e6 + 0.3, 1e9 };
+
+    for (size_t k = 0; k < sizeof(TIMES) / sizeof(TIMES[0]); k++) {
+        TEST_ASSERT_TRUE(outputTimeDifferenceIncrement(TIMES[k]) == timeDifferenceIncrement(TIMES[k]));
+    }
+}
+
+void test_outputTimeDifferenceIncrement_isTheStepThatIsTaken(void)
+{
+    static const double TIMES[] = { 0.0, 0.3, 1.0, -3.0, 1e3 + 0.3, 1e6 + 0.3, 1e9 };
+
+    for (size_t k = 0; k < sizeof(TIMES) / sizeof(TIMES[0]); k++) {
+        double t = TIMES[k];
+        double delta = outputTimeDifferenceIncrement(t);
+        TEST_ASSERT_TRUE(delta > 0.0);
+        TEST_ASSERT_TRUE((t + delta) - t == delta);
+    }
+}
+
+void test_directionDifferenceIncrement_isTheIncrementOfTheOnlyEntry(void)
+{
+    const double x[] = { 3.0 };
+    const double nominals[] = { 1.0 };
+    const double direction[] = { -2.0 };
+
+    /* x moves by delta * |direction| = sqrt(eps) * |x| */
+    TEST_ASSERT_EQUAL_DOUBLE(SQRT_EPSILON * 3.0 / 2.0, directionDifferenceIncrement(1, x, nominals, direction));
+}
+
+void test_directionDifferenceIncrement_isLimitedByTheFastestEntry(void)
+{
+    /* Entry 1 moves fastest relative to its scale max(|x|, nominal) = 2:
+     * 2 / 1000 is less than 4 / 1 and 300 / 0.5 */
+    const double x[] = { 4.0, 0.5, 0.0 };
+    const double nominals[] = { 1.0, 2.0, 300.0 };
+    const double direction[] = { 1.0, -1000.0, 0.5 };
+
+    double delta = directionDifferenceIncrement(3, x, nominals, direction);
+
+    TEST_ASSERT_EQUAL_DOUBLE(SQRT_EPSILON * 2.0 / 1000.0, delta);
+    for (size_t i = 0; i < 3; i++) {
+        /* no entry moves by more than its own increment */
+        TEST_ASSERT_TRUE(delta * fabs(direction[i]) <= SQRT_EPSILON * fmax(fabs(x[i]), nominals[i]) * (1 + 1e-15));
+    }
+}
+
+void test_directionDifferenceIncrement_ignoresEntriesThatDoNotMove(void)
+{
+    const double x[] = { 1e6, 1.0 };
+    const double nominals[] = { 1.0, 1.0 };
+    const double direction[] = { 0.0, 4.0 };
+
+    TEST_ASSERT_EQUAL_DOUBLE(SQRT_EPSILON / 4.0, directionDifferenceIncrement(2, x, nominals, direction));
+}
+
+void test_directionDifferenceIncrement_isZeroIfNothingMoves(void)
+{
+    const double x[] = { 1.0, -2.0 };
+    const double nominals[] = { 1.0, 1.0 };
+    const double direction[] = { 0.0, -0.0 };
+
+    TEST_ASSERT_EQUAL_DOUBLE(0.0, directionDifferenceIncrement(2, x, nominals, direction));
+    TEST_ASSERT_EQUAL_DOUBLE(0.0, directionDifferenceIncrement(0, NULL, NULL, NULL));
+}
+
+void test_directionDifferenceIncrement_isNaNForADirectionThatIsNotFinite(void)
+{
+    const double x[] = { 1.0, 1.0 };
+    const double nominals[] = { 1.0, 1.0 };
+    const double nanFirst[] = { NAN, 1.0 };
+    const double nanLast[] = { 1.0, NAN };
+    const double infinite[] = { 1.0, -INFINITY };
+
+    TEST_ASSERT_TRUE(isnan(directionDifferenceIncrement(2, x, nominals, nanFirst)));
+    TEST_ASSERT_TRUE(isnan(directionDifferenceIncrement(2, x, nominals, nanLast)));
+    TEST_ASSERT_TRUE(isnan(directionDifferenceIncrement(2, x, nominals, infinite)));
+}
+
+void test_directionDifferenceIncrement_takesTheNominalForAStateThatIsNaN(void)
+{
+    const double x[] = { NAN };
+    const double nominals[] = { 2.0 };
+    const double direction[] = { 1.0 };
+
+    TEST_ASSERT_EQUAL_DOUBLE(SQRT_EPSILON * 2.0, directionDifferenceIncrement(1, x, nominals, direction));
+}
+
 // ============ Test Runner ============
 
 int main(void)
@@ -327,6 +426,17 @@ int main(void)
     RUN_TEST(test_timeDifferenceIncrement_isBoundedNearZero);
     RUN_TEST(test_timeDifferenceIncrement_growsWithTheSquareRootOfTheTime);
     RUN_TEST(test_timeDifferenceIncrement_isTheStepThatIsTaken);
+
+    RUN_TEST(test_outputTimeDifferenceIncrement_isBoundedByTheTimeScaleOne);
+    RUN_TEST(test_outputTimeDifferenceIncrement_growsLikeTheTimeDifferenceAboveOne);
+    RUN_TEST(test_outputTimeDifferenceIncrement_isTheStepThatIsTaken);
+
+    RUN_TEST(test_directionDifferenceIncrement_isTheIncrementOfTheOnlyEntry);
+    RUN_TEST(test_directionDifferenceIncrement_isLimitedByTheFastestEntry);
+    RUN_TEST(test_directionDifferenceIncrement_ignoresEntriesThatDoNotMove);
+    RUN_TEST(test_directionDifferenceIncrement_isZeroIfNothingMoves);
+    RUN_TEST(test_directionDifferenceIncrement_isNaNForADirectionThatIsNotFinite);
+    RUN_TEST(test_directionDifferenceIncrement_takesTheNominalForAStateThatIsNaN);
 
     return UNITY_END();
 }

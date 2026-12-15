@@ -2,10 +2,10 @@
  * Test of the algebraic equations 0 = g(t, x, w, u) (evaluateAlgebraics(),
  * see include/evaluate.h): Newton's method, its damping and its failures, the entry
  * points that solve them first (evaluateDerivatives, evaluateOutputs,
- * evaluateEventIndicators), the finite-difference Jacobian and the
+ * evaluateEventIndicators), the finite-difference Jacobian, the
  * directional derivative of the outputs through the solution (and the
- * model's own, which reads the solution), the initialization and
- * simulateTo().
+ * model's own, which reads the solution) and their time derivative, the
+ * initialization and simulateTo().
  *
  * The models are copies of the resistor network of src/models/rc_network_dae
  * (unit tests use definitions of their own): the source u feeds the node v_n
@@ -49,6 +49,13 @@
  * of it */
 #define DIVIDER_TOLERANCE 1e-7
 #define DIODE_DERIVATIVE_TOLERANCE 2.5e-6
+
+/* Agreement of the time derivative d(v_n)/dt with its analytic value,
+ * relative to max(|d(v_n)/dt|, 0.1 V/s): the solution of v_n rounds by
+ * about eps*|v_n| at every evaluation, which the increments of about 1.5e-8
+ * turn into an error that does not shrink with a small derivative (measured
+ * at most 4.1e-8) */
+#define NODE_TIME_DERIVATIVE_TOLERANCE 2e-7
 
 typedef struct { double R1; double R2; double R3; double C; bool diode; } Params;
 typedef struct { double u; } Inputs;
@@ -859,6 +866,45 @@ void test_ownDirectionalDerivative_passesAFailedSolutionOn_withoutBeingCalled(vo
     freeModel(m);
 }
 
+/* d(node)/dt at the current values */
+static double nodeTimeDerivative(void)
+{
+    unsigned int output = networkIndex("node");
+    double result = NAN;
+
+    TEST_ASSERT_EQUAL(SIM_OK, evaluateOutputDerivatives(model, &output, 1, &result));
+    return result;
+}
+
+void test_outputDerivative_followsTheCapacitor_throughTheSolution(void)
+{
+    /* d(v_n)/dt = d(v_n)/d(v_C) * dv_C/dt, with dv_C/dt = (v_n - v_C)/(R2*C)
+       and d(v_n)/d(v_C) = (1/R2)/(1/R1 + 1/R2 + g3): 1/3 for the linear
+       network, g3 = g_d for the diode. v_n starts not quite solved, and the
+       call sets it back */
+    double inputs[] = { 1.0, 5.0 };
+    double capacitorVoltages[] = { 0.0, 0.3, 0.6 };
+
+    for (int diode = 0; diode <= 1; diode++) {
+        ((Params*)model->params)->diode = (diode == 1);
+        for (size_t i = 0; i < ARRAY_LEN(inputs); i++) {
+            for (size_t j = 0; j < ARRAY_LEN(capacitorVoltages); j++) {
+                double u = inputs[i];
+                double vC = capacitorVoltages[j];
+                double vN = diode ? diodeNodeVoltage(u, vC) : linearNodeVoltage(u, vC);
+                double g3 = diode ? SATURATION_CURRENT / THERMAL_VOLTAGE * exp(vN / THERMAL_VOLTAGE) : 1.0 / R;
+                double expected = (1.0 / R) / (2.0 / R + g3) * (vN - vC) / (R * CAPACITANCE);
+                double guess = vN + 1e-6;
+                setValues(model, u, vC, guess);
+
+                TEST_ASSERT_DOUBLE_WITHIN(NODE_TIME_DERIVATIVE_TOLERANCE * fmax(fabs(expected), 0.1), expected,
+                                          nodeTimeDerivative());
+                TEST_ASSERT_EQUAL_UINT64(bitsOf(guess), bitsOf(model->algebraics[0]));
+            }
+        }
+    }
+}
+
 void test_finiteDifferenceInTime_ofATimeIndependentNetwork_isRounding(void)
 {
     /* With algebraic equations the difference in time is not exactly 0: the
@@ -1133,6 +1179,7 @@ int main(void)
     RUN_TEST(test_directionalDerivative_leavesTheModelData_andRepeatsBitForBit);
     RUN_TEST(test_ownDirectionalDerivative_readsTheSolutionAtTheCurrentValues_andSetsItBack);
     RUN_TEST(test_ownDirectionalDerivative_passesAFailedSolutionOn_withoutBeingCalled);
+    RUN_TEST(test_outputDerivative_followsTheCapacitor_throughTheSolution);
     RUN_TEST(test_finiteDifferenceInTime_ofATimeIndependentNetwork_isRounding);
 
     RUN_TEST(test_initializeModel_solvesAfterInitialize);

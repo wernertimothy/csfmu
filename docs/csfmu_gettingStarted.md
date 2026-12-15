@@ -303,6 +303,8 @@ void lorenzAttractorOutputs(modelInstance* model)
 
 The output equation does not read `model->stateDerivatives`: the FMU does not evaluate the state equation for the outputs, so the vector holds whatever the integrator left there (with `RUNGE_KUTTA_4` its last stage, not the derivatives at the communication point), and it does not follow an input that is set after the step. An output that is a derivative, such as an acceleration, computes it with a helper function that the state equation calls too (as `heatLoss` in [Local variables](#local-variables)).
 
+The time derivative of every real output, which an integration tool can ask for to extrapolate it between communication points (`fmi2GetRealOutputDerivatives`), needs no function of yours: the FMU computes it from your output and state equations, in time and along the state derivatives (see the [reference](csfmu_fmi2Reference.md#fmi2getrealoutputderivatives)).
+
 #### Directional derivative of the outputs (optional)
 
 An integration tool that solves an algebraic loop between FMUs asks for the partial derivatives of the outputs with respect to the inputs, **∂h/∂u**, along a direction (`fmi2GetDirectionalDerivative`, see the [reference](csfmu_fmi2Reference.md#fmi2getdirectionalderivative)). The FMU computes them by finite differences of your output equation: one evaluation at the current values and one more per input, with that input moved by `sqrt(eps) * max(|u_j|, nominal_j)`. You can provide them as a function, with any name:

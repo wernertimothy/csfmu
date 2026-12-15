@@ -38,11 +38,12 @@ csfmu_unit_test(test_simulation_adaptive)  # simulateTo with communication steps
 csfmu_unit_test(test_sampledData)  # simulateTo with sample hits: discrete update, cuts, rollback
 csfmu_unit_test(test_timeEvents)  # simulateTo with time events: event update, cuts, catch-up, with sample hits
 csfmu_unit_test(test_stateEvents)  # simulateTo with state events: location, reference between calls, Zeno guard
-csfmu_unit_test(test_linalg)  # luDecompose / luSolve / finiteDifferenceIncrement
+csfmu_unit_test(test_linalg)  # luDecompose / luSolve / the increments of finite differences
 csfmu_unit_test(test_jacobian)  # evaluateJacobian: the model's Jacobian and finite differences
 csfmu_unit_test(test_algebraics)  # evaluateAlgebraics: Newton's method, the entry points that solve first, initialization
 csfmu_unit_test(test_massMatrix)  # evaluateDerivatives with a mass matrix: the solve, FD Jacobian through it, failures
 csfmu_unit_test(test_directionalDerivative)  # evaluateDirectionalDerivative: columns, exact zeros, initialization, refusals
+csfmu_unit_test(test_outputDerivatives)  # evaluateOutputDerivatives: the differences in time and along f, refusals
 
 # Integrator time contract, checked by fmi2DoStep. The FMI wrapper is linked
 # against a model definition of the test itself (instead of the selected
@@ -97,6 +98,12 @@ target_include_directories(test_fmi2_directionalDerivative PRIVATE ${CMAKE_SOURC
 # keeps the finite differences
 csfmu_unit_test(test_fmi2_ownDirectionalDerivative ${CMAKE_SOURCE_DIR}/src/fmi2Functions.c)
 target_include_directories(test_fmi2_ownDirectionalDerivative PRIVATE ${CMAKE_SOURCE_DIR}/external/fmi2/src)
+
+# Output derivatives: the FMU states they are answered in, order 1 only, the
+# Real outputs only, errors, and the FMU state and the simulation that a call
+# leaves unchanged
+csfmu_unit_test(test_fmi2_outputDerivatives ${CMAKE_SOURCE_DIR}/src/fmi2Functions.c)
+target_include_directories(test_fmi2_outputDerivatives PRIVATE ${CMAKE_SOURCE_DIR}/external/fmi2/src)
 
 # Resource folder: fmuResourceLocation (file URI) becomes model->resourcePath,
 # other locations leave the model without one, never failing the instantiation

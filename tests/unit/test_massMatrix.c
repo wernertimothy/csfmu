@@ -2,9 +2,9 @@
  * Test of the mass matrix M(t, x)*dx/dt = f(t, x, u) (massMatrixFn in
  * model.h), which evaluateDerivatives() solves for dx/dt (see
  * include/evaluate.h): the solution against equations solved by hand, the
- * finite-difference Jacobian through it, simulateTo() with an explicit and an
- * implicit method, the failures, the order after the algebraic equations and
- * the work memory.
+ * finite-difference Jacobian and the time derivative of the outputs through
+ * it, simulateTo() with an explicit and an implicit method, the failures, the
+ * order after the algebraic equations and the work memory.
  *
  * The models are copies of the pendulum on a cart of src/models/pendulum_on_cart
  * (unit tests use definitions of their own), written twice. Once with the
@@ -53,9 +53,14 @@
  * (measured 1.0e-6) */
 #define ROS34PW2_TOLERANCE 5e-6
 
+/* The time derivative of the outputs through the solution against the
+ * explicit equations, relative to max(|derivative|, 1) (measured at most
+ * 1.4e-8) */
+#define OUTPUT_DERIVATIVE_TOLERANCE 1e-7
+
 typedef struct { double M; double m; double l; double g; double scale; } Params;
 typedef struct { double F; } Inputs;
-typedef struct { double position; } Outputs;
+typedef struct { double position; double angularVelocity; } Outputs;
 typedef struct { double x; double theta; double v; double omega; } States;
 typedef struct { double w; } Algebraics;
 
@@ -118,6 +123,7 @@ static void massMatrix(modelInstance* m)
 static void pendulumOutputs(modelInstance* m)
 {
     ((Outputs*)m->outputs)->position = ((const States*)m->states)->x;
+    ((Outputs*)m->outputs)->angularVelocity = ((const States*)m->states)->omega;
 }
 
 /* An integrator that asks for the work memory of the Jacobian
@@ -143,6 +149,7 @@ static const modelVariable PENDULUM_VARIABLES[] = {
     { PARAM(scale),     .start = 1.0 },
     { INPUT(F),         .start = 0.0 },
     { OUTPUT(position) },
+    { OUTPUT(angularVelocity) },
     { STATE(x),         .start = 0.0 },
     { STATE(theta),     .start = 2.5 },
     { STATE(v),         .start = 0.0 },
@@ -439,6 +446,31 @@ void test_ros34pw2_throughTheSolution_followsTheExplicitTrajectory(void)
     freeModel(m);
 }
 
+void test_outputDerivatives_throughTheSolution_areTheExplicitAccelerations(void)
+{
+    /* d(position)/dt = v from a unit row, d(angularVelocity)/dt = th'' from
+       the solution with M */
+    modelInstance* reference = newModel(&EXPLICIT);
+    unsigned int outputs[] = { 6, 7 };  /* position, angularVelocity in PENDULUM_VARIABLES */
+    const double angles[] = { 0.0, 1.5707963267948966, 2.5, -1.2 };
+
+    for (size_t k = 0; k < ARRAY_LEN(angles); k++) {
+        setState(model, 0.3, angles[k], -0.7, 1.9, 2.0);
+        setState(reference, 0.3, angles[k], -0.7, 1.9, 2.0);
+        double results[2];
+
+        TEST_ASSERT_EQUAL(SIM_OK, evaluateOutputDerivatives(model, outputs, 2, results));
+        TEST_ASSERT_EQUAL(SIM_OK, evaluateDerivatives(reference));
+
+        const States* expected = (const States*)reference->stateDerivatives;
+        TEST_ASSERT_DOUBLE_WITHIN(OUTPUT_DERIVATIVE_TOLERANCE * fmax(fabs(expected->x), 1.0), expected->x,
+                                  results[0]);
+        TEST_ASSERT_DOUBLE_WITHIN(OUTPUT_DERIVATIVE_TOLERANCE * fmax(fabs(expected->omega), 1.0), expected->omega,
+                                  results[1]);
+    }
+    freeModel(reference);
+}
+
 /***************************************************
  * Failures
  ***************************************************/
@@ -617,6 +649,7 @@ int main(void)
 
     RUN_TEST(test_finiteDifferences_throughTheSolution_matchTheExplicitJacobian);
     RUN_TEST(test_ros34pw2_throughTheSolution_followsTheExplicitTrajectory);
+    RUN_TEST(test_outputDerivatives_throughTheSolution_areTheExplicitAccelerations);
 
     RUN_TEST(test_evaluateDerivatives_discardsASingularMassMatrix_andLeavesTheRightHandSide);
     RUN_TEST(test_evaluateDerivatives_discardsAMassMatrixThatIsNotFinite);

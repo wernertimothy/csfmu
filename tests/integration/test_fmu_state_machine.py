@@ -237,15 +237,10 @@ def test_empty_instance_name_is_rejected(unzipdir, model_description) -> None:
             "canInterpolateInputs",
             lambda fmu: fmu.setRealInputDerivatives([0], [1], [0.0]),
         ),
-        (
-            "maxOutputDerivativeOrder",
-            lambda fmu: fmu.getRealOutputDerivatives([0], [1]),
-        ),
     ],
     ids=[
         "fmi2CancelStep",
         "fmi2SetRealInputDerivatives",
-        "fmi2GetRealOutputDerivatives",
     ],
 )
 def test_unsupported_functions_fail(

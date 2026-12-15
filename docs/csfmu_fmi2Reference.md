@@ -31,6 +31,8 @@ This document provides a comprehensive API reference for FMI 2.0 functions imple
   - [fmi2SerializedFMUstateSize / fmi2SerializeFMUstate / fmi2DeSerializeFMUstate](#fmi2serializedfmustatesize--fmi2serializefmustate--fmi2deserializefmustate)
 - [Partial Derivatives](#partial-derivatives)
   - [fmi2GetDirectionalDerivative](#fmi2getdirectionalderivative)
+- [Output Derivatives](#output-derivatives)
+  - [fmi2GetRealOutputDerivatives](#fmi2getrealoutputderivatives)
 - [Shutdown](#shutdown)
   - [fmi2Terminate](#fmi2terminate)
   - [fmi2Reset](#fmi2reset)
@@ -1641,6 +1643,97 @@ With FMPy: `fmu.getDirectionalDerivative([vr_u], [vr_r, vr_y_m], [1.0, 0.0])` re
 
 ---
 
+## Output Derivatives
+
+A master that feeds the outputs of one FMU into the inputs of another can extrapolate them between communication points with their time derivatives, instead of holding them constant (capability flag `maxOutputDerivativeOrder="1"`). The FMU gives the first derivative of every Real output, without an equation of its own for it.
+
+### fmi2GetRealOutputDerivatives
+
+Computes the first time derivatives of Real outputs at the current time.
+
+#### Signature
+```c
+fmi2Status fmi2GetRealOutputDerivatives(fmi2Component c,
+                                        const fmi2ValueReference vr[], size_t nvr,
+                                        const fmi2Integer order[],
+                                        fmi2Real value[]);
+```
+
+#### Description
+Writes `value[k]`, the derivative of order `order[k]` of the output `vr[k]` at the current time (FMI 2.0.5, section 4.2.1). The order is 1 for every output: `maxOutputDerivativeOrder="1"`.
+
+The derivative is the total derivative of the output equation `y = h(t, x, u)` in time, with the states moving along their derivatives `f` and the inputs held:
+
+```
+dy/dt = dh/dt + dh/dx * f
+```
+
+It is computed by two forward differences, one in time and one along the state derivatives:
+
+```
+dy/dt = (y(t + dt, x) - y(t, x)) / dt + (y(t, x + dx*f) - y(t, x)) / dx
+dt = sqrt(eps * max(|t|, 1))
+dx = sqrt(eps) * min over the states of max(|x_i|, nominal_i) / |f_i|
+```
+
+`dx` moves the fastest state by exactly its own increment `sqrt(eps) * max(|x_i|, nominal_i)` and every other state by less, so a stiff state stays where the difference is accurate. The error is about `sqrt(eps)`, 1e-8, relative to the scale of the output: `mass_spring_damper` gives `d(x)/dt = v` to 2e-9. In time it grows with `sqrt(|t|)` above `t = 1`, as the increment `dt` does: the excitation `a*sin(omega*t)` of `forced_pt1` has its derivative to 4e-7 up to `t = 2` and to 9e-6 at `t = 1000`. For a model with algebraic equations the derivative follows the algebraic variables along `0 = g(t, x, w, u)`; for a model with a mass matrix `f` is the solved `dx/dt`.
+
+#### Parameters
+| Name | Type | Description |
+|------|------|-------------|
+| `c` | `fmi2Component` | The FMU instance |
+| `vr` | `const fmi2ValueReference[]` | Value references of Real outputs |
+| `nvr` | `size_t` | Number of outputs (length of `vr`, `order` and `value`) |
+| `order` | `const fmi2Integer[]` | The order of each derivative: 1 |
+| `value` | `fmi2Real[]` | **Output array**: the derivatives, one entry per output |
+
+#### Return Values
+| Status | Condition |
+|--------|-----------|
+| `fmi2OK` | Derivatives computed |
+| `fmi2Error` | NULL component, call not allowed in the current state, invalid arrays, an order other than 1 (e.g. `fmi2GetRealOutputDerivatives: the derivative of order 2 of value reference 4 is not available: maxOutputDerivativeOrder is 1.`), a value reference that does not exist or is no Real output, or an evaluation that fails (the solution of the algebraic equations, or of the mass matrix). On error the FMU enters the error state |
+
+#### FMI State Requirements
+**Can be called in**: **Step Complete**, **Step Failed**, **Step Canceled**, **Terminated**, **Error**. In Step Failed, Step Canceled and Error the values are for debugging only (FMI 2.0.5, section 4.2.4)
+**State transitions**: None on success. On error the FMU enters the error state
+
+#### Usage Example
+```c
+/* value references of the mass_spring_damper model (position in its variable table) */
+const fmi2ValueReference VR_x = 4, VR_v = 5;
+const fmi2ValueReference outputs[] = {VR_x, VR_v};
+const fmi2Integer orders[] = {1, 1};
+const fmi2Real h = 0.1;
+
+for (fmi2Real t = 0.0; t < 10.0; t += h) {
+    fmi2DoStep(fmu, t, h, fmi2True);
+
+    fmi2Real y[2], dy[2];
+    fmi2GetReal(fmu, outputs, 2, y);
+    fmi2GetRealOutputDerivatives(fmu, outputs, 2, orders, dy);
+
+    // until the next communication point the master can pass on
+    // y[i] + (tau - (t + h)) * dy[i] instead of y[i]
+}
+```
+
+With FMPy: `fmu.getRealOutputDerivatives([vr_x, vr_v], [1, 1])` returns the list `value`.
+
+#### Related Functions
+- [`fmi2GetReal`](#fmi2getreal) - Reads the outputs whose derivatives these are
+- [`fmi2DoStep`](#fmi2dostep) - Moves the FMU to the time the derivatives belong to
+
+#### Notes
+- **Inputs held**: the derivative has no term `dh/du * du/dt`; an output that equals an input has the derivative 0
+- **Between events**: the discrete states hold their values, so an output that equals a discrete state has the derivative 0
+- **Cost**: one evaluation of the state equation and three of the output equation. Two of the output equation where every `f_i = 0`, and no state equation for a model without states. Each evaluation solves the algebraic equations first
+- **The FMU is unchanged**: every variable, the FMU state and the next step are the same as without the call
+- **Not in Initialization Mode**: the standard allows the call from Step Complete on. After `fmi2ExitInitializationMode` the FMU is in Step Complete at the start time, where the derivatives are available
+- **Call sequence**: the standard asks for the derivatives after `fmi2DoStep` ("The returned outputs correspond to the current slave time", FMI 2.0.5, section 4.2.1), before new inputs are set (section 4.2.4). Like a read, a call after a set between steps answers for the inputs that are set
+- **State derivatives that are not finite**: every derivative is NaN
+
+---
+
 ## Shutdown
 
 Functions for gracefully ending simulation and cleaning up FMU resources.
@@ -1915,7 +2008,6 @@ The following functions belong to capabilities this FMU does not have. The capab
 |----------|------------|--------------------------------|
 | `fmi2CancelStep` | Asynchronous steps (`fmi2DoStep` never returns `fmi2Pending`) | - |
 | `fmi2SetRealInputDerivatives` | Input interpolation | `canInterpolateInputs="false"` |
-| `fmi2GetRealOutputDerivatives` | Output derivatives | `maxOutputDerivativeOrder="0"` |
 
 The Model Exchange functions (`fmi2SetTime`, `fmi2SetContinuousStates`, `fmi2GetDerivatives`, ...) are exported because the standard header declares them. They return `fmi2Error` without changing the FMU.
 

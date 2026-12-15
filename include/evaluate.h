@@ -2,8 +2,8 @@
  * @file evaluate.h
  * @brief The single entry point for the state derivatives dx/dt = f(t, x, u),
  *        their Jacobian df/dx, the event indicators z(t, x, u), the outputs,
- *        their directional derivatives and the algebraic variables w of
- *        0 = g(t, x, w, u).
+ *        their directional and time derivatives and the algebraic variables w
+ *        of 0 = g(t, x, w, u).
  *
  * Every part of the simulation that needs f calls evaluateDerivatives(),
  * never the model's state equation directly. That way the steps that later
@@ -19,7 +19,9 @@
  * evaluateOutputs() for the same reason: they depend on the inputs and the
  * algebraic variables like f. So do the directional derivatives of the
  * outputs (evaluateDirectionalDerivative()), which take the model's own or
- * compute them by finite differences of evaluateOutputs().
+ * compute them by finite differences of evaluateOutputs(), and their time
+ * derivatives (evaluateOutputDerivatives()), finite differences of
+ * evaluateOutputs() in time and along evaluateDerivatives().
  *
  * A model with algebraic equations (see algebraicResidualFn in model.h) has
  * its algebraic variables solved by evaluateAlgebraics() at the start of
@@ -52,7 +54,8 @@ extern "C" {
  * iterate, the Newton increment, the algebraic variables at its start, the
  * iterate a damped step starts from and its simplified correction) and of
  * the finite differences of evaluateJacobian() and evaluateTimeDerivative(),
- * which keep the algebraic variables of the unperturbed point there.
+ * which keep the algebraic variables of the unperturbed point there, as
+ * evaluateOutputDerivatives() does while it evaluates the state derivatives.
  * newModel() allocates it for a model with algebraic variables.
  */
 #define ALGEBRAIC_SCRATCH_VECTORS 6
@@ -375,6 +378,62 @@ simStatus evaluateEventIndicators(modelInstance* model);
  * @param model Pointer to the model instance
  */
 void zeroTimeDerivative(modelInstance* model);
+
+/**
+ * @brief Computes the first time derivative of outputs at the current values.
+ *
+ * Writes the total derivative in time of each output y = h(t, x, u), with
+ * the states moving along their derivatives dx/dt = f(t, x, u) and the
+ * inputs held:
+ *
+ *     results[k] = dh/dt + dh/dx * f
+ *
+ * Outputs are indices into model->def->variables, each a Real output
+ * (VAR_OUTPUT, VAR_REAL). The derivative is computed by two forward
+ * differences, one in time and one along f:
+ *
+ *     results[k] = (y(t + dt, x) - y) / dt + (y(t, x + dx * f) - y) / dx
+ *
+ * with dt = outputTimeDifferenceIncrement(t) and
+ * dx = directionDifferenceIncrement() of the states along f, scaled by the
+ * nominals of the states (model->stateNominals), so that no state moves by
+ * more than its own increment finiteDifferenceIncrement() (linalg.h). Every
+ * evaluation goes through evaluateDerivatives() and evaluateOutputs(), so
+ * for a model with algebraic equations the derivative is the total
+ * derivative along 0 = g(t, x, w, u), and with a mass matrix f is the
+ * solved dx/dt. The discrete states hold their values: the derivative is
+ * that of the outputs between events.
+ *
+ * The error is about sqrt(eps) times the scale of the output over a time
+ * scale of 1 (dt) or over the time the fastest state takes to move by its
+ * scale (dx), with eps the machine precision: about 1e-8 relative for
+ * outputs and states of the same scale. The difference along f is left out
+ * if every component of f is 0 or the model has no states. If a component
+ * of f is not finite, every result is NaN. The cost is one evaluation of f
+ * and three of the outputs; two of the outputs, and no f without states,
+ * when the difference along f is left out.
+ *
+ * Self-contained: it evaluates the unperturbed point itself. Every
+ * evaluation starts from the model data the function was called with, which
+ * it keeps in model->stepStart and restores on return: the model data are
+ * unchanged bit for bit, also after a failure. It must therefore not be
+ * called during simulateTo(), which keeps the start of its step there. With
+ * numberOfOutputs = 0 it evaluates nothing.
+ *
+ * @param model           Pointer to the model instance
+ * @param outputs         Indices of the outputs [numberOfOutputs]
+ * @param numberOfOutputs Number of outputs
+ * @param results         The time derivatives: one value per output [numberOfOutputs]
+ *
+ * @return SIM_OK; SIM_ERROR with the reason in model->message if an index
+ *         is no variable or no Real output (nothing is then evaluated and
+ *         results is unchanged); SIM_ERROR if the model has algebraic
+ *         variables but the instance has no memory for them; or the status
+ *         of an evaluation that did not return SIM_OK (results is then
+ *         undefined)
+ */
+simStatus evaluateOutputDerivatives(modelInstance* model, const unsigned int outputs[], size_t numberOfOutputs,
+                                    double results[]);
 
 #ifdef __cplusplus
 }
