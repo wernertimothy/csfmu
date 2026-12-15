@@ -913,7 +913,7 @@ After the macro you can add optional properties:
 | `.unit` | Unit name (real variables) | `.unit = "s"` |
 | `.description` | Human readable description: one line of text, in UTF-8 | `.description = "Prandtl number"` |
 | `.min`, `.max` | Bounds: finite numbers, for `int` whole numbers in the range of `int` | `.min = SOME(0.0)` |
-| `.nominal` | Nominal value: the typical magnitude (real variables), a finite number. For a state it scales the finite differences of the [Jacobian](#jacobian-optional) and the absolute tolerance of the integrators (see [Choosing the integrator](#choosing-the-integrator)) and must be greater than 0; 0 (default) means 1 | `.nominal = 1.0` |
+| `.nominal` | Nominal value: the typical magnitude (real variables), greater than 0; 0 (default) means 1. For a state it scales the finite differences of the [Jacobian](#jacobian-optional) and the absolute tolerance of the integrators (see [Choosing the integrator](#choosing-the-integrator)). For an input, a parameter or a state it scales the increment of the [directional derivatives](csfmu_fmi2Reference.md#fmi2getdirectionalderivative) | `.nominal = 1.0` |
 | `.variability` | Parameters and calculated parameters only: `VAR_TUNABLE` (default) or `VAR_FIXED` | `.variability = VAR_FIXED` |
 | `.initial` | States only: `VAR_EXACT` (default) or `VAR_APPROX` if the initialize function may replace the start value (see [Initialization](#initialization)) | `.initial = VAR_APPROX` |
 | `.dependsOn` | Outputs only: the inputs the output depends on directly (see [below](#direct-feedthrough)) | `.dependsOn = ""` |
@@ -1187,6 +1187,8 @@ Only you know what your output equation does, so you declare it with `.dependsOn
 ```
 
 If you declare nothing, the `modelDescription.xml` says that the output depends on **all** inputs. That is always safe, but tools may then report algebraic loops that do not exist. Most models compute their outputs from the states only, so `.dependsOn = ""` is the common case. An output that reads an [algebraic variable](#algebraic-equations) declares the inputs that reach that variable through the algebraic equations, although the output equation does not read them itself.
+
+The declaration also decides the partial derivatives the FMU reports to integration tools that solve such loops ([`fmi2GetDirectionalDerivative`](csfmu_fmi2Reference.md#fmi2getdirectionalderivative)). After the initialization an output gets exactly 0 from an input it does not declare, even if your output equation reads it, so an input that you leave out gives a wrong derivative as well as a wrong dependency. The derivatives with respect to the inputs it declares are computed by finite differences of your output equation.
 
 The build checks that the names are inputs of your model, and the test suite (`tests/integration/test_feedthrough.py`) checks your declaration against the FMU in both directions:
 

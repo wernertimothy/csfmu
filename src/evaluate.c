@@ -408,6 +408,205 @@ simStatus evaluateOutputs(modelInstance* model)
     return SIM_OK;
 }
 
+/***************************************************
+ * Directional derivatives
+ ***************************************************/
+
+/* Whether a variable can be an unknown of a directional derivative: the Real
+   outputs, during the initialization also the Real calculated parameters */
+static bool isDirectionalUnknown(const modelVariable* variable, bool initialization)
+{
+    if (variable->type != VAR_REAL) {
+        return false;
+    }
+    return variable->role == VAR_OUTPUT || (initialization && variable->role == VAR_CALCULATED_PARAMETER);
+}
+
+/* Whether a variable can be a known of a directional derivative: the Real
+   inputs, during the initialization also the Real parameters and the Real
+   states and discrete states whose start value is exact */
+static bool isDirectionalKnown(const modelVariable* variable, bool initialization)
+{
+    if (variable->type != VAR_REAL) {
+        return false;
+    }
+    if (variable->role == VAR_INPUT) {
+        return true;
+    }
+    if (!initialization) {
+        return false;
+    }
+    if (variable->role == VAR_PARAMETER) {
+        return true;
+    }
+    return (variable->role == VAR_STATE || variable->role == VAR_DISCRETE_STATE) &&
+           variable->initial == VAR_EXACT;
+}
+
+/* Refuses an index that is no variable, or no allowed unknown (or known) */
+static simStatus checkDirectionalVariables(modelInstance* model, bool initialization, const unsigned int indices[],
+                                           size_t count, bool unknowns)
+{
+    const modelDefinition* def = model->def;
+
+    for (size_t k = 0; k < count; k++) {
+        if (indices[k] >= def->numberOfVariables) {
+            return modelError(model, "Variable %u does not exist (the model has %zu variables).", indices[k],
+                              def->numberOfVariables);
+        }
+
+        const modelVariable* variable = &def->variables[indices[k]];
+        if (unknowns && !isDirectionalUnknown(variable, initialization)) {
+            return modelError(model, "'%s' cannot be an unknown of a directional derivative %s: the unknowns are "
+                                     "the Real outputs%s.", variable->name,
+                              initialization ? "during the initialization" : "after the initialization",
+                              initialization ? " and the Real calculated parameters" : "");
+        }
+        if (!unknowns && !isDirectionalKnown(variable, initialization)) {
+            return modelError(model, "'%s' cannot be a known of a directional derivative %s: the knowns are the "
+                                     "Real inputs%s.", variable->name,
+                              initialization ? "during the initialization" : "after the initialization",
+                              initialization ? ", the Real parameters and the Real states and discrete states "
+                                               "whose start value is exact (not a guess)" : "");
+        }
+    }
+    return SIM_OK;
+}
+
+/* Whether the column of known j is needed: its seed is not 0, and some
+   unknown depends on it (during the initialization every unknown may) */
+static bool needsDirectionalColumn(const modelDefinition* def, bool initialization, const unsigned int unknowns[],
+                                   size_t numberOfUnknowns, unsigned int known, double seed)
+{
+    if (seed == 0.0) {
+        return false;
+    }
+    for (size_t i = 0; i < numberOfUnknowns; i++) {
+        if (initialization || modelOutputDependsOn(def, unknowns[i], known)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* One evaluation of the unknowns: an initialization run first during the
+   initialization */
+static simStatus evaluateDirectionalPoint(modelInstance* model, bool initialization)
+{
+    if (initialization) {
+        simStatus status = initializeModel(model);
+        if (status != SIM_OK) {
+            return status;
+        }
+    }
+    return evaluateOutputs(model);
+}
+
+/* The value of an unknown at the unperturbed point, kept in
+   model->derivativeBase (the parameter block, then the output block). Read
+   with memcpy: the output block starts at sizeOfParams, which need not be a
+   multiple of the alignment of a double */
+static double unperturbedValue(const modelInstance* model, unsigned int unknown)
+{
+    const modelVariable* variable = &model->def->variables[unknown];
+    size_t start = (variable->role == VAR_OUTPUT) ? model->def->sizeOfParams : 0;
+    double value;
+
+    memcpy(&value, (const char*)model->derivativeBase + start + variable->offset, sizeof(value));
+    return value;
+}
+
+/**
+ * Implementation notes for evaluateDirectionalDerivative():
+ * - All indices are checked before anything is evaluated, so a refused call
+ *   changes nothing, results included
+ * - Without a column (every seed 0, or no requested output depends on the
+ *   knowns) nothing is evaluated, not even the unperturbed point
+ * - The model data are kept in model->stepStart, the rollback buffer of
+ *   simulateTo(), which is not in use between steps. Every evaluation, the
+ *   unperturbed point included, starts from them: the algebraic variables
+ *   start every solution from the same values (each takes at least one
+ *   Newton step, see evaluateAlgebraics()), and during the initialization
+ *   every run starts from the same guesses and the same hasInitialGuess
+ * - The parameter block (the calculated parameters) and the output block of
+ *   the unperturbed point are copied to model->derivativeBase, allocated by
+ *   newModel(), so the function allocates nothing
+ * - A perturbed known is set back by restoreModelData(), so every column
+ *   starts from the unperturbed point bit for bit
+ * - Column j divides by the increment k_j + delta_j actually takes (see
+ *   finiteDifferenceIncrement()); the column times the seed is added to the
+ *   results, so a known that is listed twice counts twice
+ * - After the initialization, an output that does not depend on an input
+ *   (modelOutputDependsOn()) gets nothing from its column, even if its
+ *   output equation reads the input: the dependencies the modelDescription.xml
+ *   publishes hold exactly
+ */
+simStatus evaluateDirectionalDerivative(modelInstance* model, bool initialization, const unsigned int unknowns[],
+                                        size_t numberOfUnknowns, const unsigned int knowns[], size_t numberOfKnowns,
+                                        const double seeds[], double results[])
+{
+    const modelDefinition* def = model->def;
+
+    simStatus status = checkDirectionalVariables(model, initialization, unknowns, numberOfUnknowns, true);
+    if (status == SIM_OK) {
+        status = checkDirectionalVariables(model, initialization, knowns, numberOfKnowns, false);
+    }
+    if (status != SIM_OK) {
+        return status;
+    }
+
+    for (size_t i = 0; i < numberOfUnknowns; i++) {
+        results[i] = 0.0;
+    }
+
+    bool anyColumn = false;
+    for (size_t j = 0; j < numberOfKnowns && !anyColumn; j++) {
+        anyColumn = needsDirectionalColumn(def, initialization, unknowns, numberOfUnknowns, knowns[j], seeds[j]);
+    }
+    if (!anyColumn) {
+        return SIM_OK;
+    }
+
+    saveModelData(model, model->stepStart);
+
+    status = evaluateDirectionalPoint(model, initialization);
+    if (status == SIM_OK) {
+        if (def->sizeOfParams > 0) {
+            memcpy(model->derivativeBase, model->params, def->sizeOfParams);
+        }
+        if (def->sizeOfOutputs > 0) {
+            memcpy((char*)model->derivativeBase + def->sizeOfParams, model->outputs, def->sizeOfOutputs);
+        }
+    }
+
+    for (size_t j = 0; j < numberOfKnowns && status == SIM_OK; j++) {
+        if (!needsDirectionalColumn(def, initialization, unknowns, numberOfUnknowns, knowns[j], seeds[j])) {
+            continue;
+        }
+
+        restoreModelData(model, model->stepStart);
+        double* known = (double*)modelVariableAddress(model, knowns[j]);
+        double value = *known;
+        double increment = finiteDifferenceIncrement(value, modelVariableNominal(def, knowns[j]));
+        *known = value + increment;
+
+        status = evaluateDirectionalPoint(model, initialization);
+        if (status != SIM_OK) {
+            break;
+        }
+
+        for (size_t i = 0; i < numberOfUnknowns; i++) {
+            if (initialization || modelOutputDependsOn(def, unknowns[i], knowns[j])) {
+                double perturbed = *(const double*)modelVariableAddress(model, unknowns[i]);
+                results[i] += (perturbed - unperturbedValue(model, unknowns[i])) / increment * seeds[j];
+            }
+        }
+    }
+
+    restoreModelData(model, model->stepStart);
+    return status;
+}
+
 /* Keeps the algebraic variables of the unperturbed point for the finite
    differences of f (nothing to keep without algebraic variables) */
 static void keepUnperturbedAlgebraics(modelInstance* model)

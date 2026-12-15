@@ -331,6 +331,31 @@ void test_rejectsNominalOfARealVariableThatIsNotFinite(void)
     TEST_ASSERT_EQUAL_INT(1, problems());
 }
 
+void test_rejectsNominalOfARealVariableThatIsNegative(void)
+{
+    /* FMI 2.0 schema (fmi2AttributeGroups.xsd): "nominal > 0.0 required";
+       the directional derivatives scale their increments by it */
+    variables[U].nominal = -1.0;
+    TEST_ASSERT_EQUAL_INT(1, problems());
+    setUp();
+    variables[GAIN].nominal = -0.5;
+    TEST_ASSERT_EQUAL_INT(1, problems());
+    setUp();
+    variables[Y].nominal = -2.0;  /* checked in every role */
+    TEST_ASSERT_EQUAL_INT(1, problems());
+    setUp();
+    variables[RATIO].nominal = -INFINITY;  /* one problem, not two */
+    TEST_ASSERT_EQUAL_INT(1, problems());
+}
+
+void test_acceptsPositiveOrNoNominalOfARealVariable(void)
+{
+    variables[U].nominal = 0.0;  /* not set: nominal 1 */
+    variables[GAIN].nominal = 1e-3;
+    variables[Y].nominal = 100.0;
+    TEST_ASSERT_EQUAL_INT(0, problems());
+}
+
 void test_acceptsAnyStartOfARealVariableWithoutStartValue(void)
 {
     /* an output publishes no start value, and a Real needs no conversion */
@@ -959,6 +984,8 @@ int main(void)
     RUN_TEST(test_rejectsStartOfARealVariableThatIsNotFinite);
     RUN_TEST(test_rejectsBoundsOfARealVariableThatAreNotFinite);
     RUN_TEST(test_rejectsNominalOfARealVariableThatIsNotFinite);
+    RUN_TEST(test_rejectsNominalOfARealVariableThatIsNegative);
+    RUN_TEST(test_acceptsPositiveOrNoNominalOfARealVariable);
     RUN_TEST(test_acceptsAnyStartOfARealVariableWithoutStartValue);
     RUN_TEST(test_rejectsIntegerValueThatIsNoWholeNumber);
     RUN_TEST(test_rejectsIntegerValueOutsideTheRangeOfInt);

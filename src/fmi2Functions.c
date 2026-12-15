@@ -195,6 +195,10 @@ typedef struct {
 #define STATE_fmi2SetFMUstate (STATE_any)
 #define STATE_fmi2FreeFMUstate (STATE_any)
 #define STATE_fmi2SerializeFMUstate (STATE_any)
+/* The states of the getters but instantiated, where the model is not
+ * initialized (FMI 2.0.5, section 4.2.4, state machine table) */
+#define STATE_fmi2GetDirectionalDerivative (stateInitializationMode | stateStepComplete | stateStepFailed | \
+                                            stateStepCanceled | stateTerminated | stateError)
 
 /***************************************************
  * Helper Functions
@@ -2045,9 +2049,43 @@ fmi2Status fmi2DeSerializeFMUstate(fmi2Component c, const fmi2Byte serializedSta
 }
 
 /***************************************************
- * FMI 2.0 Directional Derivatives (Not Supported)
+ * FMI 2.0 Directional Derivatives
  ***************************************************/
 
+/**
+ * Get a directional derivative: dvUnknown = J * dvKnown, with J the partial
+ * derivatives of the unknowns with respect to the knowns (FMI 2.0.5,
+ * section 2.1.9)
+ *
+ * Implementation notes:
+ * - The unknowns and knowns are those of the standard. In Initialization
+ *   Mode the unknowns are the Real variables of <InitialUnknowns> (outputs
+ *   and calculated parameters), the knowns the Real inputs and the Real
+ *   variables with initial="exact": parameters, states and discrete states
+ *   (section 2.2.8, InitialUnknowns). In every other state the unknowns are
+ *   the Real outputs ("The variables listed under <ModelStructure><Outputs>
+ *   with type Real"), the knowns the Real inputs ("the vector of Real input
+ *   variables of function h", section 2.1.9). Any other value reference is
+ *   an error, and so is a value reference that does not exist
+ * - Allowed where the state machine table of section 4.2.4 allows it:
+ *   Initialization Mode, stepComplete and terminated, and, "for debugging
+ *   only" (footnotes 7 and 8), stepFailed, stepCanceled and the error state,
+ *   like the getters. Not in instantiated, where the model is not
+ *   initialized
+ * - The outputs are brought up to date first, as by a getter
+ *   (refreshOutputs()), so a failed initialization or solution is reported
+ *   the same way. evaluateDirectionalDerivative() then computes the
+ *   derivative by forward differences of the outputs; in Initialization Mode
+ *   every column is an initialization run for the perturbed values
+ * - After fmi2ExitInitializationMode an output gets exactly 0 from an input
+ *   that its published dependencies leave out (see modelOutputDependsOn())
+ * - The call changes nothing: the model data are restored bit for bit
+ * - The standard's call sequence asks for the derivative after fmi2DoStep and
+ *   before new inputs are set. Like a read, a call after a set between steps
+ *   answers for the inputs that are set
+ * - A failed evaluation is an error, as for a getter: only fmi2DoStep may
+ *   return fmi2Discard in Co-Simulation (section 2.1.3)
+ */
 fmi2Status fmi2GetDirectionalDerivative(
     fmi2Component c,
     const fmi2ValueReference vUnknown_ref[],
@@ -2057,14 +2095,30 @@ fmi2Status fmi2GetDirectionalDerivative(
     const fmi2Real dvKnown[],
     fmi2Real dvUnknown[])
 {
-    (void)vUnknown_ref;
-    (void)nUnknown;
-    (void)vKnown_ref;
-    (void)nKnown;
-    (void)dvKnown;
-    (void)dvUnknown;
+    myFMU2* myfmu2 = enterFunction(c, STATE_fmi2GetDirectionalDerivative, __func__);
+    if (!myfmu2) {
+        return fmi2Error;
+    }
 
-    return notSupported(c, __func__);
+    if ((nUnknown > 0 && (!vUnknown_ref || !dvUnknown)) || (nKnown > 0 && (!vKnown_ref || !dvKnown))) {
+        return enterErrorState(myfmu2, "%s: invalid value reference or value.", __func__);
+    }
+
+    if (refreshOutputs(myfmu2) != fmi2OK) {
+        return fmi2Error;
+    }
+
+    modelInstance* model = myfmu2->model;
+    model->message[0] = '\0';
+    simStatus status = evaluateDirectionalDerivative(model, myfmu2->state == stateInitializationMode, vUnknown_ref,
+                                                     nUnknown, vKnown_ref, nKnown, dvKnown, dvUnknown);
+    if (status != SIM_OK) {
+        return enterErrorState(myfmu2, "The directional derivative could not be computed: %s",
+                               model->message[0] != '\0' ? model->message : "an evaluation of the model failed.");
+    }
+
+    logCallMessage(myfmu2, "Directional derivative computed.");
+    return fmi2OK;
 }
 
 /***************************************************

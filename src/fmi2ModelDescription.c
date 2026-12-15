@@ -46,7 +46,7 @@
 #define MAX_OUTPUT_DERIVATIVE_ORDER                 "0"
 #define CAN_GET_AND_SET_FMU_STATE                   "true"
 #define CAN_SERIALIZE_FMU_STATE                     "true"
-#define PROVIDES_DIRECTIONAL_DERIVATIVE             "false"
+#define PROVIDES_DIRECTIONAL_DERIVATIVE             "true"
 /* The adapter allocates with calloc() and ignores the memory callbacks */
 #define CAN_NOT_USE_MEMORY_MANAGEMENT_FUNCTIONS     "true"
 
@@ -210,21 +210,6 @@ static const char* nextName(const char* position, size_t* length)
 }
 
 /**
- * Check whether a list of names (separated by spaces) contains a name
- */
-static bool nameListContains(const char* list, const char* name)
-{
-    size_t length = 0;
-
-    for (const char* entry = nextName(list, &length); entry; entry = nextName(entry + length, &length)) {
-        if (strlen(name) == length && strncmp(entry, name, length) == 0) {
-            return true;
-        }
-    }
-    return false;
-}
-
-/**
  * Check whether a name is a valid C identifier (required for the model
  * identifier, which is also the name of the FMU binary)
  */
@@ -372,6 +357,11 @@ static int validateNumber(const modelVariable* variable, const char* what, doubl
  * Integer is checked in every role, because resetModel() converts it with
  * (int) for every variable.
  *
+ * A nominal must also be greater than 0 (FMI 2.0 schema,
+ * fmi2AttributeGroups.xsd: "nominal > 0.0 required"); 0 means not set
+ * (nominal 1, see modelVariableNominal()). It scales the increment with
+ * which the directional derivatives perturb an input or a parameter.
+ *
  * Prints one message per problem and returns the number of problems.
  */
 static int validateNumbers(const modelVariable* variable)
@@ -391,7 +381,13 @@ static int validateNumbers(const modelVariable* variable)
         problems += validateNumber(variable, "max", variable->max.value);
     }
     if (variable->type == VAR_REAL && !isVectorRole(variable->role) && variable->nominal != 0.0) {
-        problems += validateNumber(variable, "the nominal", variable->nominal);
+        if (validateNumber(variable, "the nominal", variable->nominal) > 0) {
+            problems++;
+        } else if (variable->nominal < 0.0) {
+            fprintf(stderr, "error: '%s' has .nominal = %g, but a nominal must be greater than 0 "
+                            "(or 0 for none, which means 1)\n", variable->name, variable->nominal);
+            problems++;
+        }
     }
     return problems;
 }
@@ -1124,8 +1120,10 @@ static void writeScalarVariable(FILE* file, const modelVariable* variable, size_
  * is in ascending order as FMI 2.0 requires.
  *
  * With dependencies, the inputs an output depends on directly are written
- * as declared by the model (dependsOn). An output that declares nothing
- * gets no dependencies attribute, which means "depends on all knowns".
+ * as declared by the model (dependsOn, read by modelOutputDependsOn(), so
+ * that the published dependencies and the exact zeros of the directional
+ * derivatives agree). An output that declares nothing gets no dependencies
+ * attribute, which means "depends on all knowns".
  */
 static void writeUnknowns(FILE* file, const modelDefinition* def, const char* element,
                           bool withCalculatedParameters, bool withDependencies)
@@ -1151,7 +1149,7 @@ static void writeUnknowns(FILE* file, const modelDefinition* def, const char* el
             fputs(" dependencies=\"", file);
             for (size_t j = 0; j < def->numberOfVariables; j++) {
                 const modelVariable* other = &def->variables[j];
-                if (other->role == VAR_INPUT && nameListContains(dependsOn, other->name)) {
+                if (other->role == VAR_INPUT && modelOutputDependsOn(def, k, j)) {
                     fprintf(file, "%s%zu", separator, j + 1);
                     separator = " ";
                 }

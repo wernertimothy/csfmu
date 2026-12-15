@@ -29,6 +29,8 @@ This document provides a comprehensive API reference for FMI 2.0 functions imple
   - [fmi2SetFMUstate](#fmi2setfmustate)
   - [fmi2FreeFMUstate](#fmi2freefmustate)
   - [fmi2SerializedFMUstateSize / fmi2SerializeFMUstate / fmi2DeSerializeFMUstate](#fmi2serializedfmustatesize--fmi2serializefmustate--fmi2deserializefmustate)
+- [Partial Derivatives](#partial-derivatives)
+  - [fmi2GetDirectionalDerivative](#fmi2getdirectionalderivative)
 - [Shutdown](#shutdown)
   - [fmi2Terminate](#fmi2terminate)
   - [fmi2Reset](#fmi2reset)
@@ -1537,6 +1539,105 @@ free(bytes);
 
 ---
 
+## Partial Derivatives
+
+A master that couples FMUs in an algebraic loop, or computes a consistent start for one, needs the partial derivatives of the outputs (capability flag `providesDirectionalDerivative="true"`). The FMU gives them as directional derivatives, without a Jacobian of its own.
+
+### fmi2GetDirectionalDerivative
+
+Computes a directional derivative: the partial derivatives of unknowns with respect to knowns, multiplied by a direction.
+
+#### Signature
+```c
+fmi2Status fmi2GetDirectionalDerivative(fmi2Component c,
+                                        const fmi2ValueReference vUnknown_ref[], size_t nUnknown,
+                                        const fmi2ValueReference vKnown_ref[], size_t nKnown,
+                                        const fmi2Real dvKnown[],
+                                        fmi2Real dvUnknown[]);
+```
+
+#### Description
+Writes `dvUnknown = J * dvKnown`, where `J[i][j]` is the partial derivative of the unknown `vUnknown_ref[i]` with respect to the known `vKnown_ref[j]` at the current values. With `dvKnown` a unit vector, `dvUnknown` is one column of `J`.
+
+Which variables are unknowns and knowns depends on the state (FMI 2.0.5, sections 2.1.9 and 2.2.8):
+
+| State | Unknowns | Knowns |
+|-------|----------|--------|
+| **Initialization Mode** | The Real `<InitialUnknowns>`: outputs and calculated parameters | The Real inputs and the Real variables with `initial="exact"`: parameters, states and discrete states |
+| Every other state | The Real outputs | The Real inputs |
+
+In Initialization Mode the derivative includes the initialization: an output follows a parameter through the calculated parameters, and an input through a state that the model's `initialize` function computes from it. After `fmi2ExitInitializationMode` it is the derivative of the output equation at the current time and states. For a model with algebraic equations it is the total derivative along `0 = g(t, x, w, u)`: the algebraic variables follow the knowns.
+
+The derivatives are computed by forward differences, one column per known whose entry in `dvKnown` is not 0:
+
+```
+dy/dv_j = (y(v + delta_j * e_j) - y(v)) / delta_j,   delta_j = sqrt(eps) * max(|v_j|, nominal_j)
+```
+
+with the `nominal` of the known (1 if it has none). The error of a derivative is about `sqrt(eps) * |y| / max(|v_j|, nominal_j)`, about 1e-8 when output and known have the same scale. It is relative to the size of the output, not of the derivative: a small derivative of a large output is less accurate relative to itself (the node voltage of `rc_network_dae` with the diode, held near 0.55 V, has the slope 0.0056 with respect to a source of 5 V, measured to 5e-7 relative). In Initialization Mode every column is an initialization run for the perturbed values; after it, every column is one evaluation of the output equation, which solves the algebraic equations first.
+
+#### Parameters
+| Name | Type | Description |
+|------|------|-------------|
+| `c` | `fmi2Component` | The FMU instance |
+| `vUnknown_ref` | `const fmi2ValueReference[]` | Value references of the unknowns |
+| `nUnknown` | `size_t` | Number of unknowns (length of `vUnknown_ref` and `dvUnknown`) |
+| `vKnown_ref` | `const fmi2ValueReference[]` | Value references of the knowns |
+| `nKnown` | `size_t` | Number of knowns (length of `vKnown_ref` and `dvKnown`) |
+| `dvKnown` | `const fmi2Real[]` | The direction: one entry per known |
+| `dvUnknown` | `fmi2Real[]` | **Output array**: the directional derivative, one entry per unknown |
+
+#### Return Values
+| Status | Condition |
+|--------|-----------|
+| `fmi2OK` | Derivative computed |
+| `fmi2Error` | NULL component, call not allowed in the current state, invalid arrays, a value reference that does not exist or is no unknown or known of the current state (e.g. `The directional derivative could not be computed: 'Kp' cannot be a known of a directional derivative after the initialization: the knowns are the Real inputs.`), or an evaluation that fails: the initialization or the solution of the algebraic equations for the current or a perturbed value. On error the FMU enters the error state |
+
+#### FMI State Requirements
+**Can be called in**: **Initialization Mode**, **Step Complete**, **Step Failed**, **Step Canceled**, **Terminated**, **Error**. In Step Failed, Step Canceled and Error the values are for debugging only (FMI 2.0.5, section 4.2.4)
+**State transitions**: None on success. On error the FMU enters the error state
+
+#### Usage Example
+```c
+/* value references of the pi_controller model (position in its variable table):
+   u = Kp*(r - y_m) + Ki*x_I */
+const fmi2ValueReference VR_Kp = 0, VR_r = 2, VR_y_m = 3, VR_u = 4;
+
+fmi2SetupExperiment(fmu, fmi2False, 0.0, 0.0, fmi2False, 0.0);
+fmi2EnterInitializationMode(fmu);
+
+// in Initialization Mode parameters are knowns too: du/dKp = r - y_m
+fmi2Real dKp = 1.0, du;
+fmi2GetDirectionalDerivative(fmu, &VR_u, 1, &VR_Kp, 1, &dKp, &du);
+
+fmi2ExitInitializationMode(fmu);
+fmi2DoStep(fmu, 0.0, 0.1, fmi2True);
+
+// after a step: the row of u, du/dr = Kp and du/dy_m = -Kp, one column at a time
+const fmi2ValueReference knowns[] = {VR_r, VR_y_m};
+fmi2Real row[2];
+for (int j = 0; j < 2; j++) {
+    fmi2Real direction[2] = {0.0, 0.0};
+    direction[j] = 1.0;
+    fmi2GetDirectionalDerivative(fmu, &VR_u, 1, knowns, 2, direction, &row[j]);
+}
+```
+
+With FMPy: `fmu.getDirectionalDerivative([vr_u], [vr_r, vr_y_m], [1.0, 0.0])` returns the list `dvUnknown`.
+
+#### Related Functions
+- [`fmi2GetReal`](#fmi2getreal) - Reads the values the derivative is taken at
+- [`fmi2DoStep`](#fmi2dostep) - Computes the outputs the derivative starts from
+
+#### Notes
+- **Exact zeros from the published dependencies**: After the initialization an output gets exactly 0 from an input that is not among its `dependencies` in `<Outputs>` (`.dependsOn` of the model definition), and a known that none of the requested outputs depends on costs nothing. In Initialization Mode every initial unknown may depend on every known (`<InitialUnknowns>` publish no dependencies)
+- **Cost**: one evaluation at the current values plus one per known with a nonzero entry in `dvKnown`; in Initialization Mode each is an initialization run. A zero entry costs nothing
+- **The FMU is unchanged**: every variable, the FMU state and the next step are the same as without the call
+- **Call sequence**: after the initialization the standard asks for the derivative after `fmi2DoStep`, before new inputs are set (FMI 2.0.5, section 4.2.4). Like a read, a call after a set between steps answers for the inputs that are set
+- **Forward differences, no bounds**: a known at its `max` is perturbed beyond it
+
+---
+
 ## Shutdown
 
 Functions for gracefully ending simulation and cleaning up FMU resources.
@@ -1812,7 +1913,6 @@ The following functions belong to capabilities this FMU does not have. The capab
 | `fmi2CancelStep` | Asynchronous steps (`fmi2DoStep` never returns `fmi2Pending`) | - |
 | `fmi2SetRealInputDerivatives` | Input interpolation | `canInterpolateInputs="false"` |
 | `fmi2GetRealOutputDerivatives` | Output derivatives | `maxOutputDerivativeOrder="0"` |
-| `fmi2GetDirectionalDerivative` | Directional derivatives | `providesDirectionalDerivative="false"` |
 
 The Model Exchange functions (`fmi2SetTime`, `fmi2SetContinuousStates`, `fmi2GetDerivatives`, ...) are exported because the standard header declares them. They return `fmi2Error` without changing the FMU.
 

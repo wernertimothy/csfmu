@@ -2,8 +2,9 @@
  * Test of the algebraic equations 0 = g(t, x, w, u) (evaluateAlgebraics(),
  * see include/evaluate.h): Newton's method, its damping and its failures, the entry
  * points that solve them first (evaluateDerivatives, evaluateOutputs,
- * evaluateEventIndicators), the finite-difference Jacobian through the
- * solution, the initialization and simulateTo().
+ * evaluateEventIndicators), the finite-difference Jacobian and the
+ * directional derivative of the outputs through the solution, the
+ * initialization and simulateTo().
  *
  * The models are copies of the resistor network of src/models/rc_network_dae
  * (unit tests use definitions of their own): the source u feeds the node v_n
@@ -20,6 +21,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "unity.h"
 #include "model.h"
@@ -36,6 +38,16 @@
  * the largest entry, as in test_jacobian.c: through the solution of
  * the diode equation measured 2e-9 ... 9e-9 in Python */
 #define JACOBIAN_TOLERANCE 1e-6
+
+/* Agreement of the directional derivative d(v_n)/du with its analytic value,
+ * absolute for the linear network (measured at most 5e-9) and relative
+ * through the diode equation (measured 2.9e-8 ... 9.7e-8 at 1 V and
+ * 3.0e-7 ... 4.8e-7 at 5 V). The diode holds the node near its forward
+ * voltage, so the slope is small (0.0055 at 5 V), and the rounding of v_n
+ * divided by the increment of u, about sqrt(eps)*|v_n|/|u|, is a larger part
+ * of it */
+#define DIVIDER_TOLERANCE 1e-7
+#define DIODE_DERIVATIVE_TOLERANCE 2.5e-6
 
 typedef struct { double R1; double R2; double R3; double C; bool diode; } Params;
 typedef struct { double u; } Inputs;
@@ -697,6 +709,88 @@ void test_finiteDifferences_leaveTheAlgebraicVariablesOfTheUnperturbedPoint(void
     TEST_ASSERT_EQUAL_DOUBLE(1.0, model->time);
 }
 
+/* Index of a variable of the network in its variable table */
+static unsigned int networkIndex(const char* name)
+{
+    for (unsigned int k = 0; k < ARRAY_LEN(NETWORK_VARIABLES); k++) {
+        if (strcmp(NETWORK_VARIABLES[k].name, name) == 0) {
+            return k;
+        }
+    }
+    TEST_FAIL_MESSAGE(name);
+    return 0;
+}
+
+/* d(node)/du after the initialization, seed 1 */
+static double nodeDerivative(void)
+{
+    unsigned int unknown = networkIndex("node");
+    unsigned int known = networkIndex("u");
+    double seed = 1.0;
+    double result = NAN;
+
+    TEST_ASSERT_EQUAL(SIM_OK, evaluateDirectionalDerivative(model, false, &unknown, 1, &known, 1, &seed, &result));
+    return result;
+}
+
+void test_directionalDerivative_ofTheLinearNetwork_isTheVoltageDivider(void)
+{
+    /* d(v_n)/du = (1/R1)/(1/R1 + 1/R2 + 1/R3) = 1/3, at any v_C */
+    double capacitorVoltages[] = { 0.0, 0.5 };
+
+    for (size_t j = 0; j < ARRAY_LEN(capacitorVoltages); j++) {
+        double vC = capacitorVoltages[j];
+        setValues(model, 1.0, vC, linearNodeVoltage(1.0, vC));
+
+        TEST_ASSERT_DOUBLE_WITHIN(DIVIDER_TOLERANCE, 1.0 / 3.0, nodeDerivative());
+    }
+}
+
+void test_directionalDerivative_throughTheDiodeEquation_matchesTheReducedDerivative(void)
+{
+    /* d(v_n)/du = (1/R1)/(1/R1 + 1/R2 + g_d), g_d = I_s/V_T*exp(v_n/V_T) */
+    ((Params*)model->params)->diode = true;
+    double inputs[] = { 1.0, 5.0 };
+    double capacitorVoltages[] = { 0.0, 0.3, 0.5 };
+
+    for (size_t i = 0; i < ARRAY_LEN(inputs); i++) {
+        for (size_t j = 0; j < ARRAY_LEN(capacitorVoltages); j++) {
+            double u = inputs[i];
+            double vC = capacitorVoltages[j];
+            double vN = diodeNodeVoltage(u, vC);
+            setValues(model, u, vC, vN);
+
+            double gd = SATURATION_CURRENT / THERMAL_VOLTAGE * exp(vN / THERMAL_VOLTAGE);
+            double expected = (1.0 / R) / (2.0 / R + gd);
+            TEST_ASSERT_DOUBLE_WITHIN(DIODE_DERIVATIVE_TOLERANCE * expected, expected, nodeDerivative());
+        }
+    }
+}
+
+void test_directionalDerivative_leavesTheModelData_andRepeatsBitForBit(void)
+{
+    /* every column, and the unperturbed point, start their solution from the
+       algebraic variables the call found, which it leaves as they were: a
+       second call gives the same bits */
+    ((Params*)model->params)->diode = true;
+    setValues(model, 5.0, 0.3, diodeNodeVoltage(5.0, 0.3) + 1e-6);  /* not quite solved */
+    size_t size = modelDataSize(&NETWORK);
+    void* before = malloc(size);
+    void* after = malloc(size);
+    TEST_ASSERT_NOT_NULL(before);
+    TEST_ASSERT_NOT_NULL(after);
+    saveModelData(model, before);
+
+    double first = nodeDerivative();
+    saveModelData(model, after);
+    double second = nodeDerivative();
+
+    TEST_ASSERT_EQUAL_MEMORY(before, after, size);
+    TEST_ASSERT_EQUAL_UINT64(bitsOf(first), bitsOf(second));
+    free(before);
+    free(after);
+}
+
 void test_finiteDifferenceInTime_ofATimeIndependentNetwork_isRounding(void)
 {
     /* With algebraic equations the difference in time is not exactly 0: the
@@ -966,6 +1060,9 @@ int main(void)
 
     RUN_TEST(test_finiteDifferences_throughTheDiodeEquation_matchTheReducedJacobian);
     RUN_TEST(test_finiteDifferences_leaveTheAlgebraicVariablesOfTheUnperturbedPoint);
+    RUN_TEST(test_directionalDerivative_ofTheLinearNetwork_isTheVoltageDivider);
+    RUN_TEST(test_directionalDerivative_throughTheDiodeEquation_matchesTheReducedDerivative);
+    RUN_TEST(test_directionalDerivative_leavesTheModelData_andRepeatsBitForBit);
     RUN_TEST(test_finiteDifferenceInTime_ofATimeIndependentNetwork_isRounding);
 
     RUN_TEST(test_initializeModel_solvesAfterInitialize);

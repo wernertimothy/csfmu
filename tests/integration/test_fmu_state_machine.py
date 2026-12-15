@@ -241,16 +241,11 @@ def test_empty_instance_name_is_rejected(unzipdir, model_description) -> None:
             "maxOutputDerivativeOrder",
             lambda fmu: fmu.getRealOutputDerivatives([0], [1]),
         ),
-        (
-            "providesDirectionalDerivative",
-            lambda fmu: fmu.getDirectionalDerivative([0], [0], [1.0]),
-        ),
     ],
     ids=[
         "fmi2CancelStep",
         "fmi2SetRealInputDerivatives",
         "fmi2GetRealOutputDerivatives",
-        "fmi2GetDirectionalDerivative",
     ],
 )
 def test_unsupported_functions_fail(

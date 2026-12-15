@@ -550,7 +550,8 @@ typedef struct {
                                                variable, NULL (default) = plain Integer */
     const char*             dependsOn;    /**< Outputs only: names of the inputs the output depends on
                                                directly, separated by spaces. "" = none,
-                                               NULL (default) = all inputs */
+                                               NULL (default) = all inputs (see
+                                               modelOutputDependsOn()) */
 } modelVariable;
 
 /**
@@ -701,7 +702,9 @@ typedef struct {
  * - Work memory for the Jacobian and the time derivative of the state
  *   equation and the solution of linear systems of its size, allocated only
  *   for an integrator that needs it (.needsJacobian; the same rules apply)
- * - A buffer for rolling back a failed step (see stepStart)
+ * - A buffer for rolling back a failed step (see stepStart), which the
+ *   directional derivatives use too (see evaluateDirectionalDerivative())
+ * - Work memory for the directional derivatives (see derivativeBase)
  * - Function pointers for model equations and integration
  * - A message buffer that explains the last error (see modelError())
  * - The path of the folder with the model's data files (see resourcePath)
@@ -772,7 +775,9 @@ struct modelInstance {
                                                   snapshot continues with the same steps */
     void* stepStart;                         /**< Model data at the start of the current step, written by
                                                   saveModelData() and used to roll back a failed step
-                                                  [modelDataSize(def) bytes]. Not part of the model data */
+                                                  [modelDataSize(def) bytes]. Not part of the model data.
+                                                  Outside a step, evaluateDirectionalDerivative() keeps
+                                                  the model data of its caller here */
     stateDerivativesFn getStateDerivatives;  /**< Function to compute dx/dt = f(t,x,u) */
     const integratorDef* integrator;         /**< Numerical integration method (the definition's, bound by
                                                   resetModel()) */
@@ -862,6 +867,10 @@ struct modelInstance {
                                                   nor part of the model data */
     size_t* massMatrixPivots;                /**< Row interchanges of the LU decomposition of massMatrix [nx].
                                                   Work memory like massMatrix */
+    void* derivativeBase;                    /**< Work memory of evaluateDirectionalDerivative()
+                                                  [def->sizeOfParams + def->sizeOfOutputs bytes]: the parameter
+                                                  block and then the output block at the unperturbed point.
+                                                  Neither reset by resetModel() nor part of the model data */
 };
 
 /**
@@ -1047,6 +1056,43 @@ double modelStateNominal(const modelDefinition* def, size_t index);
  *         (also if there is no such variable or def is NULL)
  */
 double modelAlgebraicNominal(const modelDefinition* def, size_t index);
+
+/**
+ * @brief Returns the nominal value of a Real variable of the variable table.
+ *
+ * The counterpart of modelStateNominal() for any Real variable: the scale of
+ * the finite-difference increment with which the directional derivatives
+ * perturb an input, a parameter or a state (see
+ * evaluateDirectionalDerivative()). As in FMI 2.0.5 (section 2.2.3, nominal),
+ * a variable without .nominal has the nominal 1. The build refuses a
+ * negative nominal on every Real variable.
+ *
+ * @param def   The model definition
+ * @param index Index into def->variables
+ *
+ * @return The .nominal of the variable if it is greater than 0, otherwise 1
+ *         (also if there is no such variable or def is NULL)
+ */
+double modelVariableNominal(const modelDefinition* def, size_t index);
+
+/**
+ * @brief Tells whether an output depends directly on an input.
+ *
+ * Reads the .dependsOn of the output: NULL means all inputs, otherwise the
+ * inputs it names (separated by spaces) and no others. The generator of the
+ * modelDescription.xml publishes the same answer as the dependencies of the
+ * output, and the directional derivative of an output with respect to an
+ * input it does not depend on is exactly 0 (see
+ * evaluateDirectionalDerivative()).
+ *
+ * @param def    The model definition
+ * @param output Index into def->variables of an output
+ * @param input  Index into def->variables of an input
+ *
+ * @return true if the output depends on the input; false if it does not, or
+ *         if output is no output, input is no input or def is NULL
+ */
+bool modelOutputDependsOn(const modelDefinition* def, size_t output, size_t input);
 
 /**
  * @brief Finds the first state that is NaN or infinite.

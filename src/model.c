@@ -94,6 +94,10 @@ static size_t algebraicDataSize(const modelDefinition* def)
  *   evaluateDerivatives(); a model without one gets neither. They are kept
  *   apart from jacobian and pivots, because an implicit method keeps the LU
  *   of its iteration matrix there while its stages evaluate the derivatives
+ * - Every model gets the work memory of the directional derivatives
+ *   (derivativeBase: a parameter block and an output block), so that they
+ *   allocate nothing when they are called; a model without parameters and
+ *   outputs gets none
  * - The nominal values of the states and the algebraic variables are looked
  *   up in the variable table once here (modelStateNominal() and
  *   modelAlgebraicNominal() search it), so that an error norm or a finite
@@ -163,7 +167,8 @@ modelInstance* newModel(const modelDefinition* def)
         !allocateBlock((void**)&model->algebraicPivots, numberOfAlgebraics * sizeof(size_t)) ||
         !allocateBlock((void**)&model->algebraicScratch, ALGEBRAIC_SCRATCH_VECTORS * sizeOfAlgebraics) ||
         !allocateBlock((void**)&model->massMatrix, massMatrixOrder * massMatrixOrder * sizeof(double)) ||
-        !allocateBlock((void**)&model->massMatrixPivots, massMatrixOrder * sizeof(size_t))) {
+        !allocateBlock((void**)&model->massMatrixPivots, massMatrixOrder * sizeof(size_t)) ||
+        !allocateBlock(&model->derivativeBase, def->sizeOfParams + def->sizeOfOutputs)) {
         freeModel(model);
         return NULL;
     }
@@ -509,6 +514,50 @@ double modelAlgebraicNominal(const modelDefinition* def, size_t index)
 {
     const modelVariable* variable = vectorVariable(def, VAR_ALGEBRAIC, index);
     return (variable && variable->nominal > 0.0) ? variable->nominal : 1.0;
+}
+
+double modelVariableNominal(const modelDefinition* def, size_t index)
+{
+    if (!def || index >= def->numberOfVariables) {
+        return 1.0;
+    }
+    double nominal = def->variables[index].nominal;
+    return nominal > 0.0 ? nominal : 1.0;
+}
+
+/**
+ * Implementation notes for modelOutputDependsOn():
+ * - The names are separated by one or more spaces; a name matches only as a
+ *   whole ("u" does not match "u2")
+ * - The build checks that every name is an input of the model and appears
+ *   once; the function itself only compares names
+ */
+bool modelOutputDependsOn(const modelDefinition* def, size_t output, size_t input)
+{
+    if (!def || output >= def->numberOfVariables || input >= def->numberOfVariables ||
+        def->variables[output].role != VAR_OUTPUT || def->variables[input].role != VAR_INPUT) {
+        return false;
+    }
+
+    const char* list = def->variables[output].dependsOn;
+    if (!list) {
+        return true;
+    }
+
+    const char* name = def->variables[input].name;
+    size_t nameLength = strlen(name);
+    for (const char* entry = list; *entry != '\0';) {
+        if (*entry == ' ') {
+            entry++;
+            continue;
+        }
+        size_t length = strcspn(entry, " ");
+        if (length == nameLength && strncmp(entry, name, length) == 0) {
+            return true;
+        }
+        entry += length;
+    }
+    return false;
 }
 
 size_t modelFirstNonFiniteState(const modelInstance* model)
@@ -928,6 +977,7 @@ void freeModel(modelInstance* model)
     free(model->algebraicScratch);
     free(model->massMatrix);
     free(model->massMatrixPivots);
+    free(model->derivativeBase);
     free(model->resourcePath);
 
     /* Free the model instance itself */

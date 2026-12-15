@@ -1,8 +1,9 @@
 /**
  * @file evaluate.h
  * @brief The single entry point for the state derivatives dx/dt = f(t, x, u),
- *        their Jacobian df/dx, the event indicators z(t, x, u), the outputs
- *        and the algebraic variables w of 0 = g(t, x, w, u).
+ *        their Jacobian df/dx, the event indicators z(t, x, u), the outputs,
+ *        their directional derivatives and the algebraic variables w of
+ *        0 = g(t, x, w, u).
  *
  * Every part of the simulation that needs f calls evaluateDerivatives(),
  * never the model's state equation directly. That way the steps that later
@@ -16,7 +17,9 @@
  * ...WithCurrentDerivatives(), which do not evaluate it again. The event
  * indicators go through evaluateEventIndicators() and the outputs through
  * evaluateOutputs() for the same reason: they depend on the inputs and the
- * algebraic variables like f.
+ * algebraic variables like f. So do the directional derivatives of the
+ * outputs (evaluateDirectionalDerivative()), which are finite differences of
+ * evaluateOutputs().
  *
  * A model with algebraic equations (see algebraicResidualFn in model.h) has
  * its algebraic variables solved by evaluateAlgebraics() at the start of
@@ -147,6 +150,68 @@ simStatus evaluateDerivatives(modelInstance* model);
  *         equation is then not called)
  */
 simStatus evaluateOutputs(modelInstance* model);
+
+/**
+ * @brief Computes a directional derivative of the outputs at the current values.
+ *
+ * Writes the partial derivatives of the unknowns with respect to the knowns,
+ * multiplied by the seeds, into results:
+ *
+ *     results[i] = sum over j of d(unknown i)/d(known j) * seeds[j]
+ *
+ * Unknowns and knowns are indices into model->def->variables, each of type
+ * VAR_REAL. Which ones are allowed depends on initialization:
+ *
+ * - false (after the initialization): the unknowns are the outputs, the
+ *   knowns the inputs. Every evaluation is evaluateOutputs() at the current
+ *   time, states and parameters, so for a model with algebraic equations the
+ *   derivative is the total derivative along 0 = g(t, x, w, u).
+ * - true (during the initialization): the unknowns are the outputs and the
+ *   calculated parameters, the knowns the inputs, the parameters and the
+ *   states and discrete states with .initial = VAR_EXACT. Every evaluation is
+ *   an initialization run (initializeModel()) followed by evaluateOutputs(),
+ *   so the derivative follows the calculated parameters and the model's
+ *   initialize function too, e.g. a state with .initial = VAR_APPROX that
+ *   initialize computes from an input.
+ *
+ * The derivatives are computed by forward differences, one column per known
+ * whose seed is not 0:
+ *
+ *     d(unknown)/d(known j) = (unknown(k + delta_j * e_j) - unknown(k)) / delta_j
+ *
+ * with the increment delta_j = finiteDifferenceIncrement(k_j, nominal_j)
+ * (linalg.h), scaled by the nominal of the known (modelVariableNominal()).
+ * The result is accurate to about 1e-8 relative to the largest entry. A
+ * known with the seed 0 costs nothing. After the initialization, an output
+ * gets exactly 0 from an input it does not depend on (modelOutputDependsOn()),
+ * and a known that no requested output depends on costs nothing either.
+ * The cost is one evaluation for the unperturbed point plus one per column,
+ * none if there is no column; during the initialization every evaluation is
+ * an initialization run.
+ *
+ * Self-contained: it evaluates the unperturbed point itself. Every
+ * evaluation starts from the model data the function was called with, which
+ * it keeps in model->stepStart and restores on return: the model data are
+ * unchanged bit for bit, also after a failure. It must therefore not be
+ * called during simulateTo(), which keeps the start of its step there.
+ *
+ * @param model            Pointer to the model instance
+ * @param initialization   true during the initialization, false after it
+ * @param unknowns         Indices of the unknowns [numberOfUnknowns]
+ * @param numberOfUnknowns Number of unknowns
+ * @param knowns           Indices of the knowns [numberOfKnowns]
+ * @param numberOfKnowns   Number of knowns
+ * @param seeds            The direction: one value per known [numberOfKnowns]
+ * @param results          The directional derivative: one value per unknown [numberOfUnknowns]
+ *
+ * @return SIM_OK; SIM_ERROR with the reason in model->message if an index
+ *         is no variable or no allowed unknown or known (nothing is then
+ *         evaluated and results is unchanged); or the status of an
+ *         evaluation that did not return SIM_OK (results is then undefined)
+ */
+simStatus evaluateDirectionalDerivative(modelInstance* model, bool initialization, const unsigned int unknowns[],
+                                        size_t numberOfUnknowns, const unsigned int knowns[], size_t numberOfKnowns,
+                                        const double seeds[], double results[]);
 
 /**
  * @brief Computes the Jacobian df/dx at the current time, states and inputs.

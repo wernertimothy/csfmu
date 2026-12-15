@@ -42,6 +42,7 @@ csfmu_unit_test(test_linalg)  # luDecompose / luSolve / finiteDifferenceIncremen
 csfmu_unit_test(test_jacobian)  # evaluateJacobian: the model's Jacobian and finite differences
 csfmu_unit_test(test_algebraics)  # evaluateAlgebraics: Newton's method, the entry points that solve first, initialization
 csfmu_unit_test(test_massMatrix)  # evaluateDerivatives with a mass matrix: the solve, FD Jacobian through it, failures
+csfmu_unit_test(test_directionalDerivative)  # evaluateDirectionalDerivative: columns, exact zeros, initialization, refusals
 
 # Integrator time contract, checked by fmi2DoStep. The FMI wrapper is linked
 # against a model definition of the test itself (instead of the selected
@@ -84,6 +85,12 @@ target_include_directories(test_fmi2_string PRIVATE ${CMAKE_SOURCE_DIR}/external
 # fmi2DoStep, part of the FMU state and of fmi2Reset
 csfmu_unit_test(test_fmi2_discreteStates ${CMAKE_SOURCE_DIR}/src/fmi2Functions.c)
 target_include_directories(test_fmi2_discreteStates PRIVATE ${CMAKE_SOURCE_DIR}/external/fmi2/src)
+
+# Directional derivatives: the FMU states they are answered in, the unknowns
+# and knowns of Initialization Mode and after it, the exact zeros of the
+# published dependencies, errors, and the FMU state that a call leaves unchanged
+csfmu_unit_test(test_fmi2_directionalDerivative ${CMAKE_SOURCE_DIR}/src/fmi2Functions.c)
+target_include_directories(test_fmi2_directionalDerivative PRIVATE ${CMAKE_SOURCE_DIR}/external/fmi2/src)
 
 # Resource folder: fmuResourceLocation (file URI) becomes model->resourcePath,
 # other locations leave the model without one, never failing the instantiation
