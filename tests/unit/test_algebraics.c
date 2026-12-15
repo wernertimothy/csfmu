@@ -712,13 +712,16 @@ void test_finiteDifferences_leaveTheAlgebraicVariablesOfTheUnperturbedPoint(void
 /* Index of a variable of the network in its variable table */
 static unsigned int networkIndex(const char* name)
 {
-    for (unsigned int k = 0; k < ARRAY_LEN(NETWORK_VARIABLES); k++) {
-        if (strcmp(NETWORK_VARIABLES[k].name, name) == 0) {
-            return k;
-        }
+    /* No code after the failure: Unity's fail does not return, so MSVC would
+       report a return behind it as unreachable (C4702) */
+    unsigned int k = 0;
+    while (k < ARRAY_LEN(NETWORK_VARIABLES) && strcmp(NETWORK_VARIABLES[k].name, name) != 0) {
+        k++;
     }
-    TEST_FAIL_MESSAGE(name);
-    return 0;
+    if (k == ARRAY_LEN(NETWORK_VARIABLES)) {
+        TEST_FAIL_MESSAGE(name);
+    }
+    return k;
 }
 
 /* d(node)/du after the initialization, seed 1 */
