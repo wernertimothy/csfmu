@@ -233,14 +233,9 @@ def test_empty_instance_name_is_rejected(unzipdir, model_description) -> None:
     "capability, call",
     [
         ("canRunAsynchronuously", lambda fmu: fmu.cancelStep()),
-        (
-            "canInterpolateInputs",
-            lambda fmu: fmu.setRealInputDerivatives([0], [1], [0.0]),
-        ),
     ],
     ids=[
         "fmi2CancelStep",
-        "fmi2SetRealInputDerivatives",
     ],
 )
 def test_unsupported_functions_fail(

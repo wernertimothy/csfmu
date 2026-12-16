@@ -366,12 +366,20 @@ static simStatus solveMassMatrix(modelInstance* model)
     return SIM_OK;
 }
 
+void applyInputProvider(modelInstance* model)
+{
+    if (model->inputProvider) {
+        model->inputProvider(model, model->time, model->inputProviderContext);
+    }
+}
+
 /**
- * Implementation notes for evaluateDerivatives():
- * - Later steps plug in here, in this order: the input provider (inputs at
- *   the current time), the solution of the algebraic equations (there since
- *   the algebraic equations), the state equation, the solution with the mass
- *   matrix (there since the mass matrix)
+ * Implementation notes for derivativesAtCurrentInputs():
+ * - evaluateDerivatives() without the input provider: f at the inputs as
+ *   they are, which the time derivative needs to evaluate f at the inputs of
+ *   another time (see addInputTimeDerivative())
+ * - The steps in this order: the solution of the algebraic equations, the
+ *   state equation, the solution with the mass matrix
  * - A model without algebraic variables calls the state equation only
  *   (evaluateAlgebraics() returns at once), as before they existed; a model
  *   without a mass matrix takes its state equation's result as it is, as
@@ -381,7 +389,7 @@ static simStatus solveMassMatrix(modelInstance* model)
  * - The mass matrix comes after the algebraic solve, so it may read the
  *   solved algebraic variables, as the state equation does
  */
-simStatus evaluateDerivatives(modelInstance* model)
+static simStatus derivativesAtCurrentInputs(modelInstance* model)
 {
     simStatus status = evaluateAlgebraics(model);
     if (status != SIM_OK) {
@@ -395,12 +403,26 @@ simStatus evaluateDerivatives(modelInstance* model)
 }
 
 /**
+ * Implementation notes for evaluateDerivatives():
+ * - The input provider first (the inputs at the current time), then
+ *   derivativesAtCurrentInputs()
+ */
+simStatus evaluateDerivatives(modelInstance* model)
+{
+    applyInputProvider(model);
+    return derivativesAtCurrentInputs(model);
+}
+
+/**
  * Implementation notes for evaluateOutputs():
+ * - The input provider first, as in evaluateDerivatives(), so the outputs
+ *   see the same inputs as f
  * - Calls model->getOutputs, bound from the definition like the state
  *   equation
  */
 simStatus evaluateOutputs(modelInstance* model)
 {
+    applyInputProvider(model);
     simStatus status = evaluateAlgebraics(model);
     if (status != SIM_OK) {
         return status;
@@ -798,21 +820,56 @@ simStatus evaluateJacobianWithCurrentDerivatives(modelInstance* model)
  *   (the model's function through model->getTimeDerivative, otherwise
  *   finite differences of evaluateDerivatives()), the same promise on
  *   return (model->stateDerivatives = f(t, x, u), states and time unchanged)
- * - The finite difference moves the time only, so everything that later
- *   steps make time-dependent inside evaluateDerivatives() (e.g. inputs
- *   interpolated over the step) is part of the derivative
+ * - The finite difference moves the time only, so everything that is
+ *   time-dependent inside evaluateDerivatives() (the inputs that an input
+ *   provider moves over the step) is part of the derivative
+ * - The model's own time derivative is the partial derivative at fixed
+ *   inputs. With an input provider installed, addInputTimeDerivative() adds
+ *   the part of the moving inputs, df/du * du/dt, as the difference of f at
+ *   the inputs of t + delta and of t, both at the time t, with the increment
+ *   of the difference in time. So a model that does not read the time gets
+ *   the same bits with its own derivative as with the difference in time.
+ *   It costs one evaluation of f, only while a provider is installed
  * - The time is set back to the value it had, not by subtracting the
  *   increment, so it is unchanged bit for bit; also after an evaluation that
  *   failed. So are the algebraic variables, whose solution at the perturbed
- *   time starts from those of the unperturbed point
+ *   time starts from those of the unperturbed point, and the inputs, which
+ *   the provider writes for the time t again (the same time gives the same
+ *   inputs, see inputProviderFn)
  */
+static simStatus addInputTimeDerivative(modelInstance* model)
+{
+    size_t nx = model->def->numberOfStates;
+
+    double* unperturbed = model->jacobianScratch;
+    memcpy(unperturbed, model->stateDerivatives, nx * sizeof(double));
+
+    double time = model->time;
+    double increment = timeDifferenceIncrement(time);
+    keepUnperturbedAlgebraics(model);
+    model->inputProvider(model, time + increment, model->inputProviderContext);
+    simStatus status = derivativesAtCurrentInputs(model);
+    model->inputProvider(model, time, model->inputProviderContext);
+    restoreUnperturbedAlgebraics(model);
+    if (status != SIM_OK) {
+        return status;
+    }
+
+    for (size_t i = 0; i < nx; i++) {
+        model->timeDerivative[i] += (model->stateDerivatives[i] - unperturbed[i]) / increment;
+    }
+
+    memcpy(model->stateDerivatives, unperturbed, nx * sizeof(double));
+    return SIM_OK;
+}
+
 static simStatus timeDerivativeFromCurrentDerivatives(modelInstance* model)
 {
     size_t nx = model->def->numberOfStates;
 
     if (model->getTimeDerivative) {
         model->getTimeDerivative(model);
-        return SIM_OK;
+        return model->inputProvider ? addInputTimeDerivative(model) : SIM_OK;
     }
 
     double* unperturbed = model->jacobianScratch;
@@ -875,14 +932,15 @@ void zeroTimeDerivative(modelInstance* model)
  * - Calls def->getEventIndicators: like getNextTimeEvent, the indicators
  *   belong to the event logic of the definition and are not bound on the
  *   instance
- * - Later steps plug in here as in evaluateDerivatives() (the input provider,
- *   and since the algebraic equations their solution), so the indicators see
- *   the same inputs and algebraic variables as f
+ * - The input provider and the solution of the algebraic equations first, as
+ *   in evaluateDerivatives(), so the indicators see the same inputs and
+ *   algebraic variables as f
  */
 simStatus evaluateEventIndicators(modelInstance* model)
 {
     const modelDefinition* def = model->def;
 
+    applyInputProvider(model);
     simStatus status = evaluateAlgebraics(model);
     if (status != SIM_OK) {
         return status;

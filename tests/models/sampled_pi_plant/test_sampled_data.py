@@ -171,3 +171,42 @@ def test_restored_state_with_a_pending_hit_repeats_the_step(new_fmu, vr) -> None
     assert read_results(fmu, vr) == first
     assert first[2] == 6
     fmu.freeFMUstate(state)
+
+
+@pytest.mark.parametrize(
+    "step_size",
+    [2.5 * SAMPLE_TIME, 0.3 * SAMPLE_TIME],
+    ids=["h=2.5Ts", "h=0.3Ts"],
+)
+def test_sample_inside_a_step_sees_the_interpolated_input(
+    initialized_fmu, vr, step_size
+) -> None:
+    """A ramp r = rho*t, set at every communication point t_j as its value
+    and its first derivative (fmi2SetRealInputDerivatives): the step moves r
+    along it, so a sample hit inside the step sees r at its own time,
+    rho*k*T_s. Holding r would give it the value of the step's start."""
+    rho = 0.5
+    fmu = initialized_fmu
+    on_the_ramp = lambda k: rho * k * SAMPLE_TIME
+
+    def held(k: int) -> float:
+        """r of the start of the step that processes the hit at k*T_s."""
+        j = math.floor((k * SAMPLE_TIME + HIT_TOLERANCE) / step_size)
+        return rho * j * step_size
+
+    steps = round(3.0 / step_size)
+    for j in range(steps):
+        fmu.setReal([vr("r")], [rho * j * step_size])
+        fmu.setRealInputDerivatives([vr("r")], [1], [rho])
+        fmu.doStep(
+            currentCommunicationPoint=j * step_size, communicationStepSize=step_size
+        )
+        t = (j + 1) * step_size
+        y, u, n = read_results(fmu, vr)
+        y_exact, u_exact, n_exact = oracle(fmu, vr, t, on_the_ramp)
+        assert n == n_exact, f"t = {t}"
+        assert y == pytest.approx(y_exact, abs=TOLERANCE), f"t = {t}"
+        assert u == pytest.approx(u_exact, abs=TOLERANCE), f"t = {t}"
+
+    y_held, _, _ = oracle(fmu, vr, t, held)
+    assert abs(y_held - y) > 1e3 * TOLERANCE

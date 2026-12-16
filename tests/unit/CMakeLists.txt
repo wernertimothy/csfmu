@@ -44,6 +44,7 @@ csfmu_unit_test(test_algebraics)  # evaluateAlgebraics: Newton's method, the ent
 csfmu_unit_test(test_massMatrix)  # evaluateDerivatives with a mass matrix: the solve, FD Jacobian through it, failures
 csfmu_unit_test(test_directionalDerivative)  # evaluateDirectionalDerivative: columns, exact zeros, initialization, refusals
 csfmu_unit_test(test_outputDerivatives)  # evaluateOutputDerivatives: the differences in time and along f, refusals
+csfmu_unit_test(test_inputProvider)  # model->inputProvider: every read of the inputs, df/dt of the moving inputs
 
 # Integrator time contract, checked by fmi2DoStep. The FMI wrapper is linked
 # against a model definition of the test itself (instead of the selected
@@ -104,6 +105,13 @@ target_include_directories(test_fmi2_ownDirectionalDerivative PRIVATE ${CMAKE_SO
 # leaves unchanged
 csfmu_unit_test(test_fmi2_outputDerivatives ${CMAKE_SOURCE_DIR}/src/fmi2Functions.c)
 target_include_directories(test_fmi2_outputDerivatives PRIVATE ${CMAKE_SOURCE_DIR}/external/fmi2/src)
+
+# Input derivatives: the FMU states and orders they are accepted in, the Real
+# inputs only, the step that interpolates the inputs, one step only, the
+# inputs and outputs after it, the FMU state that keeps them, and the
+# derivatives of the outputs that see them
+csfmu_unit_test(test_fmi2_inputDerivatives ${CMAKE_SOURCE_DIR}/src/fmi2Functions.c)
+target_include_directories(test_fmi2_inputDerivatives PRIVATE ${CMAKE_SOURCE_DIR}/external/fmi2/src)
 
 # Resource folder: fmuResourceLocation (file URI) becomes model->resourcePath,
 # other locations leave the model without one, never failing the instantiation

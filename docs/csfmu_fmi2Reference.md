@@ -31,6 +31,8 @@ This document provides a comprehensive API reference for FMI 2.0 functions imple
   - [fmi2SerializedFMUstateSize / fmi2SerializeFMUstate / fmi2DeSerializeFMUstate](#fmi2serializedfmustatesize--fmi2serializefmustate--fmi2deserializefmustate)
 - [Partial Derivatives](#partial-derivatives)
   - [fmi2GetDirectionalDerivative](#fmi2getdirectionalderivative)
+- [Input Derivatives](#input-derivatives)
+  - [fmi2SetRealInputDerivatives](#fmi2setrealinputderivatives)
 - [Output Derivatives](#output-derivatives)
   - [fmi2GetRealOutputDerivatives](#fmi2getrealoutputderivatives)
 - [Shutdown](#shutdown)
@@ -658,7 +660,7 @@ All access functions below work the same way:
 
 Integration tools should always look up value references by variable name in the `modelDescription.xml` and never hardcode them.
 
-**Outputs, local variables and calculated parameters are always consistent with the other variables.** Every setter, and `fmi2SetupExperiment` (which moves the time), marks them as stale, and every getter recomputes them first if needed (by calling the model's calculateParameters function, then, outside the instantiated state, solving its algebraic equations, then its output equation, which computes outputs and local variables). In the instantiated state the model is not initialized, and its algebraic variables hold their guesses, like the states with `initial="approx"`. `fmi2DoStep` also recomputes the calculated parameters first if a variable was set since the last step. Calculated parameters are listed as `InitialUnknowns` in the `ModelStructure`. Outputs can therefore be read before and during initialization, and a model with direct feedthrough (`y` depends on `u`) answers with the inputs set last. An integration tool uses this in initialization mode, where it may set inputs and read outputs in turn (e.g. to find a consistent start of FMUs connected in a loop); during the simulation it reads the outputs after `fmi2DoStep`. Between steps this FMU also answers a read right after a set with the new inputs, which a standard integration tool does not rely on (FMI 2.0.5, section 4.2.4: "it is not allowed to call fmi2GetXXX functions after fmi2SetXXX functions without an fmi2DoStep call in between"). Which inputs an output depends on is declared by the model (`.dependsOn`) and published in the `ModelStructure` of the `modelDescription.xml`. The `pi_controller` model has outputs with direct feedthrough: `u` and `e` follow `r` and `y_m` as soon as these are set.
+**Outputs, local variables and calculated parameters are always consistent with the other variables.** Every setter, and `fmi2SetupExperiment` (which moves the time), marks them as stale, and every getter recomputes them first if needed (by calling the model's calculateParameters function, then, outside the instantiated state, solving its algebraic equations, then its output equation, which computes outputs and local variables). In the instantiated state the model is not initialized, and its algebraic variables hold their guesses, like the states with `initial="approx"`. `fmi2DoStep` also recomputes the calculated parameters first if a variable was set since the last step. Calculated parameters are listed as `InitialUnknowns` in the `ModelStructure`. Outputs can therefore be read before and during initialization, and a model with direct feedthrough (`y` depends on `u`) answers with the inputs set last. An integration tool uses this in initialization mode, where it may set inputs and read outputs in turn (e.g. to find a consistent start of FMUs connected in a loop); during the simulation it reads the outputs after `fmi2DoStep`. Between steps this FMU also answers a read right after a set with the new inputs, which a standard integration tool does not rely on (FMI 2.0.5, section 4.2.4: "it is not allowed to call fmi2GetXXX functions after fmi2SetXXX functions without an fmi2DoStep call in between"). Which inputs an output depends on is declared by the model (`.dependsOn`) and published in the `ModelStructure` of the `modelDescription.xml`. The `pi_controller` model has outputs with direct feedthrough: `u` and `e` follow `r` and `y_m` as soon as these are set. After a step in which Real inputs moved along their derivatives ([`fmi2SetRealInputDerivatives`](#fmi2setrealinputderivatives)), the outputs show the inputs at the end of the step, while the inputs read the values set; the next set of an input brings the outputs in line with the values set.
 
 **Example for the `first_order` model:**
 
@@ -1242,7 +1244,7 @@ fmi2FreeInstance(fmu);
 #### Notes
 - **No allocation**: Everything a step needs is allocated with the instance (`fmi2Instantiate`), so `fmi2DoStep` allocates no memory. The FMU is built optimized (build type `Release`)
 - **Sub-stepping is transparent**: Integration tool only sees communication steps, internal sub-stepping is hidden
-- **Zero-order hold assumption**: Inputs are assumed constant during each communication step (FMI standard)
+- **Inputs over the step**: an input holds the value set during the step (zero-order hold), but a Real input whose derivative was set with [`fmi2SetRealInputDerivatives`](#fmi2setrealinputderivatives), which moves linearly from it
 - **Outputs computed once**: After all sub-steps complete, not after each internal step
 - **maxStepSize configurable**: Field of the model definition in the model's `variables.c`
 - **Divergence discards the step**: A step that produces NaN or infinite states, Real discrete states, Real outputs or Real local variables returns `fmi2Discard` and rolls the FMU back to the communication point (see [Discarded Steps](#discarded-steps)). Continue with `fmi2SetFMUstate`, `fmi2Reset` or `fmi2Terminate`
@@ -1328,7 +1330,7 @@ if (fmi2GetRealStatus(fmu, fmi2LastSuccessfulTime, &lastTime) == fmi2OK) {
 
 Functions for taking a snapshot of the FMU and returning to it later (capability flags `canGetAndSetFMUstate` and `canSerializeFMUstate`). Typical uses are step rejection in a master algorithm, repeating a simulation from an intermediate point and saving a simulation to disk.
 
-A snapshot contains everything that changes during a simulation: all variables (parameters, inputs, outputs, local variables, states, discrete states), the model's unpublished internals, the initial guesses of the states and discrete states that every initialization starts from, the index of the next sample hit, the internal clock, the experiment settings and the state of the FMU state machine. Instance name, callbacks and log level belong to the instance and are not part of it.
+A snapshot contains everything that changes during a simulation: all variables (parameters, inputs, outputs, local variables, states, discrete states), the derivatives of the inputs set for the next step, the model's unpublished internals, the initial guesses of the states and discrete states that every initialization starts from, the index of the next sample hit, the internal clock, the experiment settings and the state of the FMU state machine. Instance name, callbacks and log level belong to the instance and are not part of it.
 
 ### fmi2GetFMUstate
 
@@ -1383,7 +1385,7 @@ fmi2FreeFMUstate(fmu, &snapshot);
 - **The snapshot belongs to the caller**: It is not freed by `fmi2FreeInstance`. Free it with `fmi2FreeFMUstate`
 - **Initialize the pointer with NULL**: An uninitialized `fmi2FMUstate` would be taken for an existing snapshot
 - **One block of memory**: A snapshot is a single allocation without pointers. All snapshots of a model have the same size, which is why an existing one can be reused
-- **Contents**: the experiment (start and stop time), the state machine and all model data: the model's time, relative tolerance, parameters, inputs, outputs, states and state derivatives, discrete states and the index of the next sample hit, and the state of the integrator (e.g. the step size `DORMAND_PRINCE_5` suggested last), so a restored FMU continues with the same steps
+- **Contents**: the experiment (start and stop time), the state machine, the derivatives of the inputs set for the next step ([`fmi2SetRealInputDerivatives`](#fmi2setrealinputderivatives)) and all model data: the model's time, relative tolerance, parameters, inputs, outputs, states and state derivatives, discrete states and the index of the next sample hit, and the state of the integrator (e.g. the step size `DORMAND_PRINCE_5` suggested last), so a restored FMU continues with the same steps
 
 ---
 
@@ -1643,6 +1645,91 @@ With FMPy: `fmu.getDirectionalDerivative([vr_u], [vr_r, vr_y_m], [1.0, 0.0])` re
 
 ---
 
+## Input Derivatives
+
+A master that knows how an input changes over the next step, for example because it passes on an output of another FMU together with its time derivative, can set the derivative next to the value. The FMU then moves the input linearly over the step instead of holding it (capability flag `canInterpolateInputs="true"`).
+
+### fmi2SetRealInputDerivatives
+
+Sets the first time derivatives of Real inputs for the next step.
+
+#### Signature
+```c
+fmi2Status fmi2SetRealInputDerivatives(fmi2Component c,
+                                       const fmi2ValueReference vr[], size_t nvr,
+                                       const fmi2Integer order[],
+                                       const fmi2Real value[]);
+```
+
+#### Description
+Sets `value[k]`, the derivative of order `order[k]` of the input `vr[k]`. "Inputs and their derivatives are set with respect to the beginning of a communication time step" (FMI 2.0.5, section 4.2.1): the next `fmi2DoStep` from `t_k` moves the input linearly from the value `u_k` set with `fmi2SetReal`,
+
+```
+u(t) = u_k + du_k * (t - t_k)
+```
+
+at every time the step evaluates the model: every stage of the integrator, the event indicators, the time events and sample hits, and the outputs at the end of the step. So a ramp that the master passes on as value and derivative at every communication point reaches the model as the ramp itself, where holding it would let the input lag by half a step on average. `first_order` follows a ramp `u = r*t` to the accuracy of its integrator, while holding it leaves the output about `k*r*h/2` behind.
+
+- **For one step**: the derivatives act in the next `fmi2DoStep`, and are 0 afterwards until they are set again. The standard does not say how long they hold; set with respect to the beginning of a step, they belong to that step.
+- **Order 1**: the inputs move with their first derivative. The standard allows a master to send higher orders ("higher derivatives can be set to allow higher order interpolation"); the FMU ignores them with `fmi2Warning`, so a master that offers more than the FMU uses can go on.
+- **After the step** the inputs read the values set, and the outputs those of the inputs at the end of the step, `u_k + du_k * h`.
+- The order of `fmi2SetReal` and `fmi2SetRealInputDerivatives` before a step does not matter.
+
+#### Parameters
+| Name | Type | Description |
+|------|------|-------------|
+| `c` | `fmi2Component` | The FMU instance |
+| `vr` | `const fmi2ValueReference[]` | Value references of Real inputs |
+| `nvr` | `size_t` | Number of inputs (length of `vr`, `order` and `value`) |
+| `order` | `const fmi2Integer[]` | The order of each derivative: 1 (higher orders are ignored) |
+| `value` | `const fmi2Real[]` | The derivatives, one entry per input |
+
+#### Return Values
+| Status | Condition |
+|--------|-----------|
+| `fmi2OK` | Derivatives set |
+| `fmi2Warning` | An order above 1 was ignored, with a message under `logStatusWarning` (e.g. `fmi2SetRealInputDerivatives: the derivative of order 2 of 'u' (value reference 2) is ignored: the inputs are interpolated with their first derivative.`); the first derivatives of the call are set |
+| `fmi2Error` | NULL component, call not allowed in the current state, invalid arrays, an order below 1 (e.g. `fmi2SetRealInputDerivatives: order 0 of value reference 2 is not allowed: the first derivative is order 1.`), a value reference that does not exist or is no Real input. Nothing is set, and the FMU enters the error state |
+
+#### FMI State Requirements
+**Can be called in**: **Instantiated**, **Initialization Mode**, **Step Complete**: "Restrictions on using the function are the same as for the fmi2SetReal function" (FMI 2.0.5, section 4.2.1). Set before the first step, the derivatives act in it
+**State transitions**: None on success. On error the FMU enters the error state
+
+#### Usage Example
+```c
+/* value reference of the input u of the first_order model (position in its variable table) */
+const fmi2ValueReference VR_u = 2;
+const fmi2Integer first = 1;
+const fmi2Real r = 1.0, h = 0.01;
+
+for (int k = 0; k < 100; k++) {
+    fmi2Real t = k * h;
+    fmi2Real u = r * t;
+
+    /* the ramp u = r*t: its value and its slope at the communication point */
+    fmi2SetReal(fmu, &VR_u, 1, &u);
+    fmi2SetRealInputDerivatives(fmu, &VR_u, 1, &first, &r);
+    fmi2DoStep(fmu, t, h, fmi2True);
+}
+```
+
+With FMPy: `fmu.setRealInputDerivatives([vr_u], [1], [r])` on an `FMU2Slave`, between `fmu.setReal` and `fmu.doStep`. The [`first_order` example](../examples/first_order/) runs a master that does so, next to one that holds the input.
+
+#### Related Functions
+- [`fmi2SetReal`](#fmi2setreal) - Sets the values the inputs move from
+- [`fmi2DoStep`](#fmi2dostep) - The step that moves the inputs
+- [`fmi2GetRealOutputDerivatives`](#fmi2getrealoutputderivatives) - The derivatives of the outputs, which a master passes on to the inputs of another FMU
+
+#### Notes
+- **Real inputs only**: Integer and Boolean inputs have no derivatives
+- **The time derivative of the state equation**: the linearly implicit integrators (`ROS34PW2`, `ROS34PW2_FIXED`, `LINEARLY_IMPLICIT_EULER`) use `df/dt` in every step. With the inputs moving, it includes `df/du * du/dt`. Without a time derivative of the model's own, the finite difference in time contains it. Where the model binds its own (`.getTimeDerivative`), which stays the derivative at fixed inputs, the FMU adds it by one more evaluation of the state equation per step: the difference of `f` with the inputs at `t + dt` and at `t`, with the increment of the difference in time
+- **Cost**: the inputs with a derivative are written before every evaluation of the model in the step, and a linearly implicit integrator evaluates the state equation once more per step if the model has its own time derivative. A step without derivatives (or with derivatives of 0) runs as without the call, bit for bit
+- **FMU state**: the derivatives set for the next step are part of the FMU state, so a state taken between `fmi2SetRealInputDerivatives` and `fmi2DoStep` repeats the step. `fmi2Reset` sets them to 0
+- **Partial derivatives**: `fmi2GetDirectionalDerivative` holds the inputs at the values set; the derivatives play no part in it
+- **A derivative that is not finite** makes the input of the step not finite: the step returns `fmi2Discard` and the FMU rolls back to the communication point, as with a value that is not finite
+
+---
+
 ## Output Derivatives
 
 A master that feeds the outputs of one FMU into the inputs of another can extrapolate them between communication points with their time derivatives, instead of holding them constant (capability flag `maxOutputDerivativeOrder="1"`). The FMU gives the first derivative of every Real output, without an equation of its own for it.
@@ -1667,6 +1754,8 @@ The derivative is the total derivative of the output equation `y = h(t, x, u)` i
 ```
 dy/dt = dh/dt + dh/dx * f
 ```
+
+The inputs hold unless their derivatives are set for the next step ([`fmi2SetRealInputDerivatives`](#fmi2setrealinputderivatives)): then they move as in that step, and the derivative gains the term `dh/du * du/dt`, through the difference in time below.
 
 It is computed by two forward differences, one in time and one along the state derivatives:
 
@@ -1724,7 +1813,8 @@ With FMPy: `fmu.getRealOutputDerivatives([vr_x, vr_v], [1, 1])` returns the list
 - [`fmi2DoStep`](#fmi2dostep) - Moves the FMU to the time the derivatives belong to
 
 #### Notes
-- **Inputs held**: the derivative has no term `dh/du * du/dt`; an output that equals an input has the derivative 0
+- **Inputs**: after `fmi2DoStep` the derivatives of the inputs are 0 until they are set again, so in the standard's call sequence the derivative has no term `dh/du * du/dt`, and an output that equals an input has the derivative 0. A call after `fmi2SetRealInputDerivatives` (a get after a set, see **Call sequence**) contains the term
+- **At the inputs as they read**: after a step in which inputs moved along their derivatives, the outputs show the inputs at the end of the step, but the inputs read the values set, and the derivative belongs to them. For `pi_controller` after the step from 0 to 0.1 with `r = 1 + 2t`, `y_m = 0.25 + 0.5t`: `e` reads 0.9, and `d(u)/dt = Ki * (r - y_m) = 0.75` with the values set
 - **Between events**: the discrete states hold their values, so an output that equals a discrete state has the derivative 0
 - **Cost**: one evaluation of the state equation and three of the output equation. Two of the output equation where every `f_i = 0`, and no state equation for a model without states. Each evaluation solves the algebraic equations first
 - **The FMU is unchanged**: every variable, the FMU state and the next step are the same as without the call
@@ -2007,7 +2097,6 @@ The following functions belong to capabilities this FMU does not have. The capab
 | Function | Capability | Flag in `modelDescription.xml` |
 |----------|------------|--------------------------------|
 | `fmi2CancelStep` | Asynchronous steps (`fmi2DoStep` never returns `fmi2Pending`) | - |
-| `fmi2SetRealInputDerivatives` | Input interpolation | `canInterpolateInputs="false"` |
 
 The Model Exchange functions (`fmi2SetTime`, `fmi2SetContinuousStates`, `fmi2GetDerivatives`, ...) are exported because the standard header declares them. They return `fmi2Error` without changing the FMU.
 

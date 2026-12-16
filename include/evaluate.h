@@ -6,10 +6,10 @@
  *        of 0 = g(t, x, w, u).
  *
  * Every part of the simulation that needs f calls evaluateDerivatives(),
- * never the model's state equation directly. That way the steps that later
- * tasks add in front of and behind the state equation (an input provider
- * that interpolates the inputs, the solution of algebraic equations, the
- * solution with a mass matrix) apply everywhere f is used. The same holds
+ * never the model's state equation directly. That way the steps in front of
+ * and behind the state equation (the input provider, which moves the inputs
+ * with the time, the solution of algebraic equations, the solution with a
+ * mass matrix) apply everywhere f is used. The same holds
  * for the Jacobian and the time derivative: evaluateJacobian() and
  * evaluateTimeDerivative() take the model's own or compute them by finite
  * differences of evaluateDerivatives(). An integrator that already holds
@@ -22,6 +22,11 @@
  * compute them by finite differences of evaluateOutputs(), and their time
  * derivatives (evaluateOutputDerivatives()), finite differences of
  * evaluateOutputs() in time and along evaluateDerivatives().
+ *
+ * An instance with an input provider (see inputProviderFn in model.h) has
+ * its inputs written for model->time by applyInputProvider() at the start of
+ * evaluateDerivatives(), evaluateOutputs() and evaluateEventIndicators(), and
+ * so of every function that evaluates through them.
  *
  * A model with algebraic equations (see algebraicResidualFn in model.h) has
  * its algebraic variables solved by evaluateAlgebraics() at the start of
@@ -59,6 +64,20 @@ extern "C" {
  * newModel() allocates it for a model with algebraic variables.
  */
 #define ALGEBRAIC_SCRATCH_VECTORS 6
+
+/**
+ * @brief Writes the inputs at the current time, if an input provider is installed.
+ *
+ * Calls model->inputProvider with model->time and
+ * model->inputProviderContext (see inputProviderFn in model.h). Without a
+ * provider it does nothing, and the inputs hold their values.
+ * evaluateDerivatives(), evaluateOutputs() and evaluateEventIndicators()
+ * call it first; simulateTo() also calls it before it asks the model for its
+ * next time event and before an update, which read the inputs too.
+ *
+ * @param model Pointer to the model instance
+ */
+void applyInputProvider(modelInstance* model);
 
 /**
  * @brief Solves the algebraic equations at the current time, states and inputs.
@@ -112,10 +131,11 @@ simStatus evaluateAlgebraics(modelInstance* model);
 /**
  * @brief Computes the state derivatives at the current time, states and inputs.
  *
- * Solves the algebraic equations, if the model has any
- * (evaluateAlgebraics()), then writes f(model->time, model->states,
- * model->inputs) into model->stateDerivatives by calling the model's state
- * equation.
+ * Writes the inputs at model->time with the input provider, if one is
+ * installed (applyInputProvider()), solves the algebraic equations, if the
+ * model has any (evaluateAlgebraics()), then writes f(model->time,
+ * model->states, model->inputs) into model->stateDerivatives by calling the
+ * model's state equation.
  *
  * For a model with a mass matrix (see massMatrixFn in model.h), the state
  * equation writes the right-hand side f, and the function then solves
@@ -141,9 +161,10 @@ simStatus evaluateDerivatives(modelInstance* model);
 /**
  * @brief Computes the outputs and local variables at the current time, states and inputs.
  *
- * Solves the algebraic equations, if the model has any
- * (evaluateAlgebraics()), then calls the model's output equation, which
- * writes model->outputs and model->locals. This is how the simulation
+ * Writes the inputs at model->time with the input provider, if one is
+ * installed (applyInputProvider()), solves the algebraic equations, if the
+ * model has any (evaluateAlgebraics()), then calls the model's output
+ * equation, which writes model->outputs and model->locals. This is how the simulation
  * computes the outputs: an output that reads an algebraic variable then
  * follows the inputs at once, through the algebraic equations.
  *
@@ -347,9 +368,10 @@ simStatus evaluateTimeDerivativeWithCurrentDerivatives(modelInstance* model);
 /**
  * @brief Computes the event indicators at the current time, states and inputs.
  *
- * Solves the algebraic equations, if the model has any
- * (evaluateAlgebraics()), then writes z(model->time, model->states,
- * model->inputs) into model->eventIndicators by calling the model's
+ * Writes the inputs at model->time with the input provider, if one is
+ * installed (applyInputProvider()), solves the algebraic equations, if the
+ * model has any (evaluateAlgebraics()), then writes z(model->time,
+ * model->states, model->inputs) into model->eventIndicators by calling the model's
  * getEventIndicators (see eventIndicatorsFn in model.h), and checks that
  * every indicator is finite. The model must have event indicators
  * (numberOfEventIndicators > 0, and the work memory newModel() allocates for

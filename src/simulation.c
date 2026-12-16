@@ -619,7 +619,9 @@ static int64_t firstSampleIndex(const modelDefinition* def, double time)
 /**
  * Asks the model for the time of its next time event at model->time and
  * writes it to *eventTime (INFINITY for a model without time events).
- * Returns SIM_OK, or the result of modelError() if the time is NaN
+ * The model may read its inputs there, so the input provider writes them
+ * for model->time first. Returns SIM_OK, or the result of modelError() if
+ * the time is NaN
  */
 static simStatus queryNextTimeEvent(modelInstance* model, double* eventTime)
 {
@@ -630,6 +632,7 @@ static simStatus queryNextTimeEvent(modelInstance* model, double* eventTime)
         return SIM_OK;
     }
 
+    applyInputProvider(model);
     double time = def->getNextTimeEvent(model);
     if (isnan(time)) {
         return modelError(model, "The time of the next time event, asked at t = %.16g, is NaN.", model->time);
@@ -640,16 +643,19 @@ static simStatus queryNextTimeEvent(modelInstance* model, double* eventTime)
 
 /**
  * Runs an update of the model (named kind, for messages) at model->time and
- * checks its result. A failed update ends the simulation like a failed
- * integration step (SIM_DISCARD rolls back to the start of the call), and so
- * does a Real discrete state that is not finite afterwards, or a state, if
- * the update may change the states (the event update may reset them)
+ * checks its result. The update reads the inputs at model->time, which the
+ * input provider writes first. A failed update ends the simulation like a
+ * failed integration step (SIM_DISCARD rolls back to the start of the
+ * call), and so does a Real discrete state that is not finite afterwards,
+ * or a state, if the update may change the states (the event update may
+ * reset them)
  */
 static simStatus runUpdate(modelInstance* model, updateFn update, const char* kind, bool mayChangeStates)
 {
     const modelDefinition* def = model->def;
     double updateTime = model->time;
 
+    applyInputProvider(model);
     simStatus status = update(model);
     if (status != SIM_OK) {
         if (model->message[0] == '\0') {

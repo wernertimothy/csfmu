@@ -42,7 +42,7 @@
  ***************************************************/
 
 #define CAN_HANDLE_VARIABLE_COMMUNICATION_STEP_SIZE "true"
-#define CAN_INTERPOLATE_INPUTS                      "false"
+#define CAN_INTERPOLATE_INPUTS                      "true"
 #define MAX_OUTPUT_DERIVATIVE_ORDER                 "1"
 #define CAN_GET_AND_SET_FMU_STATE                   "true"
 #define CAN_SERIALIZE_FMU_STATE                     "true"

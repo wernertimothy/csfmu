@@ -21,11 +21,11 @@
 #define LOG_BUFFER_SIZE (MODEL_MESSAGE_SIZE + 256)
 
 /* Marks a block of memory as an FMU state of this template, in the layout
-   of fmuSnapshot ("FMS3"). Changed with the layout, so that the serialized
+   of fmuSnapshot ("FMS4"). Changed with the layout, so that the serialized
    state of an older build, which may have the same size, is refused
    (layout 1, "FMUS": the model data were a flexible array member;
-   layout 2, "FMS2": no layoutHash) */
-#define SNAPSHOT_MAGIC 0x464D5333u
+   layout 2, "FMS2": no layoutHash; layout 3, "FMS3": no input derivatives) */
+#define SNAPSHOT_MAGIC 0x464D5334u
 
 /***************************************************
  * Type Definitions and Enums
@@ -57,6 +57,18 @@ typedef struct {
 
     /* modelDataLayoutHash() of the model, written into every snapshot */
     uint32_t layoutHash;
+
+    /* The first time derivatives of the Real inputs for the next step, set
+       by fmi2SetRealInputDerivatives: an Inputs block [sizeOfInputs bytes]
+       with each derivative at the offset of its input, 0 for the other
+       fields. Part of the FMU state. NULL for a model without inputs */
+    void* inputDerivatives;
+
+    /* Work memory of a step that interpolates the inputs: the inputs at the
+       communication point, as the integration tool set them [sizeOfInputs
+       bytes], and the time of that point */
+    void*    inputsAtCommunicationPoint;
+    fmi2Real communicationPoint;
 
     /* Integration tool callbacks */
     fmi2CallbackLogger       logger;
@@ -126,8 +138,9 @@ typedef enum {
  * Holds everything that changes during a simulation. Instance name,
  * callbacks and log level belong to the instance and are not part of it.
  * A snapshot is one block of memory: this header, directly followed by the
- * model data (saveModelData(), modelDataSize() bytes at snapshot + 1). It
- * contains no pointers, so its bytes are also the serialized form of the
+ * model data (saveModelData(), modelDataSize() bytes at snapshot + 1), then
+ * by the input derivatives (myFMU2.inputDerivatives, sizeOfInputs bytes).
+ * It contains no pointers, so its bytes are also the serialized form of the
  * FMU state. The current time and the model's unpublished internals are
  * part of the model data.
  *
@@ -170,6 +183,9 @@ typedef struct {
 #define STATE_fmi2EnterInitializationMode (stateInstantiated)
 #define STATE_fmi2ExitInitializationMode (stateInitializationMode)
 #define STATE_fmi2SetReal (stateInstantiated | stateInitializationMode | stateStepComplete)
+/* "Restrictions on using the function are the same as for the fmi2SetReal
+ * function" (FMI 2.0.5, section 4.2.1) */
+#define STATE_fmi2SetRealInputDerivatives STATE_fmi2SetReal
 #define STATE_fmi2GetReal (stateInstantiated | stateInitializationMode | stateStepComplete | \
                            stateStepFailed | stateStepCanceled | stateTerminated | stateError)
 /* Integer, Boolean and String variables follow the same rules as Real variables */
@@ -734,6 +750,17 @@ fmi2Component fmi2Instantiate(
     }
     myfmu2->layoutHash = modelDataLayoutHash(&MODEL_DEFINITION);
 
+    /* The input derivatives (all 0) and the work memory of a step that
+       interpolates the inputs; none for a model without inputs */
+    if (MODEL_DEFINITION.sizeOfInputs > 0) {
+        myfmu2->inputDerivatives = calloc(1, MODEL_DEFINITION.sizeOfInputs);
+        myfmu2->inputsAtCommunicationPoint = calloc(1, MODEL_DEFINITION.sizeOfInputs);
+        if (!myfmu2->inputDerivatives || !myfmu2->inputsAtCommunicationPoint) {
+            fmi2FreeInstance((fmi2Component)myfmu2);
+            return instantiationFailed(functions, instanceName, "Memory allocation failed.");
+        }
+    }
+
     /* Outputs are computed when they are read for the first time */
     myfmu2->outputsAreStale = fmi2True;
 
@@ -779,6 +806,8 @@ void fmi2FreeInstance(fmi2Component c)
     logEventMessage(myfmu2, "FMU will be freed from memory.");
 
     free(myfmu2->instanceName);
+    free(myfmu2->inputDerivatives);
+    free(myfmu2->inputsAtCommunicationPoint);
     freeModel(myfmu2->model);
     free(myfmu2);
 }
@@ -1428,6 +1457,112 @@ fmi2Status fmi2GetString(fmi2Component c, const fmi2ValueReference vr[], size_t 
 }
 
 /***************************************************
+ * Interpolation of the inputs over a step
+ *
+ * fmi2SetRealInputDerivatives sets the first time derivatives du_k of Real
+ * inputs, "with respect to the beginning of a communication time step"
+ * (FMI 2.0.5, section 4.2.1). The next step moves those inputs along them,
+ *
+ *     u(t) = u_k + du_k * (t - t_k),
+ *
+ * from the communication point t_k, where u_k is the value the integration
+ * tool set. The model layer gets them through its input provider
+ * (model->inputProvider), which writes the inputs for the time of every
+ * evaluation of the step. It is installed only for the step and only if a
+ * derivative is not 0, so a step without derivatives runs as before, bit
+ * for bit. Elsewhere the inputs hold, notably in
+ * fmi2GetDirectionalDerivative, whose finite differences move the inputs
+ * themselves.
+ ***************************************************/
+
+/** The derivative of a Real input, from the Inputs block of the derivatives */
+static double inputDerivative(const myFMU2* fmu, const modelVariable* input)
+{
+    return *(const double*)((const char*)fmu->inputDerivatives + input->offset);
+}
+
+static fmi2Boolean isRealInput(const modelVariable* variable)
+{
+    return variable->role == VAR_INPUT && variable->type == VAR_REAL;
+}
+
+/**
+ * Whether a derivative of a Real input is set: not 0 (a NaN counts as set,
+ * so that the step reports it as an input that is not finite)
+ */
+static fmi2Boolean inputDerivativesAreSet(const myFMU2* fmu)
+{
+    const modelDefinition* def = fmu->model->def;
+
+    for (size_t k = 0; k < def->numberOfVariables; k++) {
+        if (isRealInput(&def->variables[k]) && inputDerivative(fmu, &def->variables[k]) != 0.0) {
+            return fmi2True;
+        }
+    }
+    return fmi2False;
+}
+
+/**
+ * The input provider of a step: u_k + du_k * (time - t_k) for every Real
+ * input with a derivative. An input without one keeps its value bit for
+ * bit
+ */
+static void interpolateInputs(modelInstance* model, double time, void* context)
+{
+    const myFMU2* fmu = context;
+    const modelDefinition* def = model->def;
+    double elapsed = time - fmu->communicationPoint;
+
+    for (size_t k = 0; k < def->numberOfVariables; k++) {
+        const modelVariable* variable = &def->variables[k];
+        double derivative = isRealInput(variable) ? inputDerivative(fmu, variable) : 0.0;
+        if (derivative != 0.0) {
+            double start = *(const double*)((const char*)fmu->inputsAtCommunicationPoint + variable->offset);
+            *(double*)((char*)model->inputs + variable->offset) = start + derivative * elapsed;
+        }
+    }
+}
+
+/**
+ * Installs the input provider from the current time on, if a derivative is
+ * set, and keeps the inputs the integration tool set. Returns whether it did
+ */
+static fmi2Boolean startInputInterpolation(myFMU2* fmu)
+{
+    if (!inputDerivativesAreSet(fmu)) {
+        return fmi2False;
+    }
+
+    modelInstance* model = fmu->model;
+    memcpy(fmu->inputsAtCommunicationPoint, model->inputs, model->def->sizeOfInputs);
+    fmu->communicationPoint = model->time;
+    model->inputProvider = interpolateInputs;
+    model->inputProviderContext = fmu;
+    return fmi2True;
+}
+
+/**
+ * Removes the input provider and gives the inputs the values the
+ * integration tool set back, so that they read as set; the outputs keep the
+ * values of the interpolated inputs
+ */
+static void endInputInterpolation(myFMU2* fmu)
+{
+    modelInstance* model = fmu->model;
+    model->inputProvider = NULL;
+    model->inputProviderContext = NULL;
+    memcpy(model->inputs, fmu->inputsAtCommunicationPoint, model->def->sizeOfInputs);
+}
+
+/** Sets every input derivative to 0: the inputs hold in the next step */
+static void clearInputDerivatives(myFMU2* fmu)
+{
+    if (fmu->inputDerivatives) {
+        memset(fmu->inputDerivatives, 0, fmu->model->def->sizeOfInputs);
+    }
+}
+
+/***************************************************
  * FMI 2.0 Co-Simulation Execution
  ***************************************************/
 
@@ -1455,7 +1590,12 @@ fmi2Status fmi2GetString(fmi2Component c, const fmi2ValueReference vr[], size_t 
  *   fmi2LastSuccessfulTime then reports: the end of the last successful step
  *   in the master's time
  * - Refuses to step beyond the stop time of the experiment (if defined)
- * - Inputs are held constant during the step
+ * - The inputs hold their values during the step, but the Real inputs with
+ *   a derivative from fmi2SetRealInputDerivatives, which move linearly from
+ *   the values set (see startInputInterpolation()). The derivatives hold for
+ *   this step only: afterwards they are 0 until they are set again. The
+ *   outputs at the end of the step are those of the interpolated inputs,
+ *   while the inputs read back the values the integration tool set
  * - Sample hits of a sampled-data model and time events are processed in
  *   [currentCommunicationPoint, currentCommunicationPoint + communicationStepSize):
  *   a hit or an event at the end of the step is processed at the start of
@@ -1548,7 +1688,12 @@ fmi2Status fmi2DoStep(
 
     /* The master defines the communication points: continue from its clock */
     model->time = currentCommunicationPoint;
+    fmi2Boolean interpolated = startInputInterpolation(myfmu2);
     simStatus result = simulateTo(model, nextCommunicationPoint);
+    if (interpolated) {
+        endInputInterpolation(myfmu2);
+    }
+    clearInputDerivatives(myfmu2);
 
     if (result == SIM_ERROR) {
         /* The model is left as simulateTo() left it (for diagnosis); the
@@ -1641,6 +1786,7 @@ fmi2Status fmi2Reset(fmi2Component c)
 
     /* Reset the time and all model variables to their start values */
     resetModel(myfmu2->model);
+    clearInputDerivatives(myfmu2);
     myfmu2->outputsAreStale = fmi2True;
 
     /* Transition to post-instantiation state */
@@ -1807,11 +1953,21 @@ fmi2Status fmi2GetStringStatus(fmi2Component c, const fmi2StatusKind s, fmi2Stri
  ***************************************************/
 
 /**
- * Size in bytes of a snapshot of the model: the header and the model data
+ * Offset in bytes of the input derivatives in a snapshot: behind the header
+ * and the model data
+ */
+static size_t snapshotInputDerivativesOffset(const myFMU2* fmu)
+{
+    return sizeof(fmuSnapshot) + modelDataSize(fmu->model->def);
+}
+
+/**
+ * Size in bytes of a snapshot of the model: the header, the model data and
+ * the input derivatives
  */
 static size_t snapshotSize(const myFMU2* fmu)
 {
-    return sizeof(fmuSnapshot) + modelDataSize(fmu->model->def);
+    return snapshotInputDerivativesOffset(fmu) + fmu->model->def->sizeOfInputs;
 }
 
 /**
@@ -1897,6 +2053,10 @@ fmi2Status fmi2GetFMUstate(fmi2Component c, fmi2FMUstate* FMUstate)
     snapshot->outputsAreStale = myfmu2->outputsAreStale;
     snapshot->state           = myfmu2->state;
     saveModelData(myfmu2->model, snapshot + 1);  /* the model data, right behind the header */
+    if (myfmu2->inputDerivatives) {
+        memcpy((char*)snapshot + snapshotInputDerivativesOffset(myfmu2), myfmu2->inputDerivatives,
+               myfmu2->model->def->sizeOfInputs);
+    }
 
     *FMUstate = snapshot;
 
@@ -1933,6 +2093,10 @@ fmi2Status fmi2SetFMUstate(fmi2Component c, fmi2FMUstate FMUstate)
     myfmu2->outputsAreStale = snapshot->outputsAreStale;
     myfmu2->state           = snapshot->state;
     restoreModelData(myfmu2->model, snapshot + 1);  /* the model data, right behind the header */
+    if (myfmu2->inputDerivatives) {
+        memcpy(myfmu2->inputDerivatives, (const char*)snapshot + snapshotInputDerivativesOffset(myfmu2),
+               myfmu2->model->def->sizeOfInputs);
+    }
 
     logEventMessage(myfmu2, "FMU state restored to time %.16g.", myfmu2->model->time);
     return fmi2OK;
@@ -2134,6 +2298,31 @@ fmi2Status fmi2GetDirectionalDerivative(
  * maxOutputDerivativeOrder that fmi2ModelDescription.c publishes */
 #define MAX_OUTPUT_DERIVATIVE_ORDER 1
 
+/**
+ * Set the time derivatives of Real inputs for the next step (FMI 2.0.5,
+ * section 4.2.1)
+ *
+ * Implementation notes:
+ * - canInterpolateInputs="true": the next fmi2DoStep moves every Real input
+ *   with a first derivative linearly from the value set, u(t) = u_k +
+ *   du_k * (t - t_k) (see startInputInterpolation()), and clears the
+ *   derivatives afterwards. The standard does not say how long they hold;
+ *   for one step, as they are set "with respect to the beginning of a
+ *   communication time step"
+ * - "Restrictions on using the function are the same as for the
+ *   fmi2SetReal function": Real inputs only, in instantiated, Initialization
+ *   Mode and stepComplete (state machine table of section 4.2.4). Set before
+ *   the first step, the derivatives act in the first step
+ * - Order 0 "is not allowed" (section 4.2.1). Higher orders "can be set to
+ *   allow higher order interpolation"; the FMU interpolates with the first
+ *   derivative only, so it ignores them with fmi2Warning, and a master that
+ *   offers more than it uses can go on
+ * - Every entry is checked before any derivative is set, so a refused call
+ *   sets none
+ * - The values at the communication point do not change, so the outputs stay
+ *   up to date. A derivative is taken as it is, like a value of
+ *   fmi2SetReal: one that is not finite makes the step discard
+ */
 fmi2Status fmi2SetRealInputDerivatives(
     fmi2Component c,
     const fmi2ValueReference vr[],
@@ -2141,12 +2330,47 @@ fmi2Status fmi2SetRealInputDerivatives(
     const fmi2Integer order[],
     const fmi2Real value[])
 {
-    (void)vr;
-    (void)nvr;
-    (void)order;
-    (void)value;
+    myFMU2* myfmu2 = enterVariableAccess(c, STATE_fmi2SetRealInputDerivatives, __func__, vr, nvr, value);
+    if (!myfmu2) {
+        return fmi2Error;
+    }
 
-    return notSupported(c, __func__);
+    if (nvr > 0 && !order) {
+        return enterErrorState(myfmu2, "%s: invalid order.", __func__);
+    }
+
+    const modelDefinition* def = myfmu2->model->def;
+
+    for (size_t k = 0; k < nvr; k++) {
+        if (!resolveVariable(myfmu2, vr[k], VAR_REAL, fmi2False)) {
+            return fmi2Error;
+        }
+        const modelVariable* variable = &def->variables[vr[k]];
+        if (variable->role != VAR_INPUT) {
+            return enterErrorState(myfmu2, "%s: variable '%s' (value reference %u) is no input: only inputs "
+                                           "have derivatives.", __func__, variable->name, vr[k]);
+        }
+        if (order[k] < 1) {
+            return enterErrorState(myfmu2, "%s: order %d of value reference %u is not allowed: the first "
+                                           "derivative is order 1.", __func__, (int)order[k], vr[k]);
+        }
+    }
+
+    fmi2Status status = fmi2OK;
+    for (size_t k = 0; k < nvr; k++) {
+        const modelVariable* variable = &def->variables[vr[k]];
+        if (order[k] == 1) {
+            *(double*)((char*)myfmu2->inputDerivatives + variable->offset) = value[k];
+        } else {
+            logWarningMessage(myfmu2, "%s: the derivative of order %d of '%s' (value reference %u) is ignored: "
+                                      "the inputs are interpolated with their first derivative.", __func__,
+                              (int)order[k], variable->name, vr[k]);
+            status = fmi2Warning;
+        }
+    }
+
+    logCallMessage(myfmu2, "Input derivatives set.");
+    return status;
 }
 
 /**
@@ -2167,8 +2391,13 @@ fmi2Status fmi2SetRealInputDerivatives(
  *   and Initialization Mode
  * - The outputs are brought up to date first, as by a getter
  *   (refreshOutputs()). evaluateOutputDerivatives() then computes the total
- *   derivative in time, with the states along their derivatives and the
- *   inputs held, by forward differences of the outputs
+ *   derivative in time, with the states along their derivatives, by
+ *   forward differences of the outputs. The inputs hold, but those with a
+ *   derivative from fmi2SetRealInputDerivatives, which move as in the next
+ *   step (see startInputInterpolation()), so their part dh/du * du/dt is in
+ *   the difference in time. After fmi2DoStep the derivatives are 0 until
+ *   they are set again, so in the standard's call sequence (below) the
+ *   inputs hold
  * - The call changes nothing: the model data are restored bit for bit
  * - The standard's call sequence asks for the derivatives after fmi2DoStep
  *   ("The returned outputs correspond to the current slave time", section
@@ -2211,7 +2440,11 @@ fmi2Status fmi2GetRealOutputDerivatives(
 
     modelInstance* model = myfmu2->model;
     model->message[0] = '\0';
+    fmi2Boolean interpolated = startInputInterpolation(myfmu2);
     simStatus status = evaluateOutputDerivatives(model, vr, nvr, value);
+    if (interpolated) {
+        endInputInterpolation(myfmu2);
+    }
     if (status != SIM_OK) {
         return enterErrorState(myfmu2, "The output derivatives could not be computed: %s",
                                model->message[0] != '\0' ? model->message : "an evaluation of the model failed.");

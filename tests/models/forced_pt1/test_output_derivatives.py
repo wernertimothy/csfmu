@@ -78,3 +78,18 @@ def test_output_of_the_state_has_the_state_equation(new_fmu, vr) -> None:
     for t, y, _, dy in derivatives_along_a_run(fmu, vr, 0.0, 40):
         expected = (-y + p["k"] * 0.3 + p["a"] * math.sin(p["omega"] * t)) / p["tau"]
         assert dy == pytest.approx(expected, abs=STATE_TOLERANCE), f"at t = {t}"
+
+
+def test_derivative_of_an_input_leaves_outputs_without_feedthrough(new_fmu, vr) -> None:
+    """Neither y = x nor the excitation reads u, so a derivative of u set
+    between steps (a get after a set, outside the call sequence of FMI
+    2.0.5, section 4.2.4) leaves their derivatives bit for bit."""
+    fmu = initialize(new_fmu())
+    fmu.setReal([vr("u")], [1.0])
+    fmu.doStep(currentCommunicationPoint=0.0, communicationStepSize=0.05)
+    outputs = [vr("excitation"), vr("y")]
+    without = fmu.getRealOutputDerivatives(outputs, [1, 1])
+
+    fmu.setRealInputDerivatives([vr("u")], [1], [3.0])
+
+    assert fmu.getRealOutputDerivatives(outputs, [1, 1]) == without

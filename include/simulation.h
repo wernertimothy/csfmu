@@ -26,8 +26,13 @@ extern "C" {
 /**
  * @brief Simulates a model instance from its current time to tEnd.
  *
- * Starts at model->time with the current states, inputs and parameters (the
- * inputs are held constant) and integrates to tEnd.
+ * Starts at model->time with the current states, inputs and parameters and
+ * integrates to tEnd. The inputs hold their values, or, if the caller has
+ * installed an input provider (see inputProviderFn in model.h), it writes
+ * them for the time of every evaluation, event and update. After the call
+ * the inputs are those of tEnd (the outputs are evaluated there), or of the
+ * start of the call after a rollback; a caller that wants its own values
+ * back writes them.
  *
  * A sampled-data model (see modelIsSampled()) updates its discrete states at
  * the sample hits t_k = sampleOffset + k * sampleTime of the definition:

@@ -116,6 +116,9 @@ typedef void (*jacobianFn)(modelInstance* model);
  *     model->timeDerivative[i] = df_i/dt
  *
  * It is 0 for a model whose equations do not depend on the time explicitly.
+ * It stays the partial derivative at fixed inputs while an input provider
+ * moves the inputs over a step (see inputProviderFn): evaluateTimeDerivative()
+ * adds their part df/du * du/dt itself.
  * It must be the derivative of the state equation the model uses. A model
  * without one gets it by finite differences in time (see
  * evaluateTimeDerivative() in evaluate.h). For a model with a mass matrix
@@ -728,6 +731,35 @@ typedef struct {
 } modelDefinition;
 
 /**
+ * @brief Function pointer type of an input provider, which moves the inputs with the time.
+ *
+ * Without a provider the inputs hold the values their caller set. A caller
+ * that knows how the inputs change over a step (e.g. an FMI wrapper that
+ * interpolates them with the derivatives the integration tool sets) installs
+ * one on the instance (model->inputProvider, model->inputProviderContext).
+ * It writes the inputs at the given time into model->inputs, and leaves
+ * every other part of the instance as it is:
+ *
+ *     void interpolate(modelInstance* model, double time, void* context)
+ *     {
+ *         Inputs* in = model->inputs;
+ *         in->u = u_k + du_k * (time - t_k);
+ *     }
+ *
+ * The evaluations call it at model->time before they evaluate the equations
+ * (see applyInputProvider() in evaluate.h), and so do the event logic and
+ * the updates of simulateTo(). The same time must give the same inputs, so
+ * that an evaluation repeated at a time is repeated bit for bit. The
+ * provider belongs to its caller: it is not part of the definition, nor of
+ * the model data, and resetModel() keeps it.
+ *
+ * @param model   Pointer to the model instance whose inputs it writes
+ * @param time    The time of the inputs
+ * @param context model->inputProviderContext, the caller's data
+ */
+typedef void (*inputProviderFn)(modelInstance* model, double time, void* context);
+
+/**
  * @brief Complete model instance structure.
  *
  * Represents a single instance of a dynamical system model, containing:
@@ -764,6 +796,7 @@ typedef struct {
  *   for the model's own directional derivative of the outputs (see
  *   outputDirectionalDerivativeFn), allocated only for a model that has one
  * - Function pointers for model equations and integration
+ * - An input provider that its caller may install (see inputProviderFn)
  * - A message buffer that explains the last error (see modelError())
  * - The path of the folder with the model's data files (see resourcePath)
  *
@@ -851,6 +884,11 @@ struct modelInstance {
                                                   definition's, bound by resetModel()), NULL = finite differences
                                                   of the output equation. A caller that replaces getOutputs
                                                   replaces or clears it, too */
+    inputProviderFn inputProvider;           /**< Writes the inputs at a time (see inputProviderFn), NULL = the
+                                                  inputs hold their values (after newModel()). Installed and
+                                                  removed by the caller, kept by resetModel(), not part of the
+                                                  model data */
+    void* inputProviderContext;              /**< Passed to inputProvider, the caller's data */
     char message[MODEL_MESSAGE_SIZE];        /**< Reason of the last SIM_ERROR or SIM_DISCARD (see modelError(), modelDiscard()), "" if
                                                   none. Cleared by resetModel(), not part of the model data */
     char* resourcePath;                      /**< Absolute path of the folder with the model's data files
