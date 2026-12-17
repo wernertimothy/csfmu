@@ -1188,6 +1188,7 @@ You do not write this file. During the build, a small program (`src/fmi2ModelDes
 | state | `local` | `continuous` | `exact` (`approx` with `.initial = VAR_APPROX`) |
 | discrete state | `local` | `discrete` | `exact` (`approx` with `.initial = VAR_APPROX`) |
 | local variable | `local` | `continuous` (real) or `discrete` (integer, boolean) | `calculated` |
+| algebraic variable | `local` | `continuous` | `approx` |
 
 A string parameter is published like any other parameter, with its start text: `<String start="table.csv"/>`.
 
@@ -1204,6 +1205,8 @@ result = simulate_fmu(
 ```
 
 Since the states are published, initial conditions can be set from outside like any other start value. Parameters marked `VAR_FIXED`, states and discrete states can be set until the initialization is finished; inputs and tunable parameters also between steps. A state or discrete state declared with `.initial = VAR_APPROX` can only be set before the initialization starts, and so can an [algebraic variable](#algebraic-equations), whose start value is always a guess (`initial="approx"`). Outputs, local variables and calculated parameters are computed by the model and can never be set. States, discrete states and local variables share the causality `local`; `initial` tells the local variables apart, and `variability` the states from the discrete states.
+
+The `<ModelStructure>` at the end of the file has two lists. `<Outputs>` names every output with the inputs it depends on at the communication points, as you declare them with `.dependsOn` (see [Direct feedthrough](#direct-feedthrough)). `<InitialUnknowns>` names every output and every calculated parameter: the variables the initialization computes. They carry no dependencies, which means that they may depend on everything the initialization starts from, the inputs, the parameters and the start values with `initial="exact"`; which of these your initialize function uses is not part of the model definition. States, discrete states, local and algebraic variables are in neither list: FMI 2.0 lists states only together with a `<Derivatives>` list of their derivatives, which is optional for Co-Simulation and which csfmu leaves out (FMI 2.0.5, section 2.2.8). `tests/integration/test_model_structure.py` checks both lists for every model.
 
 #### Direct feedthrough
 
