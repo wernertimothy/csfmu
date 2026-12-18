@@ -45,7 +45,7 @@ This document provides a comprehensive API reference for FMI 2.0 functions imple
 All functions follow the same rules:
 
 - A function that fails returns `fmi2Error` and puts the FMU into the **Error** state. This includes calls that are not allowed in the current state, invalid arguments and unknown value references.
-- In the Error state every further call fails, except: `fmi2Reset` (start over), `fmi2FreeInstance`, `fmi2SetFMUstate` (go back to a snapshot), `fmi2GetXXX` and `fmi2SetDebugLogging` (diagnosis), and the functions that only handle snapshots (`fmi2FreeFMUstate`, serialization).
+- In the Error state every further call fails, except: `fmi2Reset` (start over), `fmi2FreeInstance`, `fmi2SetFMUstate` (go back to a snapshot taken before the error), `fmi2GetXXX`, `fmi2GetDirectionalDerivative`, `fmi2GetRealOutputDerivatives`, `fmi2GetFMUstate` and `fmi2SetDebugLogging` (diagnosis), and the functions that only handle snapshots (`fmi2FreeFMUstate`, serialization).
 - `fmi2Warning` means the call had its effect, but something is worth reporting. It does not change the state.
 - `fmi2Discard` is returned in two cases:
   - by `fmi2DoStep` when the integration fails numerically: a state, a Real output, a Real local variable or a Real discrete state becomes NaN or infinite, the model's discrete update or event update reports a numerical failure, Newton's method of `BACKWARD_EULER` or of the model's algebraic equations does not converge, the model's mass matrix is singular or not finite, or the step size of `DORMAND_PRINCE_5` or `ROS34PW2` falls below what the time can resolve. The FMU is rolled back to the communication point and enters the **Step Failed** state (see [`fmi2DoStep`](#fmi2dostep)).
@@ -1360,10 +1360,10 @@ Copies the current state of the FMU into a snapshot. If `*FMUstate` is NULL a ne
 | Status | Condition |
 |--------|-----------|
 | `fmi2OK` | Snapshot taken |
-| `fmi2Error` | NULL component, NULL `FMUstate`, `*FMUstate` is not a snapshot of this model, allocation failure, or FMU is in the Error state |
+| `fmi2Error` | NULL component, NULL `FMUstate`, `*FMUstate` is not a snapshot of this model, or allocation failure |
 
 #### FMI State Requirements
-**Can be called in**: Any state except **Error**
+**Can be called in**: Any state, including **Error**. In Step Failed, Step Canceled and Error the snapshot is for debugging only (FMI 2.0.5, section 4.2.4)
 **State transitions**: None on success. On error the FMU enters the error state
 
 #### Usage Example
@@ -1391,6 +1391,7 @@ fmi2FreeFMUstate(fmu, &snapshot);
 - **The snapshot belongs to the caller**: It is not freed by `fmi2FreeInstance`. Free it with `fmi2FreeFMUstate`
 - **Initialize the pointer with NULL**: An uninitialized `fmi2FMUstate` would be taken for an existing snapshot
 - **One block of memory**: A snapshot is a single allocation without pointers. All snapshots of a model have the same size, which is why an existing one can be reused
+- **A snapshot of the Error state is for debugging**: FMI 2.0.5, section 4.2.4 allows the call in the Error state, "always, but retrieved values are usable for debugging only". The snapshot holds the Error state, and restoring it brings the FMU back into it, where its variables can be read; serialized, it shows the failed FMU in another instance or a later run. To continue the simulation, restore a snapshot taken before the error: section 2.1.3 allows a restart after `fmi2Error` "if the capability flag `canGetAndSetFMUstate` is true and `fmi2GetFMUstate` was called before in non-erroneous state"
 - **Contents**: the experiment (start and stop time), the state machine, the derivatives of the inputs set for the next step ([`fmi2SetRealInputDerivatives`](#fmi2setrealinputderivatives)) and all model data: the model's time, relative tolerance, parameters, inputs, outputs, states and state derivatives, discrete states and the index of the next sample hit, and the state of the integrator (e.g. the step size `DORMAND_PRINCE_5` suggested last), so a restored FMU continues with the same steps
 
 ---
@@ -1431,7 +1432,7 @@ See [`fmi2GetFMUstate`](#fmi2getfmustate).
 - [`fmi2Reset`](#fmi2reset) - The other way out of the Error state
 
 #### Notes
-- **Recovery from errors**: Because a snapshot can only be taken from a healthy FMU, restoring one always leaves the Error state
+- **Recovery from errors**: Restoring a snapshot taken before the error leaves the Error state. One taken in the Error state brings the FMU back into it (see [`fmi2GetFMUstate`](#fmi2getfmustate))
 - **Recovery from a discarded step**: Restoring a snapshot taken before the failed step leaves the **Step Failed** state (see [Discarded Steps](#discarded-steps))
 - **The next `fmi2DoStep` must start at the restored time**: The internal clock goes back with the snapshot
 - **Works across instances**: A snapshot can be set into another instance of the same model
@@ -2090,7 +2091,7 @@ fmi2FreeInstance(fmu);
 - **Soft re-instantiation**: Avoids the cost of `fmi2FreeInstance` + `fmi2Instantiate` by reusing existing memory allocations
 - **Same state as after instantiation**: Reset and `fmi2Instantiate` share one function (`resetModel()`), so the variables are guaranteed to be identical in both cases. Values set before the reset are discarded
 - **Stepping still requires initialization**: `fmi2DoStep` on a reset-but-uninitialized FMU is rejected by the state machine
-- **Error state recovery**: Reset is the way out of the Error state without destroying the instance (the other one is `fmi2SetFMUstate`)
+- **Error state recovery**: Reset is the way out of the Error state without destroying the instance (the other one is `fmi2SetFMUstate` with a snapshot taken before the error)
 - **Snapshots survive**: FMU states taken with `fmi2GetFMUstate` stay valid across a reset
 - **Log level preserved**: The logging configuration survives a reset, which is useful for debugging repeated runs
 

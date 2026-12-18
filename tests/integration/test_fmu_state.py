@@ -83,11 +83,59 @@ def test_set_fmu_state_recovers_from_an_error(initialized_fmu) -> None:
     initialized_fmu.freeFMUstate(state)
 
 
-def test_cannot_get_fmu_state_in_error_state(initialized_fmu) -> None:
+def step_into_the_error_state(fmu) -> None:
+    """One step to 0.1, then a call that is not allowed there: fmi2Error."""
+    fmu.doStep(currentCommunicationPoint=0.0, communicationStepSize=0.1)
     with pytest.raises(FMICallException):
-        initialized_fmu.enterInitializationMode()
+        fmu.enterInitializationMode()
+
+
+def test_fmu_state_can_be_taken_in_the_error_state(
+    initialized_fmu, model_description
+) -> None:
+    """A snapshot for debugging (FMI 2.0.5, section 4.2.4, footnote 7).
+
+    It holds the Error state: restoring it does not continue the simulation.
+    """
+    excite(initialized_fmu, model_description)
+    step_into_the_error_state(initialized_fmu)
+
+    state = initialized_fmu.getFMUstate()
+    in_error = read_all(initialized_fmu, model_description)
+
+    initialized_fmu.setFMUstate(state)
+    assert read_all(initialized_fmu, model_description) == in_error
     with pytest.raises(FMICallException):
-        initialized_fmu.getFMUstate()
+        initialized_fmu.doStep(currentCommunicationPoint=0.1, communicationStepSize=0.1)
+    initialized_fmu.freeFMUstate(state)
+
+
+def test_fmu_state_taken_in_the_error_state_restores_it(
+    initialized_fmu, new_fmu, model_description
+) -> None:
+    """Serialized, the snapshot shows the failed FMU in another instance."""
+    excite(initialized_fmu, model_description)
+    step_into_the_error_state(initialized_fmu)
+
+    state = initialized_fmu.getFMUstate()
+    serialized = initialized_fmu.serializeFMUstate(state)
+    initialized_fmu.freeFMUstate(state)
+    in_error = read_all(initialized_fmu, model_description)
+
+    other = new_fmu("other_instance")
+    restored = other.deSerializeFMUstate(serialized)
+    other.setFMUstate(restored)
+    other.freeFMUstate(restored)
+
+    assert read_all(other, model_description) == in_error
+    # in Step Complete at 0.1 this step would succeed
+    with pytest.raises(FMICallException):
+        other.doStep(currentCommunicationPoint=0.1, communicationStepSize=0.1)
+
+    # the way out of the Error state without a snapshot from before the error
+    other.reset()
+    initialize(other)
+    other.doStep(currentCommunicationPoint=0.0, communicationStepSize=0.1)
 
 
 def test_existing_fmu_state_is_reused(initialized_fmu, model_description) -> None:

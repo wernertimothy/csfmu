@@ -173,7 +173,8 @@ typedef struct {
  *
  * Once a function has returned fmi2Error the FMU is in stateError. From
  * there it can only be reset, freed or set back to a snapshot; reading
- * variables and changing the logging stay possible for diagnosis.
+ * variables, taking a snapshot and changing the logging stay possible for
+ * diagnosis.
  ***************************************************/
 
 #define STATE_anyButError (stateInstantiated | stateInitializationMode | stateStepComplete | \
@@ -207,9 +208,11 @@ typedef struct {
 #define STATE_fmi2Terminate (stateStepComplete | stateStepFailed)
 #define STATE_fmi2Reset (STATE_any)
 #define STATE_fmi2GetStatus (stateStepComplete | stateStepInProgress | stateStepFailed | stateTerminated)
-/* A snapshot can only be taken from a healthy FMU, but it can be restored
- * to recover from an error */
-#define STATE_fmi2GetFMUstate (STATE_anyButError)
+/* A snapshot can be taken in every state (FMI 2.0.5, section 4.2.4, state
+ * machine table); in the error state "always, but retrieved values are
+ * usable for debugging only" (footnote 7). A snapshot taken before an error
+ * can be restored to recover from it */
+#define STATE_fmi2GetFMUstate (STATE_any)
 #define STATE_fmi2SetFMUstate (STATE_any)
 #define STATE_fmi2FreeFMUstate (STATE_any)
 #define STATE_fmi2SerializeFMUstate (STATE_any)
@@ -2015,7 +2018,7 @@ static uint32_t guidHash(const myFMU2* fmu)
  *
  * Implementation notes:
  * - The state of the state machine must be exactly one state in which a
- *   snapshot can be taken (every state but the error state, see
+ *   snapshot can be taken (every state of an instance, see
  *   STATE_fmi2GetFMUstate). The functions check the state as a bitmask, so a
  *   value with more than one bit, which only damaged or crafted serialized
  *   bytes can have, would allow the functions of all its states at once
@@ -2041,7 +2044,8 @@ static fmi2Boolean snapshotIsValid(const myFMU2* fmu, const fmuSnapshot* snapsho
  * Implementation notes:
  * - If *FMUstate is NULL a new snapshot is allocated, otherwise the
  *   existing one is overwritten (all snapshots of a model have the same size)
- * - Cannot be called in the error state
+ * - Also in the error state, as a snapshot for debugging only; restoring it
+ *   brings the FMU back into the error state
  */
 fmi2Status fmi2GetFMUstate(fmi2Component c, fmi2FMUstate* FMUstate)
 {
@@ -2095,7 +2099,10 @@ fmi2Status fmi2GetFMUstate(fmi2Component c, fmi2FMUstate* FMUstate)
  *   machine
  * - Can be called after a discarded step (stateStepFailed) and in the error
  *   state: this is the way to continue a simulation after a failed step
- *   without starting over
+ *   without starting over. After an error it takes a snapshot from before
+ *   the error (FMI 2.0.5, section 2.1.3: "fmi2GetFMUstate was called before
+ *   in non-erroneous state"); a snapshot taken in the error state restores
+ *   the error state
  */
 fmi2Status fmi2SetFMUstate(fmi2Component c, fmi2FMUstate FMUstate)
 {
