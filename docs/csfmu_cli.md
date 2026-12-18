@@ -212,6 +212,14 @@ uv run csfmu test first_order
 
 csfmu stops at the first step that fails.
 
+The pytest suite also has the FMU checked by two tools that csfmu did not write, if they are installed: [VDMCheck2](https://github.com/INTO-CPS-Association/FMI-VDM-Model) checks the `modelDescription.xml` against a formal model of the static semantics of FMI 2.0, and [fmusim](https://github.com/modelica/fmusim) validates the FMU and simulates its default experiment with a master of its own, whose outputs must agree with those of `csfmu simulate`. Without a tool its tests are skipped. The script the CI installs them with puts them where the tests look for them, fmusim on the `PATH` and VDMCheck2 in the environment variable `CSFMU_VDMCHECK2_JAR` (VDMCheck2 needs Java):
+
+```bash
+uv run python .github/scripts/install_checkers.py <folder> fmusim vdmcheck2
+```
+
+Outside the CI it prints these two settings. The CI sets `CSFMU_REQUIRE_CHECKERS` to the tools it installs (`fmusim vdmcheck2` on Linux, `fmusim` on macOS and Windows), so that a missing tool fails the tests instead of skipping them.
+
 Everything after `--` is passed on to pytest, for example to run only some of the tests with verbose output:
 
 ```bash

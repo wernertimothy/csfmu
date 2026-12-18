@@ -74,7 +74,7 @@ uv run pytest
 ### What just Happened?
 You've compiled a **first-order lag system** (PT1) into an FMI 2.0 Co-Simulation FMU: one file with the compiled model and its `modelDescription.xml`, which an integration tool that imports FMI 2.0 FMUs can load and couple with other models.
 
-The tests checked it with [FMPy](https://github.com/CATIA-Systems/FMPy): FMPy's validation of the FMU, and every FMI 2.0 Co-Simulation function of the FMU, called the way an integration tool calls them.
+The tests checked it with [FMPy](https://github.com/CATIA-Systems/FMPy): FMPy's validation of the FMU, and every FMI 2.0 Co-Simulation function of the FMU, called the way an integration tool calls them. Where [fmusim](https://github.com/modelica/fmusim) and [VDMCheck2](https://github.com/INTO-CPS-Association/FMI-VDM-Model) are installed, two more tools check it: VDMCheck2 checks the `modelDescription.xml` against a formal model of the standard, fmusim validates the FMU and simulates it with a master of its own. The CI runs both on every model (see [csfmu cli][]).
 
 ## Getting Started
 

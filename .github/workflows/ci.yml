@@ -53,9 +53,26 @@ jobs:
       - name: Install Python dependencies
         run: uv sync
 
+      # Tools that csfmu did not write check every FMU as well
+      # (tests/integration/test_independent_checkers.py): fmusim, an importer,
+      # on every platform, and VDMCheck2, which reads only the
+      # modelDescription.xml, on Linux. Pinned releases, checked against their
+      # SHA-256 (see the script)
+      - name: Install the independent checkers
+        run: |
+          tools=fmusim
+          if [ "$RUNNER_OS" = Linux ]; then
+            java -version
+            tools="fmusim vdmcheck2"
+          fi
+          uv run python .github/scripts/install_checkers.py "$RUNNER_TEMP/checkers" $tools
+
       # A failing model does not stop the loop, and its compile errors are
-      # all listed, not only the first (see the script)
+      # all listed, not only the first (see the script). The checkers
+      # installed above are required: their tests fail instead of skipping
       - name: Build and test all models
+        env:
+          CSFMU_REQUIRE_CHECKERS: ${{ runner.os == 'Linux' && 'fmusim vdmcheck2' || 'fmusim' }}
         run: bash .github/scripts/test_all_models.sh
 
   # csfmu with CMake's default generator on Windows, Visual Studio's (the test
