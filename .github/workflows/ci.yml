@@ -238,7 +238,7 @@ jobs:
       - name: Build and test all models with coverage
         run: >
           bash .github/scripts/test_all_models.sh
-          --deselect tests/integration/test_exported_symbols.py::test_only_fmi2_functions_are_exported
+          --deselect tests/integration/test_exported_symbols.py::test_exports_are_the_fmi2_functions
 
       - name: Coverage report
         run: |
