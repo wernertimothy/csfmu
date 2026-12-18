@@ -236,9 +236,18 @@ static simStatus integrateTrial(modelInstance* model, double stepStart, double t
  * - A trial within half the tolerance of an end is moved inside by a tenth
  *   of the bracket (or by half the tolerance if the bracket is shorter than
  *   five tolerances), so that an indicator that is exactly 0 at an end still
- *   moves the bracket. If the bracket has not halved over the last two
- *   trials, the next trial is its middle: it halves at least every third
- *   trial
+ *   moves the bracket
+ * - Except where the secant has converged: if that end is the last trial,
+ *   and the last trial was the secant estimate itself (not moved inside, not
+ *   a bisection), the trial is moved inside by half the tolerance only. If
+ *   the event lies within half the tolerance of that end, this trial ends
+ *   the location, so an indicator linear in time takes two trials. Every
+ *   trial integrates the step again, so the location does not spend trials
+ *   to confirm what the secant already found
+ * - If the bracket has not halved over the last two trials, the next trial
+ *   is its middle: it halves at least every third trial, whatever the trials
+ *   before were, so a bracket of width h is located in at most about
+ *   3 * log2(h / tolerance) trials
  * - Ends when the bracket is not longer than the tolerance at its right end.
  *   The event is at the right end, where the indicator is already on its new
  *   side: the model is left there (its model data restored), and *eventTime
@@ -257,6 +266,7 @@ static simStatus locateStateEvent(modelInstance* model, double stepStart, double
     int previousSide = 0;         /* ... and the trial before it */
     double previousWidth = 0.0;   /* the width of the bracket before the last trial ... */
     double earlierWidth = 0.0;    /* ... and before the trial before it */
+    double secantTrial = NAN;     /* the last trial, if it was the secant estimate itself */
 
     for (int iteration = 0; right - left > stateEventTolerance(right); iteration++) {
         if (iteration >= MAX_LOCATION_ITERATIONS) {
@@ -293,14 +303,20 @@ static simStatus locateStateEvent(modelInstance* model, double stepStart, double
             trial = left + 0.5 * width;
         }
 
-        /* Not closer to an end than half the tolerance */
+        /* Not closer to an end than half the tolerance: half a tolerance
+           inside an end on which the secant has converged, otherwise a tenth
+           of the bracket inside */
         double inside = (width > 5.0 * tolerance) ? 0.1 * width : 0.5 * tolerance;
+        bool movedInside = false;
         if (!(trial - left >= 0.5 * tolerance)) {
-            trial = left + inside;
+            trial = left + ((left == secantTrial) ? 0.5 * tolerance : inside);
+            movedInside = true;
         }
         if (!(right - trial >= 0.5 * tolerance)) {
-            trial = right - inside;
+            trial = right - ((right == secantTrial) ? 0.5 * tolerance : inside);
+            movedInside = true;
         }
+        secantTrial = (bisect || movedInside) ? NAN : trial;
 
         simStatus status = integrateTrial(model, stepStart, trial);
         if (status != SIM_OK) {

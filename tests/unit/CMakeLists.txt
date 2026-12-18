@@ -38,6 +38,7 @@ csfmu_unit_test(test_simulation_adaptive)  # simulateTo with communication steps
 csfmu_unit_test(test_sampledData)  # simulateTo with sample hits: discrete update, cuts, rollback
 csfmu_unit_test(test_timeEvents)  # simulateTo with time events: event update, cuts, catch-up, with sample hits
 csfmu_unit_test(test_stateEvents)  # simulateTo with state events: location, reference between calls, Zeno guard
+csfmu_unit_test(test_eventLocation)  # simulateTo with state events: trials of the location per event
 csfmu_unit_test(test_linalg)  # luDecompose / luSolve / the increments of finite differences
 csfmu_unit_test(test_jacobian)  # evaluateJacobian: the model's Jacobian and finite differences
 csfmu_unit_test(test_algebraics)  # evaluateAlgebraics: Newton's method, the entry points that solve first, initialization

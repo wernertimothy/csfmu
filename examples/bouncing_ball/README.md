@@ -84,9 +84,9 @@ The animation at the top of the [repository README](../../README.md), one ball a
 
   | `e` | Impacts (exact) | Last impact (exact) | `t_inf` | Largest error of an impact time |
   |-----|-----------------|---------------------|---------|---------------------------------|
-  | 0.8 | 38 (38) | 4.062775 s (4.062775 s) | 4.0637 s | 4.4e-9 s |
-  | 0.7 | 24 (24) | 2.558057 s (2.558057 s) | 2.5586 s | 1.2e-9 s |
-  | 0.5 | 13 (13) | 1.354350 s (1.354350 s) | 1.3546 s | 1.8e-10 s |
+  | 0.8 | 38 (38) | 4.062775 s (4.062775 s) | 4.0637 s | 4.2e-9 s |
+  | 0.7 | 24 (24) | 2.558057 s (2.558057 s) | 2.5586 s | 1.1e-9 s |
+  | 0.5 | 13 (13) | 1.354350 s (1.354350 s) | 1.3546 s | 1.9e-10 s |
 
   The integrator is exact on the parabolas, so the error is the one of the location: each impact is found at most `1e-11·t` late, and the next flight starts there, so the delays add up over the impacts. The ball with the most impacts has the largest error.
 - **Ever faster impacts.** The count's steps get shorter by the factor `e` from one impact to the next. The last flights last about a quarter of a millisecond, a fortieth of an integration step. The balls come to rest 0.9 ms (`e = 0.8`), 0.6 ms (`e = 0.7`) and 0.2 ms (`e = 0.5`) before their `t_inf`.
@@ -95,9 +95,9 @@ The animation at the top of the [repository README](../../README.md), one ball a
 
   | Communication step | Impacts | Last impact |
   |--------------------|---------|-------------|
-  | 0.01 s | 24 | 2.5580572771 s |
-  | 0.1 s | 24 | 2.5580572770 s |
+  | 0.01 s | 24 | 2.5580572770 s |
+  | 0.1 s | 24 | 2.5580572769 s |
   | 4.5 s (one step) | 24 | 2.5580572769 s |
 
-  The last impact differs by 2e-10 s between them: the delays of the location add up a little differently. The exact value is 2.5580572759 s. The FMU finds the events inside its steps, so the integration tool needs no communication point near them, and FMI 2.0 gives it no way to stop a step at an event anyway: it sees the effect of an impact at the next communication point.
+  The last impact differs by 1e-10 s between them: the delays of the location add up a little differently. The exact value is 2.5580572759 s. The FMU finds the events inside its steps, so the integration tool needs no communication point near them, and FMI 2.0 gives it no way to stop a step at an event anyway: it sees the effect of an impact at the next communication point.
 - **Heights.** The first bounces reach 0.64 m, 0.49 m and 0.25 m: `e²` times the height of the drop, as the balls keep `e²` of their energy at every impact.
