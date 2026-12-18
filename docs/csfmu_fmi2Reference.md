@@ -176,7 +176,7 @@ Allocates and initializes a new FMU instance. This is the first function that mu
 | `fmuResourceLocation` | `fmi2String` | `file:` URI of the `resources` directory of the unzipped FMU, where the model finds its data files (may be NULL or empty) |
 | `functions` | `const fmi2CallbackFunctions*` | Pointer to callback function structure. Only `logger` and `componentEnvironment` are used |
 | `visible` | `fmi2Boolean` | Whether simulation should be visible (UI-related, often ignored) |
-| `loggingOn` | `fmi2Boolean` | Whether logging should be enabled initially |
+| `loggingOn` | `fmi2Boolean` | `fmi2True` switches all log categories on. With `fmi2False` only the errors are logged, until [`fmi2SetDebugLogging`](#fmi2setdebuglogging) switches them off |
 
 #### Return Values
 | Return Value | Condition |
@@ -369,7 +369,7 @@ if (status != fmi2OK) {
 
 ### fmi2SetDebugLogging
 
-Controls which log categories are active during simulation.
+Switches log categories on or off.
 
 #### Signature
 ```c
@@ -380,22 +380,22 @@ fmi2Status fmi2SetDebugLogging(fmi2Component c,
 ```
 
 #### Description
-Enables or disables logging and controls which message categories are logged. The integration tool calls this to adjust logging verbosity dynamically during simulation - for example, enabling detailed logging only when debugging specific issues, or disabling all logging for performance in production.
+Switches the log categories listed in `categories` on (`loggingOn = fmi2True`) or off (`fmi2False`), or all of them if `nCategories == 0`. Every category is a switch of its own: the categories that are not listed keep their state. The integration tool calls this to adjust logging verbosity dynamically during simulation - for example, enabling detailed logging only when debugging specific issues, or switching the calls off for performance in production.
 
 #### Parameters
 | Name | Type | Description |
 |------|------|-------------|
 | `c` | `fmi2Component` | The FMU instance |
-| `loggingOn` | `fmi2Boolean` | `fmi2True` to enable logging, `fmi2False` to disable all logging |
-| `nCategories` | `size_t` | Number of category strings in the `categories` array |
-| `categories` | `const fmi2String[]` | Array of category names to enable (can be `NULL` if `nCategories == 0`) |
+| `loggingOn` | `fmi2Boolean` | `fmi2True` to switch the categories on, `fmi2False` to switch them off |
+| `nCategories` | `size_t` | Number of category strings in the `categories` array; 0 switches all categories |
+| `categories` | `const fmi2String[]` | Array of the category names to switch (can be `NULL` if `nCategories == 0`) |
 
 #### Return Values
 | Status | Condition |
 |--------|-----------|
-| `fmi2OK` | Logging configuration updated successfully |
-| `fmi2Warning` | Configuration updated, but at least one category name is unknown (or NULL) and was ignored |
-| `fmi2Error` | NULL component or NULL categories with nCategories > 0 |
+| `fmi2OK` | The categories were switched |
+| `fmi2Warning` | The known categories were switched, but at least one category name is unknown (or NULL) and was ignored |
+| `fmi2Error` | NULL component, or NULL categories with nCategories > 0 (in both directions) |
 
 #### FMI State Requirements
 **Can be called in**: Any state after instantiation, including the Error state
@@ -403,19 +403,18 @@ Enables or disables logging and controls which message categories are logged. Th
 
 #### Behavior
 
-The function has three distinct behaviors based on parameters:
+1. **After instantiation**: `loggingOn = fmi2True` of [`fmi2Instantiate`](#fmi2instantiate) has switched all categories on. With `fmi2False` only `logStatusError` is on, so that the reason of an `fmi2Error` reaches the integration tool also with its default settings (see the notes).
 
-1. **Disable all logging** (`loggingOn == fmi2False`):
-   - Ignores `nCategories` and `categories`
-   - No log messages will be produced
-
-2. **Enable all categories** (`loggingOn == fmi2True` and `nCategories == 0`):
+2. **All categories** (`nCategories == 0`):
+   - `loggingOn` switches every category, `logStatusError` included
    - `categories` can be `NULL`
-   - All log categories become active
 
-3. **Enable specific categories** (`loggingOn == fmi2True` and `nCategories > 0`):
-   - Only the specified categories become active
+3. **Some categories** (`nCategories > 0`):
+   - Only the listed categories are switched; the others keep their state. `logAll` in the list stands for all categories
+   - One category alone takes two calls: all off, then that one on (Example 1 below)
    - Unknown category names are ignored; the function then returns `fmi2Warning`
+
+The function reports the switch in `logEvents` ("Logging switched off.", "Log categories switched off." or "Log level set.") while that category is on: before categories are switched off, after they are switched on.
 
 #### Log Categories
 
@@ -425,7 +424,7 @@ The FMU has the following categories. They are listed as `LogCategories` in the 
 |----------|----------|
 | `logEvents` | Lifecycle of the FMU: instantiated, experiment set up, initialized, reset, terminated, FMU state saved or restored |
 | `logStatusWarning` | A function returned `fmi2Warning` or `fmi2Discard` |
-| `logStatusError` | A function returned `fmi2Error` (the message tells why) |
+| `logStatusError` | A function returned `fmi2Error` (the message tells why). On from the instantiation, also with `loggingOn = fmi2False` |
 | `logFmi2Call` | Successful calls of `fmi2GetXXX`, `fmi2SetXXX` and `fmi2DoStep` (very verbose) |
 | `logAll` | All of the above |
 
@@ -433,21 +432,26 @@ The FMU has the following categories. They are listed as `LogCategories` in the 
 ```c
 fmi2Component fmu = fmi2Instantiate(/* ... */);
 
-// Example 1: Enable only error logging
+// Example 1: Only error logging, whatever was on before: all off, then the errors on
+fmi2SetDebugLogging(fmu, fmi2False, 0, NULL);
 fmi2String errorOnly[] = {"logStatusError"};
 fmi2SetDebugLogging(fmu, fmi2True, 1, errorOnly);
 
 // Example 2: Enable all logging for debugging
 fmi2SetDebugLogging(fmu, fmi2True, 0, NULL);  // nCategories=0 means all
 
-// Example 3: Enable specific categories
-fmi2String categories[] = {"logStatusError", "logEvents"};
+// Example 3: Switch the events and the warnings on, in addition to what is on
+fmi2String categories[] = {"logEvents", "logStatusWarning"};
 fmi2SetDebugLogging(fmu, fmi2True, 2, categories);
 
-// Example 4: Disable all logging for performance
+// Example 4: Switch only the (very verbose) calls off; the other categories stay as they are
+fmi2String calls[] = {"logFmi2Call"};
+fmi2SetDebugLogging(fmu, fmi2False, 1, calls);
+
+// Example 5: Disable all logging, the errors included
 fmi2SetDebugLogging(fmu, fmi2False, 0, NULL);
 
-// Example 5: Change logging during simulation
+// Example 6: Change logging during simulation
 fmi2DoStep(fmu, 0.0, 0.1, fmi2True);
 // ... enable verbose logging for next step
 fmi2String verbose[] = {"logAll"};
@@ -463,8 +467,10 @@ fmi2DoStep(fmu, 0.1, 0.1, fmi2True);
 - **Implementation uses bitmask**: Categories are stored as bit flags for efficient checking (`unsigned int logLevel`)
 - **One table of categories**: `LOG_CATEGORIES` in `fmi2Functions.c` maps names to bits. It is used by this function and by the logger, so the names cannot diverge
 - **Dynamic control**: Integration tools can enable verbose logging only during problematic simulation periods
-- **Categories parameter can be NULL**: When `nCategories == 0`, NULL is valid and means "enable all"
-- **No default category**: With `loggingOn = fmi2False` nothing is logged, not even errors. Only a failed `fmi2Instantiate` always reports its reason
+- **Categories parameter can be NULL**: When `nCategories == 0`, NULL is valid and means "all categories"
+- **Errors are logged from the start**: `logStatusError` is on from `fmi2Instantiate` on, also with `loggingOn = fmi2False`, until the integration tool switches it off with this function (by name, with `logAll`, or with `nCategories == 0`). FMI 2.0.5 is not unambiguous here. Section 2.1.3 says of `fmi2Error`: "Function `logger` was called in the FMU (see below), and it is expected that this function has shown the prepared information message to the user." Section 2.1.5 says: "`logger` should only be called for log categories that were enabled by a call to `fmi2SetDebugLogging` (see below) or via `loggingOn = fmi2True` in `fmi2Instantiate`." The FMU follows section 2.1.3 under the integration tool's default settings, and section 2.1.5 once the integration tool has switched the categories itself, as the Modelica Reference-FMUs do. The text of the FMI 3 standard after version 3.0.2 asks for errors to be logged regardless of the logging settings
+- **A failed `fmi2Instantiate` always reports its reason**: there is no instance yet whose categories could be switched off
+- **The other categories follow the settings**: warnings, discards, events and calls are logged only while their category is on. For `fmi2Discard`, FMI 2.0.5, section 2.1.3 says the message is shown "if the FMU was called in debug mode (`loggingOn = fmi2True`)"
 - **Messages are passed as data**: The logger callback is printf-like. The FMU formats its message first and calls the logger with the format `"%s"`, so a `%` in a variable or instance name is never interpreted
 
 ---

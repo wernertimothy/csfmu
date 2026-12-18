@@ -260,12 +260,12 @@ def do_step_status(fmu, time: float, step_size: float) -> int:
     return fmu.fmi2DoStep(fmu.component, time, step_size, fmpy.fmi2.fmi2True)
 
 
-def set_debug_logging(fmu, categories: list[str]) -> int:
-    """fmi2SetDebugLogging(fmi2True, categories) returning its status.
+def set_debug_logging(fmu, categories: list[str], logging_on: bool = True) -> int:
+    """fmi2SetDebugLogging(logging_on, categories) returning its status.
 
-    FMU2Slave.setDebugLogging drops the status, so the low-level call is used.
+    An empty list switches all categories. FMU2Slave.setDebugLogging drops
+    the status, so the low-level call is used.
     """
     names = (ctypes.c_char_p * len(categories))(*(c.encode() for c in categories))
-    return fmu.fmi2SetDebugLogging(
-        fmu.component, fmpy.fmi2.fmi2True, len(categories), names
-    )
+    logging = fmpy.fmi2.fmi2True if logging_on else fmpy.fmi2.fmi2False
+    return fmu.fmi2SetDebugLogging(fmu.component, logging, len(categories), names)

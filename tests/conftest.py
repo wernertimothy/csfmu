@@ -119,13 +119,14 @@ def vr(model_description):
 # logging library): every addLoggerProxy() call redirects it to the logger
 # just registered, also for FMUs that use FMPy's defaultCallbacks. A logger
 # that is freed after its test would then be called by the next FMU that logs
-# (e.g. a failed fmi2Instantiate, which logs even with logging off) and crash
-# the test process. So every registered logger is kept alive for the session.
+# (e.g. one that returns fmi2Error: errors are logged even with logging off)
+# and crash the test process. So every registered logger is kept alive for
+# the session.
 #
 # The single global target also means that the messages of every FMU in the
 # process go to the log list registered last. A test should therefore create
 # at most one logging FMU, and count log entries only if no other FMU of the
-# test can log (a failed fmi2Instantiate logs even with logging off).
+# test can log (every FMU logs its errors, also with logging off).
 _REGISTERED_CALLBACKS: list = []
 
 
@@ -159,10 +160,16 @@ def new_fmu(unzipdir: Path, model_description):
     """
     instances = []
 
-    def instantiate(instance_name: str = "test_instance", log: list | None = None):
-        """Create an FMU. If a list is given as log, logging is switched on
-        and every message is appended to it as (status, category, message)
-        (at most one logging FMU per test, see logging_callbacks)."""
+    def instantiate(
+        instance_name: str = "test_instance",
+        log: list | None = None,
+        logging_on: bool = True,
+    ):
+        """Create an FMU. If a list is given as log, every message is
+        appended to it as (status, category, message) (at most one logging
+        FMU per test, see logging_callbacks), and the FMU is instantiated
+        with loggingOn = logging_on. With logging off it still logs its
+        errors."""
         fmu = fmpy.fmi2.FMU2Slave(
             guid=model_description.guid,
             unzipDirectory=unzipdir,
@@ -172,7 +179,7 @@ def new_fmu(unzipdir: Path, model_description):
         if log is None:
             fmu.instantiate()
         else:
-            fmu.instantiate(callbacks=logging_callbacks(log), loggingOn=True)
+            fmu.instantiate(callbacks=logging_callbacks(log), loggingOn=logging_on)
         instances.append(fmu)
         return fmu
 

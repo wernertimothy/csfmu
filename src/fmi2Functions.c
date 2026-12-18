@@ -46,7 +46,9 @@ typedef struct {
     fmi2Real    stopTime;
     fmi2Boolean stopTimeDefined;
 
-    /* Logging configuration */
+    /* The enabled log categories (bits of logCategory): logStatusError from
+       fmi2Instantiate on, the others as loggingOn says; fmi2SetDebugLogging
+       switches each of them */
     unsigned int logLevel;
 
     /* FMU state machine tracking */
@@ -764,8 +766,14 @@ fmi2Component fmi2Instantiate(
     /* Outputs are computed when they are read for the first time */
     myfmu2->outputsAreStale = fmi2True;
 
-    /* Initialize logging */
-    myfmu2->logLevel = loggingOn ? logAll : logNone;
+    /* Initialize logging. loggingOn switches the categories for debugging.
+       Errors are logged whatever it is, so that the reason of an fmi2Error
+       reaches the integration tool also with its default settings (FMI 2.0.5,
+       section 2.1.3, fmi2Error: "Function logger was called in the FMU (see
+       below), and it is expected that this function has shown the prepared
+       information message to the user"). The integration tool can switch them
+       off with fmi2SetDebugLogging */
+    myfmu2->logLevel = loggingOn ? logAll : logStatusError;
 
     /* Set initial state */
     myfmu2->state = stateInstantiated;
@@ -887,7 +895,7 @@ fmi2Status fmi2SetupExperiment(
 }
 
 /**
- * Control which log categories are enabled
+ * Switch log categories on or off
  *
  * Categories of this FMU (see LOG_CATEGORIES):
  * - logEvents: lifecycle of the FMU
@@ -896,10 +904,21 @@ fmi2Status fmi2SetupExperiment(
  * - logFmi2Call: successful calls of fmi2GetXXX, fmi2SetXXX and fmi2DoStep
  * - logAll: all of the above
  *
+ * Every category is a switch of its own. FMI 2.0.5, section 2.1.5: "If
+ * loggingOn == fmi2True, debug logging is enabled for the log categories
+ * specified in categories, otherwise it is disabled. [...] If
+ * nCategories == 0, loggingOn applies to all log categories".
+ *
  * Implementation notes:
- * - If loggingOn=false, disables all logging
- * - If nCategories=0, enables all categories
- * - Otherwise, enables only specified categories
+ * - loggingOn switches the categories listed, or all of them if
+ *   nCategories = 0; the others keep their state. So a master that wants
+ *   one category only switches all off first, then that one on
+ * - logAll in the list stands for all categories
+ * - Errors are logged from fmi2Instantiate on (see there). Switching them off
+ *   (logStatusError, logAll or nCategories = 0) is the integration tool's
+ *   explicit choice
+ * - The message of the switch is logged while logEvents is on: before the
+ *   categories are switched off, after they are switched on
  * - Unknown categories are ignored, but reported with fmi2Warning
  */
 fmi2Status fmi2SetDebugLogging(
@@ -913,53 +932,57 @@ fmi2Status fmi2SetDebugLogging(
         return fmi2Error;
     }
 
-    /* Validate categories array */
-    if (loggingOn && nCategories > 0 && categories == NULL) {
+    /* Validate categories array (read in both directions) */
+    if (nCategories > 0 && categories == NULL) {
         return enterErrorState(myfmu2, "Invalid log categories.");
     }
 
-    /* Disable all logging if loggingOn=false */
-    if (!loggingOn) {
-        logEventMessage(myfmu2, "Logging switched off.");
-        myfmu2->logLevel = logNone;
-        return fmi2OK;
-    }
-
-    /* Enable all categories if nCategories=0 */
-    if (nCategories == 0) {
-        myfmu2->logLevel = logAll;
-        logEventMessage(myfmu2, "Log level set.");
-        return fmi2OK;
-    }
-
-    /* Enable specified categories */
-    unsigned int logLevel = logNone;
+    /* The categories this call switches: all of them for nCategories = 0,
+       else those listed */
+    unsigned int switched = logAll;
     size_t numberOfUnknownCategories = 0;
 
-    for (size_t i = 0; i < nCategories; i++) {
-        fmi2Boolean known = fmi2False;
+    if (nCategories > 0) {
+        switched = logNone;
 
-        for (size_t k = 0; categories[i] && k < NUMBER_OF_LOG_CATEGORIES; k++) {
-            if (strcmp(categories[i], LOG_CATEGORIES[k].name) == 0) {
-                logLevel |= LOG_CATEGORIES[k].mask;
-                known = fmi2True;
-                break;
+        for (size_t i = 0; i < nCategories; i++) {
+            fmi2Boolean known = fmi2False;
+
+            for (size_t k = 0; categories[i] && k < NUMBER_OF_LOG_CATEGORIES; k++) {
+                if (strcmp(categories[i], LOG_CATEGORIES[k].name) == 0) {
+                    switched |= LOG_CATEGORIES[k].mask;
+                    known = fmi2True;
+                    break;
+                }
             }
-        }
 
-        if (!known) {
-            numberOfUnknownCategories++;
+            if (!known) {
+                numberOfUnknownCategories++;
+            }
         }
     }
 
-    myfmu2->logLevel = logLevel;
+    if (loggingOn) {
+        myfmu2->logLevel |= switched;
+    } else {
+        if (numberOfUnknownCategories == 0) {
+            if (nCategories == 0) {
+                logEventMessage(myfmu2, "Logging switched off.");
+            } else {
+                logEventMessage(myfmu2, "Log categories switched off.");
+            }
+        }
+        myfmu2->logLevel &= ~switched;
+    }
 
     if (numberOfUnknownCategories > 0) {
         logWarningMessage(myfmu2, "%zu unknown log categories were ignored.", numberOfUnknownCategories);
         return fmi2Warning;
     }
 
-    logEventMessage(myfmu2, "Log level set.");
+    if (loggingOn) {
+        logEventMessage(myfmu2, "Log level set.");
+    }
     return fmi2OK;
 }
 

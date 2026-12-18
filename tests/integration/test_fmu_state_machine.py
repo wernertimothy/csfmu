@@ -260,9 +260,13 @@ def test_unknown_log_category_is_ignored(new_fmu) -> None:
 
 
 def test_only_enabled_log_categories_reach_the_logger(new_fmu) -> None:
-    """With only logStatusWarning enabled, events and calls are not logged, warnings are."""
+    """With only logStatusWarning enabled, events and calls are not logged, warnings are.
+
+    One category alone takes two calls: all off, then that one on.
+    """
     log = []
     fmu = new_fmu(log=log)
+    assert set_debug_logging(fmu, [], logging_on=False) == fmi2OK
     assert set_debug_logging(fmu, ["logStatusWarning"]) == fmi2OK
     log.clear()
 
@@ -271,6 +275,90 @@ def test_only_enabled_log_categories_reach_the_logger(new_fmu) -> None:
     fmu.doStep(currentCommunicationPoint=0.0, communicationStepSize=0.01)
 
     assert [category for _, category, _ in log] == ["logStatusWarning"], log
+
+
+# FMPy raises for every status above fmi2Warning, also from its low-level
+# calls; the message names the status
+FAILED_WITH_ERROR = r"status 3 \(error\)"
+
+
+def provoke_error(fmu) -> None:
+    """fmi2DoStep from 0.5, where the FMU's clock is not (it is at 0 or 0.01): fmi2Error."""
+    with pytest.raises(FMICallException, match=FAILED_WITH_ERROR):
+        do_step_status(fmu, 0.5, 0.01)
+
+
+def test_errors_are_logged_with_logging_off(new_fmu) -> None:
+    """With loggingOn = fmi2False an error still reports its reason, and nothing else is logged."""
+    log = []
+    fmu = initialize(new_fmu(log=log, logging_on=False))
+
+    provoke_error(fmu)
+
+    assert len(log) == 1, log
+    status, category, message = log[0]
+    assert (status, category) == (fmi2Error, "logStatusError"), log
+    assert "does not match environment clock (0.5)" in message, message
+
+
+@pytest.mark.parametrize(
+    "categories",
+    [[], ["logStatusError"], ["logAll"]],
+    ids=["all", "logStatusError", "logAll"],
+)
+def test_errors_are_not_logged_after_an_explicit_switch_off(
+    new_fmu, categories
+) -> None:
+    """Switching the errors off is the integration tool's choice, and the FMU follows it."""
+    log = []
+    fmu = initialize(new_fmu(log=log))
+    assert set_debug_logging(fmu, categories, logging_on=False) == fmi2OK
+    log.clear()
+
+    provoke_error(fmu)
+
+    assert log == []
+
+
+def logged_categories_of_a_warning_a_step_and_an_error(fmu, log: list) -> set[str]:
+    """The categories of what the FMU logs for a warning, a successful step and an error."""
+    log.clear()
+    # an invalid tolerance is ignored with a warning; the initialization logs events
+    initialize(fmu, tolerance=math.nan)
+    fmu.doStep(currentCommunicationPoint=0.0, communicationStepSize=0.01)
+    provoke_error(fmu)
+    return {category for _, category, _ in log}
+
+
+def test_switching_a_category_off_keeps_the_others(new_fmu) -> None:
+    """fmi2SetDebugLogging(fmi2False, {logFmi2Call}) switches off the calls only."""
+    log = []
+    fmu = new_fmu(log=log)
+    assert set_debug_logging(fmu, ["logFmi2Call"], logging_on=False) == fmi2OK
+
+    categories = logged_categories_of_a_warning_a_step_and_an_error(fmu, log)
+
+    assert categories == {"logEvents", "logStatusWarning", "logStatusError"}, log
+
+
+def test_switching_a_category_on_keeps_the_others(new_fmu) -> None:
+    """Categories switched on one after the other add up, and the errors stay on."""
+    log = []
+    fmu = new_fmu(log=log, logging_on=False)
+    assert set_debug_logging(fmu, ["logStatusWarning"]) == fmi2OK
+    assert set_debug_logging(fmu, ["logEvents"]) == fmi2OK
+
+    categories = logged_categories_of_a_warning_a_step_and_an_error(fmu, log)
+
+    assert categories == {"logEvents", "logStatusWarning", "logStatusError"}, log
+
+
+def test_switching_off_needs_the_array_of_categories(new_fmu) -> None:
+    """nCategories > 0 with categories = NULL is an error in both directions."""
+    fmu = new_fmu()
+
+    with pytest.raises(FMICallException, match=FAILED_WITH_ERROR):
+        fmu.fmi2SetDebugLogging(fmu.component, fmpy.fmi2.fmi2False, 1, None)
 
 
 def test_logging_can_be_switched_off(new_fmu) -> None:
