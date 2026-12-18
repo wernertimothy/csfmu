@@ -1380,6 +1380,28 @@ void saveModelData(const modelInstance* model, void* buffer);
 void restoreModelData(modelInstance* model, const void* buffer);
 
 /**
+ * @brief Makes restored model data valid for the C types of its values.
+ *
+ * For model data that came from outside (e.g. a serialized FMU state read
+ * from a file), whose bytes may be damaged or crafted: ends every string
+ * variable within its field ('\0' in its last byte) and sets every bool of
+ * the model data to true or false, the bool variables and the flags of the
+ * engine (hasInitialGuess, hasSampleIndex and the reference domains of the
+ * event indicators). So a read cannot run past a string, and no bool holds
+ * a value other than 0 or 1. Other values are kept as they are: the
+ * internals and the state of the integrator belong to the model and its
+ * method, whose layout csfmu does not know.
+ *
+ * restoreModelData() does not call it: the engine also restores data it
+ * saved itself, which needs no check.
+ *
+ * @param model Pointer to the model instance (NULL is ignored)
+ *
+ * @see restoreModelData()
+ */
+void normalizeModelData(modelInstance* model);
+
+/**
  * @brief Sets the path of the folder with the model's data files.
  *
  * Copies path into model->resourcePath and appends a '/' unless it already

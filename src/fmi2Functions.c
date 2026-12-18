@@ -1226,6 +1226,11 @@ fmi2Status fmi2SetReal(fmi2Component c, const fmi2ValueReference vr[], size_t nv
         return fmi2Error;
     }
 
+    /* Before the loop: a failure in the middle leaves the values before it
+       set, so the outputs read in the error state are computed again for
+       them (as after a failed fmi2DoStep) */
+    myfmu2->outputsAreStale = fmi2True;
+
     /* Set values */
     for (size_t k = 0; k < nvr; k++) {
         double* variable = resolveVariable(myfmu2, vr[k], VAR_REAL, fmi2True);
@@ -1234,8 +1239,6 @@ fmi2Status fmi2SetReal(fmi2Component c, const fmi2ValueReference vr[], size_t nv
         }
         *variable = value[k];
     }
-
-    myfmu2->outputsAreStale = fmi2True;
 
     logCallMessage(myfmu2, "Values set.");
     return fmi2OK;
@@ -1256,6 +1259,11 @@ fmi2Status fmi2SetInteger(fmi2Component c, const fmi2ValueReference vr[], size_t
         return fmi2Error;
     }
 
+    /* Before the loop: a failure in the middle leaves the values before it
+       set, so the outputs read in the error state are computed again for
+       them (as after a failed fmi2DoStep) */
+    myfmu2->outputsAreStale = fmi2True;
+
     /* Set values */
     for (size_t k = 0; k < nvr; k++) {
         int* variable = resolveVariable(myfmu2, vr[k], VAR_INTEGER, fmi2True);
@@ -1271,8 +1279,6 @@ fmi2Status fmi2SetInteger(fmi2Component c, const fmi2ValueReference vr[], size_t
 
         *variable = value[k];
     }
-
-    myfmu2->outputsAreStale = fmi2True;
 
     logCallMessage(myfmu2, "Values set.");
     return fmi2OK;
@@ -1291,6 +1297,11 @@ fmi2Status fmi2SetBoolean(fmi2Component c, const fmi2ValueReference vr[], size_t
         return fmi2Error;
     }
 
+    /* Before the loop: a failure in the middle leaves the values before it
+       set, so the outputs read in the error state are computed again for
+       them (as after a failed fmi2DoStep) */
+    myfmu2->outputsAreStale = fmi2True;
+
     /* Set values */
     for (size_t k = 0; k < nvr; k++) {
         bool* variable = resolveVariable(myfmu2, vr[k], VAR_BOOLEAN, fmi2True);
@@ -1299,8 +1310,6 @@ fmi2Status fmi2SetBoolean(fmi2Component c, const fmi2ValueReference vr[], size_t
         }
         *variable = (value[k] != fmi2False);
     }
-
-    myfmu2->outputsAreStale = fmi2True;
 
     logCallMessage(myfmu2, "Values set.");
     return fmi2OK;
@@ -1328,6 +1337,11 @@ fmi2Status fmi2SetString(fmi2Component c, const fmi2ValueReference vr[], size_t 
         return fmi2Error;
     }
 
+    /* Before the loop: a failure in the middle leaves the values before it
+       set, so the outputs read in the error state are computed again for
+       them (as after a failed fmi2DoStep) */
+    myfmu2->outputsAreStale = fmi2True;
+
     /* Set values */
     for (size_t k = 0; k < nvr; k++) {
         if (!resolveVariable(myfmu2, vr[k], VAR_STRING, fmi2True)) {
@@ -1343,8 +1357,6 @@ fmi2Status fmi2SetString(fmi2Component c, const fmi2ValueReference vr[], size_t 
                                            "%d bytes.", name, MODEL_STRING_SIZE - 1);
         }
     }
-
-    myfmu2->outputsAreStale = fmi2True;
 
     logCallMessage(myfmu2, "Values set.");
     return fmi2OK;
@@ -2103,6 +2115,11 @@ fmi2Status fmi2GetFMUstate(fmi2Component c, fmi2FMUstate* FMUstate)
  *   the error (FMI 2.0.5, section 2.1.3: "fmi2GetFMUstate was called before
  *   in non-erroneous state"); a snapshot taken in the error state restores
  *   the error state
+ * - The snapshot may come from bytes of outside (fmi2DeSerializeFMUstate),
+ *   whose header is checked, but not the model data behind it: the restored
+ *   strings are ended within their fields and the bools set to true or false
+ *   (normalizeModelData()), so that no read runs past a string and no bool
+ *   holds another value. Other values are taken as they are
  */
 fmi2Status fmi2SetFMUstate(fmi2Component c, fmi2FMUstate FMUstate)
 {
@@ -2123,6 +2140,7 @@ fmi2Status fmi2SetFMUstate(fmi2Component c, fmi2FMUstate FMUstate)
     myfmu2->outputsAreStale = snapshot->outputsAreStale;
     myfmu2->state           = snapshot->state;
     restoreModelData(myfmu2->model, snapshot + 1);  /* the model data, right behind the header */
+    normalizeModelData(myfmu2->model);
     if (myfmu2->inputDerivatives) {
         memcpy(myfmu2->inputDerivatives, (const char*)snapshot + snapshotInputDerivativesOffset(myfmu2),
                myfmu2->model->def->sizeOfInputs);
@@ -2201,7 +2219,9 @@ fmi2Status fmi2SerializeFMUstate(fmi2Component c, fmi2FMUstate FMUstate, fmi2Byt
  *
  * Implementation notes:
  * - The bytes come from outside (e.g. a file), so size, marker, model and
- *   state are verified before the bytes are accepted as a snapshot
+ *   state are verified before the bytes are accepted as a snapshot. The
+ *   model data are not: fmi2SetFMUstate makes their strings and bools valid
+ *   when it restores them
  * - The bytes are copied into the snapshot first because the byte vector
  *   need not be aligned for an fmuSnapshot
  * - If *FMUstate is NULL a new snapshot is allocated, otherwise the

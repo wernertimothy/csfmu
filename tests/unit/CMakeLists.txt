@@ -83,6 +83,11 @@ target_include_directories(test_fmi2_enumeration PRIVATE ${CMAKE_SOURCE_DIR}/ext
 csfmu_unit_test(test_fmi2_string ${CMAKE_SOURCE_DIR}/src/fmi2Functions.c)
 target_include_directories(test_fmi2_string PRIVATE ${CMAKE_SOURCE_DIR}/external/fmi2/src)
 
+# A failed fmi2SetXXX of each type: the outputs read in the error state follow
+# the values set before the failure
+csfmu_unit_test(test_fmi2_failedSet ${CMAKE_SOURCE_DIR}/src/fmi2Functions.c)
+target_include_directories(test_fmi2_failedSet PRIVATE ${CMAKE_SOURCE_DIR}/external/fmi2/src)
+
 # Discrete states: read with every getter, set only before the simulation
 # (initial="approx" only before the initialization), the sample hits of
 # fmi2DoStep, part of the FMU state and of fmi2Reset

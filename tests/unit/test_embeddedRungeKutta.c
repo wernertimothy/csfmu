@@ -557,6 +557,29 @@ void test_tableauThatIsNotExplicit_isRefused(void)
     assertRefused(&IMPLICIT_TABLEAU, "not explicit");
 }
 
+void test_tableauOfOneStage_isRefused(void)
+{
+    /* explicit Euler with embedded weights: with one stage both weights are
+       1, so the error estimate would always be 0. Its descriptor asks for
+       the work memory of one stage, which is none: the step needs two
+       vectors (the states at the start and the first stage) */
+    static const double ZERO[] = { 0.0 };
+    static const double ONE[] = { 1.0 };
+    static const butcherTableau EULER_WITH_EMBEDDED_WEIGHTS = {
+        .stages = 1, .a = ZERO, .b = ONE, .c = ZERO, .bHat = ONE, .embeddedOrder = 1,
+    };
+    static const integratorDef ONE_STAGE = {
+        .name           = "one stage",
+        .step           = heunEulerStep,
+        .scratchVectors = EXPLICIT_RUNGE_KUTTA_SCRATCH_VECTORS(1),
+        .order          = 1,
+        .adaptive       = true,
+        .sizeOfState    = sizeof(embeddedRungeKuttaState),
+    };
+    useIntegrator(&ONE_STAGE);
+    assertRefused(&EULER_WITH_EMBEDDED_WEIGHTS, "at least 2 stages");
+}
+
 void test_modelWithoutStates_onlyAdvancesTheTime(void)
 {
     static const modelDefinition NO_STATES = {
@@ -607,6 +630,7 @@ int main(void)
     RUN_TEST(test_tableauWithoutEmbeddedWeights_isRefused);
     RUN_TEST(test_instanceWithoutRoomForTheGuess_isRefused);
     RUN_TEST(test_tableauThatIsNotExplicit_isRefused);
+    RUN_TEST(test_tableauOfOneStage_isRefused);
     RUN_TEST(test_modelWithoutStates_onlyAdvancesTheTime);
 
     return UNITY_END();

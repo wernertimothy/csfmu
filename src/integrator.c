@@ -413,7 +413,9 @@ static simStatus stepSizeUnderflow(modelInstance* model, double smallest, double
                         smallest, t0, isfinite(error) ? "too large" : "not finite");
 }
 
-/* The checks of an embedded step that come before anything is changed */
+/* The checks of an embedded step that come before anything is changed. With
+   at least 2 stages, checkTableau() has also made sure of the 2 work vectors
+   of the step (the states at the start and the first stage) */
 static simStatus checkEmbeddedTableau(modelInstance* model, const butcherTableau* tableau)
 {
     simStatus status = checkTableau(model, tableau);
@@ -423,6 +425,11 @@ static simStatus checkEmbeddedTableau(modelInstance* model, const butcherTableau
     if (!tableau->bHat || tableau->embeddedOrder < 1) {
         return modelError(model, "The Butcher tableau has no embedded method: set .bHat and .embeddedOrder for "
                                  "the error estimate of an adaptive step.");
+    }
+    if (tableau->stages < 2) {
+        return modelError(model, "An embedded Runge-Kutta method needs at least 2 stages: with one stage, the "
+                                 "embedded weights of a consistent method equal its weights, so the error estimate "
+                                 "is always 0.");
     }
     const integratorDef* integrator = model->def->integrator;
     size_t available = integrator ? integrator->sizeOfState : 0;

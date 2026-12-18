@@ -245,9 +245,9 @@ typedef struct embeddedRungeKuttaState {
  *   stage that could not be evaluated, the message ends with its reason.
  * - SIM_ERROR of a stage evaluation, at once.
  * - SIM_ERROR with the reason in model->message if the tableau is refused
- *   (see explicitRungeKuttaStep()), has no embedded weights, or the instance
- *   has too little integrator state. The states and model->time are then
- *   unchanged.
+ *   (see explicitRungeKuttaStep()), has no embedded weights or fewer than 2
+ *   stages, or the instance has too little integrator state. The states and
+ *   model->time are then unchanged.
  */
 simStatus embeddedRungeKuttaStep(modelInstance* model, const butcherTableau* tableau, double hMax, double* hTaken);
 

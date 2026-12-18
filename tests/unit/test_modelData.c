@@ -785,6 +785,95 @@ void test_modelDataLayoutHash_tellsTheNumberOfAlgebraicVariablesApart(void) {
     TEST_ASSERT_NOT_EQUAL_UINT32(modelDataLayoutHash(&WITH_ALGEBRAICS), modelDataLayoutHash(&fewer));
 }
 
+/***************************************************
+ * normalizeModelData(): bools of damaged or crafted model data
+ ***************************************************/
+
+/* Writes a byte into every byte of a bool, as damaged or crafted bytes of a
+   serialized FMU state could. The bool is never loaded as a bool afterwards:
+   a value other than 0 or 1 would be undefined behavior to read */
+static void corrupt(void* boolean, unsigned char byte) {
+    memset(boolean, byte, sizeof(bool));
+}
+
+/* The bytes of a bool are those of the expected value */
+static void assertBoolIs(bool expected, const void* boolean) {
+    TEST_ASSERT_EQUAL_MEMORY(&expected, boolean, sizeof(bool));
+}
+
+void test_normalizeModelData_makesEveryBoolVariableTrueOrFalse(void) {
+    Params* p = model->params;
+    Inputs* in = model->inputs;
+    Locals* locals = model->locals;
+    corrupt(&p->enabled, 0x02);
+    corrupt(&in->reset, 0xFF);
+    corrupt(&locals->saturated, 0x00);
+    corrupt(&model->hasInitialGuess, 0x80);
+
+    normalizeModelData(model);
+
+    assertBoolIs(true, &p->enabled);
+    assertBoolIs(true, &in->reset);
+    assertBoolIs(false, &locals->saturated);
+    assertBoolIs(true, &model->hasInitialGuess);
+}
+
+void test_normalizeModelData_keepsTheInternals(void) {
+    /* their layout belongs to the model: a bool of the internals is taken
+       as it is */
+    Internals* internals = model->internals;
+    corrupt(&internals->flag, 0x02);
+    unsigned char expected[sizeof(bool)];
+    memset(expected, 0x02, sizeof(expected));
+
+    normalizeModelData(model);
+
+    TEST_ASSERT_EQUAL_MEMORY(expected, &internals->flag, sizeof(bool));
+    corrupt(&internals->flag, 0x00);  /* nothing reads it, but leave it valid */
+}
+
+void test_normalizeModelData_coversTheDiscreteStatesAndTheFlagsOfTheEngine(void) {
+    modelInstance* m = newModel(&WITH_EVENT_INDICATORS);
+    DiscreteStates* xd = m->discreteStates;
+    DiscreteStates* guess = m->discreteInitialGuess;
+    corrupt(&xd->armed, 0x02);
+    corrupt(&guess->armed, 0xFF);
+    corrupt(&m->hasSampleIndex, 0x40);
+    corrupt(&m->eventIndicatorReference[0], 0x02);
+    corrupt(&m->eventIndicatorReference[1], 0x00);
+    corrupt(&m->eventIndicatorReference[2], 0x01);
+    corrupt(&m->hasEventIndicatorReference, 0xFE);
+
+    normalizeModelData(m);
+
+    assertBoolIs(true, &xd->armed);
+    assertBoolIs(true, &guess->armed);
+    assertBoolIs(true, &m->hasSampleIndex);
+    assertBoolIs(true, &m->eventIndicatorReference[0]);
+    assertBoolIs(false, &m->eventIndicatorReference[1]);
+    assertBoolIs(true, &m->eventIndicatorReference[2]);
+    assertBoolIs(true, &m->hasEventIndicatorReference);
+
+    freeModel(m);
+}
+
+void test_normalizeModelData_keepsValidData(void) {
+    changeEverything(model);
+    saveModelData(model, buffer);
+
+    normalizeModelData(model);
+
+    void* after = malloc(modelDataSize(&DEFINITION));
+    TEST_ASSERT_NOT_NULL(after);
+    saveModelData(model, after);
+    TEST_ASSERT_EQUAL_MEMORY(buffer, after, modelDataSize(&DEFINITION));
+    free(after);
+}
+
+void test_normalizeModelData_handlesNull(void) {
+    normalizeModelData(NULL);
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -826,6 +915,11 @@ int main(void) {
     RUN_TEST(test_newModel_takesTheNominalOfEveryAlgebraicVariable);
     RUN_TEST(test_modelVariableAddress_findsTheAlgebraicVariables);
     RUN_TEST(test_modelDataLayoutHash_tellsTheNumberOfAlgebraicVariablesApart);
+    RUN_TEST(test_normalizeModelData_makesEveryBoolVariableTrueOrFalse);
+    RUN_TEST(test_normalizeModelData_keepsTheInternals);
+    RUN_TEST(test_normalizeModelData_coversTheDiscreteStatesAndTheFlagsOfTheEngine);
+    RUN_TEST(test_normalizeModelData_keepsValidData);
+    RUN_TEST(test_normalizeModelData_handlesNull);
 
     return UNITY_END();
 }

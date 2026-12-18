@@ -849,6 +849,63 @@ void restoreModelData(modelInstance* model, const void* buffer)
     copyModelData(model, (char*)buffer, false);
 }
 
+/* A bool whose bytes may hold anything: true if any byte is set. The bytes
+   are read as unsigned char, so no bool with an invalid value is loaded */
+static void normalizeBool(void* address)
+{
+    const unsigned char* bytes = address;
+    bool isSet = false;
+    for (size_t k = 0; k < sizeof(bool); k++) {
+        isSet = isSet || bytes[k] != 0;
+    }
+    *(bool*)address = isSet;
+}
+
+/**
+ * Implementation notes for normalizeModelData():
+ * - Covers every bool and string that copyModelData() restores, except
+ *   those in the internals and the state of the integrator. A bool discrete
+ *   state also has its initial guess, at the same offset of
+ *   discreteInitialGuess
+ * - The flags of the sample clock and of the event indicators are restored
+ *   only if the model has them, and so normalized under the same conditions
+ * - Like modelSetString(), it writes only into a string of MODEL_STRING_SIZE
+ *   bytes: a field of another size (e.g. a char*, which the build refuses)
+ *   holds no text
+ */
+void normalizeModelData(modelInstance* model)
+{
+    if (!model) {
+        return;
+    }
+
+    const modelDefinition* def = model->def;
+
+    for (size_t k = 0; k < def->numberOfVariables; k++) {
+        const modelVariable* variable = &def->variables[k];
+        char* address = modelVariableAddress(model, k);
+        if (variable->type == VAR_STRING && variable->size == MODEL_STRING_SIZE) {
+            address[MODEL_STRING_SIZE - 1] = '\0';
+        } else if (variable->type == VAR_BOOLEAN) {
+            normalizeBool(address);
+            if (variable->role == VAR_DISCRETE_STATE) {
+                normalizeBool((char*)model->discreteInitialGuess + variable->offset);
+            }
+        }
+    }
+
+    normalizeBool(&model->hasInitialGuess);
+    if (sampleClockSize(def) > 0) {
+        normalizeBool(&model->hasSampleIndex);
+    }
+    if (eventReferenceSize(def) > 0) {
+        for (size_t i = 0; i < def->numberOfEventIndicators; i++) {
+            normalizeBool(&model->eventIndicatorReference[i]);
+        }
+        normalizeBool(&model->hasEventIndicatorReference);
+    }
+}
+
 /**
  * Implementation notes for modelSetResourcePath():
  * - The new path is copied before the old one is freed, so path may be the

@@ -237,6 +237,46 @@ void test_strings_arePartOfTheModelData(void)
     TEST_ASSERT_EQUAL_STRING("a.csv", p->file);
 }
 
+void test_normalizeModelData_endsEveryStringWithinItsField(void)
+{
+    /* damaged or crafted model data: the fields filled to their end, without '\0' */
+    memset(p->file, 'x', MODEL_STRING_SIZE);
+    memset(p->label, 'y', MODEL_STRING_SIZE);
+
+    normalizeModelData(model);
+
+    TEST_ASSERT_EQUAL_size_t(LONGEST, strlen(p->file));
+    TEST_ASSERT_EQUAL_size_t(LONGEST, strlen(p->label));
+    TEST_ASSERT_EQUAL_CHAR('x', p->file[LONGEST - 1]);
+    TEST_ASSERT_EQUAL_DOUBLE(2.0, p->gain);  /* the field between them is kept */
+}
+
+void test_normalizeModelData_keepsAStringThatEndsInItsField(void)
+{
+    TEST_ASSERT_TRUE(modelSetString(model, LABEL, "abc"));
+
+    normalizeModelData(model);
+
+    TEST_ASSERT_EQUAL_STRING("abc", p->label);
+    TEST_ASSERT_EQUAL_STRING("table.csv", p->file);
+}
+
+void test_normalizeModelData_neverWritesAStringOfAnotherSize(void)
+{
+    /* like modelSetString(): a char* holds no text, and its bytes are a pointer */
+    modelInstance* pointerModel = newModel(&POINTER_DEFINITION);
+    TEST_ASSERT_NOT_NULL(pointerModel);
+    PointerParams* pp = pointerModel->params;
+    static char pointee[] = "x";
+    pp->text = pointee;
+
+    normalizeModelData(pointerModel);
+
+    TEST_ASSERT_EQUAL_PTR(pointee, pp->text);
+    pp->text = NULL;
+    freeModel(pointerModel);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -259,5 +299,8 @@ int main(void)
     RUN_TEST(test_modelSetString_acceptsAnOverlappingText);
     RUN_TEST(test_modelSetString_neverWritesAStringOfAnotherSize);
     RUN_TEST(test_strings_arePartOfTheModelData);
+    RUN_TEST(test_normalizeModelData_endsEveryStringWithinItsField);
+    RUN_TEST(test_normalizeModelData_keepsAStringThatEndsInItsField);
+    RUN_TEST(test_normalizeModelData_neverWritesAStringOfAnotherSize);
     return UNITY_END();
 }

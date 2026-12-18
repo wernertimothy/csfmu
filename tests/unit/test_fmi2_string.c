@@ -337,6 +337,48 @@ void test_serializedFmuState_restoresTheTexts(void)
     free(bytes);
 }
 
+void test_craftedSerializedFmuState_cannotMakeATextRunPastItsField(void)
+{
+    /* The header of serialized bytes is checked, the model data behind it
+       cannot be: a text without its '\0' must still end within its field */
+    initializeFmu();
+    static const char MARKER[] = "the label before the bytes are changed";
+    TEST_ASSERT_EQUAL_INT(fmi2OK, setString("label", MARKER));
+
+    fmi2FMUstate state = NULL;
+    size_t size = 0;
+    TEST_ASSERT_EQUAL_INT(fmi2OK, fmi2GetFMUstate(fmu, &state));
+    TEST_ASSERT_EQUAL_INT(fmi2OK, fmi2SerializedFMUstateSize(fmu, state, &size));
+    fmi2Byte* bytes = malloc(size);
+    TEST_ASSERT_NOT_NULL(bytes);
+    TEST_ASSERT_EQUAL_INT(fmi2OK, fmi2SerializeFMUstate(fmu, state, bytes, size));
+    TEST_ASSERT_EQUAL_INT(fmi2OK, fmi2FreeFMUstate(fmu, &state));
+
+    /* the field of the label starts with its text; fill all of it */
+    size_t position = 0;
+    while (position + MODEL_STRING_SIZE <= size && memcmp(bytes + position, MARKER, sizeof(MARKER)) != 0) {
+        position++;
+    }
+    TEST_ASSERT_TRUE_MESSAGE(position + MODEL_STRING_SIZE <= size, "the label is in the bytes");
+    memset(bytes + position, 'x', MODEL_STRING_SIZE);
+
+    fmi2FMUstate restored = NULL;
+    TEST_ASSERT_EQUAL_INT(fmi2OK, fmi2DeSerializeFMUstate(fmu, bytes, size, &restored));
+    TEST_ASSERT_EQUAL_INT(fmi2OK, fmi2SetFMUstate(fmu, restored));
+    TEST_ASSERT_EQUAL_INT(fmi2OK, fmi2FreeFMUstate(fmu, &restored));
+    free(bytes);
+
+    TEST_ASSERT_EQUAL_size_t(LONGEST, strlen(getString("label")));
+    TEST_ASSERT_EQUAL_CHAR('x', getString("label")[0]);
+
+    /* the equations see the text as it reads */
+    TEST_ASSERT_EQUAL_INT(fmi2OK, fmi2DoStep(fmu, 0.0, STEP_SIZE, fmi2False));
+    fmi2ValueReference r = vr("label_length");
+    fmi2Integer length = -1;
+    TEST_ASSERT_EQUAL_INT(fmi2OK, fmi2GetInteger(fmu, &r, 1, &length));
+    TEST_ASSERT_EQUAL_INT(LONGEST, length);
+}
+
 void test_reset_restoresTheStartTexts(void)
 {
     initializeFmu();
@@ -388,6 +430,7 @@ int main(void)
     RUN_TEST(test_returnedPointer_staysTheSame_andCanBePassedBack);
     RUN_TEST(test_fmuState_restoresTheTexts);
     RUN_TEST(test_serializedFmuState_restoresTheTexts);
+    RUN_TEST(test_craftedSerializedFmuState_cannotMakeATextRunPastItsField);
     RUN_TEST(test_reset_restoresTheStartTexts);
     RUN_TEST(test_string_cannotBeAccessedAsReal);
     RUN_TEST(test_real_cannotBeAccessedAsString);
