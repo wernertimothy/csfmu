@@ -60,3 +60,5 @@ printf("%llu evaluations in %llu steps\n", (unsigned long long)step->derivatives
 - On the slow branches a communication step is one integration step of 4 evaluations: the state equation at the start of the step and in the 3 stages of `ROS34PW2`. The Jacobian and the time derivative cost none, because the model provides them.
 - Around a fast jump the steps get short. The step from 806 to 807 s takes 145 integration steps and 4 rejected attempts, 592 evaluations.
 - At `fmi2Terminate`: 6527 steps, 25 rejected attempts, 26184 evaluations, which is 4.01 per step. The largest step took 1067 integration steps. That is why a method with step-size control does not suit a fixed real-time frame: its cost follows the solution.
+
+The [example of the model](../examples/van_der_pol/) reads these lines with fmpy and shows in its movie the mean step of every communication step, next to the step an explicit method could take.

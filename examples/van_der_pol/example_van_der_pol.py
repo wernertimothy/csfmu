@@ -17,7 +17,9 @@ and shows both as one movie, each over two of its periods:
   2.8 / rho(J), with rho(J) the spectral radius of the Jacobian, about the
   stability limit of RUNGE_KUTTA_4. The FMU integrates with ROS34PW2, whose
   steps are not limited by stability, only by the tolerance and by
-  maxStepSize = 1.
+  maxStepSize = 1. The green curve is the mean step it took in each
+  communication step of 1 s: 1 s over the number of its steps, which the FMU
+  logs in its log category logStatistics.
 
 System equations:
     dx1/dt = x2
@@ -31,8 +33,9 @@ Parameter: mu = 1 (fixed; set to 1000 here before the initialization)
 Initial state: x1 = 2, x2 = 0 (set to other starts here for mu = 1)
 
 The periods are 6.6633 for mu = 1 and 1614.40 for mu = 1000 (SciPy's Radau at
-rtol = 1e-9). The script measures both, and how many steps an explicit method
-would need per period.
+rtol = 1e-9). The script measures both, how many steps an explicit method
+would need per period, and from the log of the FMU how many steps ROS34PW2
+takes in every communication step.
 
 Usage:
     uv run python examples/van_der_pol/example_van_der_pol.py
@@ -43,6 +46,7 @@ else, other formats (e.g. .mp4) need ffmpeg.
 """
 
 import argparse
+import re
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -99,9 +103,12 @@ for var in model_description.modelVariables:
     )
 
 
-def simulate(mu: float, stop_time: float, output_interval: float, start=None):
+def simulate(
+    mu: float, stop_time: float, output_interval: float, start=None, logger=None
+):
     """Simulate with the fixed parameter mu (and a start of the states), both
-    set before the initialization."""
+    set before the initialization. With a logger, the FMU logs in all its
+    categories, and the logger receives every message."""
     start_values = {"mu": mu}
     if start is not None:
         start_values.update({"x1": start[0], "x2": start[1]})
@@ -111,8 +118,28 @@ def simulate(mu: float, stop_time: float, output_interval: float, start=None):
         output_interval=output_interval,
         output=["y1", "y2"],
         start_values=start_values,
+        debug_logging=logger is not None,
+        logger=logger,
     )
     return result["time"], result["y1"], result["y2"]
+
+
+# The cost of every communication step, from the log category logStatistics:
+# fmi2DoStep logs "Step from a to b: steps=... derivatives=... ...", and
+# fmi2Terminate the total and the largest counts of one communication step
+statistics_lines: list[str] = []
+
+
+def keep_statistics(component, instance_name, status, category, message):
+    """Logger of the FMU: keeps the messages of the category logStatistics
+    (fmpy's logger proxy hands them over formatted, as bytes)."""
+    if category == b"logStatistics":
+        statistics_lines.append(message.decode("utf-8"))
+
+
+def counts(line: str) -> dict[str, int]:
+    """The counts of a logStatistics line, by name."""
+    return {name: int(value) for name, value in re.findall(r"(\w+)=(\d+)", line)}
 
 
 def spectral_radius(mu: float, x1: np.ndarray, x2: np.ndarray) -> np.ndarray:
@@ -166,7 +193,9 @@ for label, start in STARTS_1.items():
 
 # ── mu = 1000: stiff ─────────────────────────────────────────────────────────
 
-time, x1, x2 = simulate(MU, STOP_TIME, OUTPUT_INTERVAL)
+# The last simulation of the script: fmpy's logger proxy keeps pointing at
+# its logger, which would receive the messages of a later FMU too
+time, x1, x2 = simulate(MU, STOP_TIME, OUTPUT_INTERVAL, logger=keep_statistics)
 lienard_y = x1 - x1**3 / 3.0 - x2 / MU
 rho = spectral_radius(MU, x1, x2)
 explicit_step = RK4_STABILITY_LIMIT / rho
@@ -179,6 +208,27 @@ print(
     f"{explicit_steps_per_period(time, x1, rho):.2e} explicit steps per period"
 )
 
+# The steps of ROS34PW2 in every communication step, from the log of the FMU
+step_lines = [line for line in statistics_lines if line.startswith("Step from")]
+assert len(step_lines) == len(time) - 1, "one logStatistics line per fmi2DoStep"
+steps = np.array([counts(line)["steps"] for line in step_lines])
+evaluations = np.array([counts(line)["derivatives"] for line in step_lines])
+mean_step = OUTPUT_INTERVAL / steps  # of communication step k, from time[k]
+steps_so_far = np.concatenate([[0], np.cumsum(steps)])  # at each communication point
+evaluations_so_far = np.concatenate([[0], np.cumsum(evaluations)])
+
+single = int(np.sum((steps == 1) & (evaluations == 4)))
+largest = int(np.argmax(steps))
+print(
+    f"mu = 1000: {single} of {len(steps)} communication steps are one step of 4 "
+    f"evaluations; the first takes {steps[0]} steps, the largest, from "
+    f"{time[largest]:.0f} to {time[largest + 1]:.0f} s, {steps[largest]} steps "
+    f"and {evaluations[largest]} evaluations, a mean step of "
+    f"{mean_step[largest]:.1e} s"
+)
+for line in statistics_lines[len(step_lines) :]:
+    print(f"  fmi2Terminate: {line}")
+
 # Every frame shows both mu at the same fraction of their two periods
 fractions = np.linspace(0.0, 1.0, FRAMES)
 index_1 = np.minimum(
@@ -188,6 +238,18 @@ index_1 = np.minimum(
 index = np.minimum(
     np.round(fractions * PERIODS_SHOWN * PERIOD / OUTPUT_INTERVAL).astype(int),
     len(time) - 1,
+)
+
+# Over the two periods of the movie: both methods take 4 evaluations per step
+# (RUNGE_KUTTA_4, and ROS34PW2 with the Jacobian of the model), so the steps
+# compare their cost
+end = index[-1]
+print(
+    f"mu = 1000: over two periods ROS34PW2 takes {steps_so_far[end]} steps and "
+    f"{evaluations_so_far[end]} evaluations, an explicit method at least "
+    f"{explicit_steps_so_far[end]:.3g} steps, "
+    f"{4.0 * explicit_steps_so_far[end] / evaluations_so_far[end]:.0f} times the "
+    "evaluations"
 )
 
 # ── Animation ────────────────────────────────────────────────────────────────
@@ -254,7 +316,8 @@ plane_text = ax.text(
     0.03, 0.97, "", transform=ax.transAxes, fontsize=10, va="top", family="monospace"
 )
 
-# Bottom right: mu = 1000, the step an explicit method could take, against maxStepSize
+# Bottom right: mu = 1000, the step an explicit method could take, against the
+# mean step ROS34PW2 took in each communication step (from logStatistics)
 ax = ax_step
 ax.set_yscale("log")
 ax.set_xlim(0.0, PERIODS_SHOWN * PERIOD)
@@ -263,9 +326,9 @@ ax.set_xlabel("t [s]")
 ax.set_ylabel("step size [s]")
 ax.set_title(f"μ = {MU:g}: stiff")
 ax.grid(True, which="both", alpha=0.3)
-ax.axhline(MAX_STEP_SIZE, color="tab:green", linewidth=1.5)
+ax.axhline(MAX_STEP_SIZE, color="tab:green", linewidth=0.8, linestyle=":", alpha=0.6)
 ax.annotate(
-    "ROS34PW2: up to maxStepSize = 1",
+    "ROS34PW2: mean step in each communication step",
     (PERIODS_SHOWN * PERIOD, MAX_STEP_SIZE),
     xytext=(-6, 4),
     textcoords="offset points",
@@ -283,8 +346,11 @@ ax.annotate(
     color="tab:orange",
 )
 (step_trail,) = ax.plot([], [], color="tab:orange", linewidth=1.5)
+(mean_step_trail,) = ax.plot(
+    [], [], color="tab:green", linewidth=1.5, drawstyle="steps-post"
+)
 steps_text = ax.text(
-    0.02, 0.92, "", transform=ax.transAxes, fontsize=10, va="top", family="monospace"
+    0.02, 0.97, "", transform=ax.transAxes, fontsize=10, va="top", family="monospace"
 )
 
 animated = [
@@ -297,6 +363,7 @@ animated = [
     plane_marker,
     plane_text,
     step_trail,
+    mean_step_trail,
     steps_text,
 ]
 
@@ -326,7 +393,15 @@ def update(frame):
     plane_text.set_text(f"t = {time[i]:6.0f} s")
 
     step_trail.set_data(time[: i + 1], explicit_step[: i + 1])
-    steps_text.set_text(f"explicit steps so far: {explicit_steps_so_far[i]:9.3g}")
+    # the communication steps completed by time[i]; the last point repeats the
+    # last value, so that the line ends at time[i]
+    mean_step_trail.set_data(
+        time[: i + 1] if i else [], np.append(mean_step[:i], mean_step[i - 1 : i])
+    )
+    steps_text.set_text(
+        f"ROS34PW2 steps so far: {steps_so_far[i]:9d}\n"
+        f"explicit steps so far: {explicit_steps_so_far[i]:9.3g}"
+    )
     return animated
 
 
