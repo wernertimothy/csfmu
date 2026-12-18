@@ -32,6 +32,7 @@
 #include "model.h"
 #include "integrator.h"
 #include "simulation.h"
+#include "evaluate.h"
 
 #define MU     1000.0
 #define PERIOD 1614.40
@@ -156,18 +157,32 @@ void test_stiffMethod_completesAPeriod_inFewerThan10000Steps(void)
     TEST_ASSERT_TRUE(isfinite(model->states[0]) && isfinite(model->states[1]));
     TEST_ASSERT_TRUE(steps >= 1615);
     TEST_ASSERT_TRUE_MESSAGE(steps < 10000, "too many steps for one period");
+
+    /* The core counts the same steps and evaluations */
+    TEST_ASSERT_EQUAL_UINT64((uint64_t)steps, model->statistics.lastCall.steps);
+    TEST_ASSERT_EQUAL_UINT64((uint64_t)evaluations, model->statistics.lastCall.derivatives);
 }
 
-/* The stiff model with another integrator and maxStepSize (static: the
-   model keeps a pointer to it until it is freed) */
-static void useIntegrator(const integratorDef* integrator, double maxStepSize)
+/* The stiff model with another integrator, maxStepSize, Jacobian and time
+   derivative (static: the model keeps a pointer to it until it is freed) */
+static void useMethod(const integratorDef* integrator, double maxStepSize, jacobianFn jacobian,
+                      timeDerivativeFn timeDerivative)
 {
     static modelDefinition definition;
     freeModel(model);
     definition = STIFF;
     definition.integrator = integrator;
     definition.maxStepSize = maxStepSize;
+    definition.getJacobian = jacobian;
+    definition.getTimeDerivative = timeDerivative;
     model = newModel(&definition);
+}
+
+/* ... with the model's Jacobian and the time derivative by a finite
+   difference */
+static void useIntegrator(const integratorDef* integrator, double maxStepSize)
+{
+    useMethod(integrator, maxStepSize, vanDerPolJacobian, NULL);
 }
 
 /* x1 at t = CHECK_TIME, on the slow branch before the first jump (at about
@@ -201,23 +216,32 @@ void test_fixedStepStiffMethods_costTheSameInEveryStep(void)
 {
     /* Communication steps of maxStepSize, so every call is one step, through
      * the slow branches and the jumps alike: f at the start, df/dt by a
-     * finite difference in time (the Jacobian is the model's), and three
-     * stages for ROS34PW2_FIXED */
+     * finite difference in time (with the model's Jacobian), and three
+     * stages for ROS34PW2_FIXED. With the Jacobian by finite differences and
+     * zeroTimeDerivative instead, the linearly implicit Euler method takes
+     * f at the start and one evaluation per state, 1 + nx = 3. The core
+     * counts the same evaluations, and one step, one Jacobian and one LU
+     * decomposition per call */
     static const struct {
         const integratorDef* integrator;
+        jacobianFn jacobian;
+        timeDerivativeFn timeDerivative;
         long perStep;
     } CASES[] = {
-        { &LINEARLY_IMPLICIT_EULER, 2 },
-        { &ROS34PW2_FIXED, 5 },
+        { &LINEARLY_IMPLICIT_EULER, vanDerPolJacobian, NULL, 2 },
+        { &ROS34PW2_FIXED, vanDerPolJacobian, NULL, 5 },
+        { &LINEARLY_IMPLICIT_EULER, NULL, zeroTimeDerivative, 3 },
     };
     for (size_t i = 0; i < ARRAY_LEN(CASES); i++) {
-        useIntegrator(CASES[i].integrator, 0.01);
+        useMethod(CASES[i].integrator, 0.01, CASES[i].jacobian, CASES[i].timeDerivative);
         long calls = (long)(PERIOD / 0.01);
         long other = 0;
         for (long k = 0; k < calls; k++) {
             evaluations = 0;
             TEST_ASSERT_EQUAL_INT_MESSAGE(SIM_OK, simulateTo(model, (double)(k + 1) * 0.01), model->message);
-            other += (evaluations != CASES[i].perStep);
+            const modelCounts* call = &model->statistics.lastCall;
+            other += (evaluations != CASES[i].perStep) || (call->derivatives != (uint64_t)evaluations) ||
+                     (call->steps != 1) || (call->jacobians != 1) || (call->decompositions != 1);
         }
         TEST_ASSERT_EQUAL_INT_MESSAGE(0, other, CASES[i].integrator->name);
     }
@@ -254,6 +278,34 @@ void test_fixedStepStiffMethods_getMoreAccurateWithAShorterStep(void)
     }
 }
 
+void test_ros34pw2_takesFourEvaluationsPerStep_withTheModelsJacobianAndZeroTimeDerivative(void)
+{
+    /* Calls of 1 s over 0 to 3000 s, as an FMU with communication steps of
+     * maxStepSize: a step evaluates f at its start (the method is not first
+     * same as last) and in 3 stages per attempt, the Jacobian once and the LU
+     * decomposition once per attempt. The first call also evaluates f once
+     * for the starting step size; later calls start from the step-size guess
+     * of the one before. So the evaluations per step are 4 plus 3 per
+     * rejected attempt */
+    useMethod(&ROS34PW2, 1.0, vanDerPolJacobian, zeroTimeDerivative);
+    for (int k = 0; k < 3000; k++) {
+        TEST_ASSERT_EQUAL_INT_MESSAGE(SIM_OK, simulateTo(model, (double)(k + 1)), model->message);
+    }
+
+    const modelCounts* total = &model->statistics.total;
+    char message[200];
+    snprintf(message, sizeof(message), "%llu steps, %llu rejected, %llu evaluations: %.4f per step",
+             (unsigned long long)total->steps, (unsigned long long)total->rejectedSteps,
+             (unsigned long long)total->derivatives, (double)total->derivatives / (double)total->steps);
+    TEST_MESSAGE(message);
+
+    TEST_ASSERT_EQUAL_UINT64_MESSAGE(4 * total->steps + 3 * total->rejectedSteps + 1, total->derivatives, message);
+    TEST_ASSERT_EQUAL_UINT64_MESSAGE(total->steps, total->jacobians, message);
+    TEST_ASSERT_EQUAL_UINT64_MESSAGE(total->steps + total->rejectedSteps, total->decompositions, message);
+    double perStep = (double)total->derivatives / (double)total->steps;
+    TEST_ASSERT_TRUE_MESSAGE(perStep >= 4.0 && perStep <= 4.02, message);
+}
+
 // ============ Test Runner ============
 
 int main(void)
@@ -265,6 +317,7 @@ int main(void)
     RUN_TEST(test_fixedStepStiffMethods_completeAPeriod_whereRungeKutta4AtTheSameStepDiscards);
     RUN_TEST(test_fixedStepStiffMethods_costTheSameInEveryStep);
     RUN_TEST(test_fixedStepStiffMethods_getMoreAccurateWithAShorterStep);
+    RUN_TEST(test_ros34pw2_takesFourEvaluationsPerStep_withTheModelsJacobianAndZeroTimeDerivative);
 
     return UNITY_END();
 }

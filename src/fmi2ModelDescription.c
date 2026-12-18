@@ -1205,6 +1205,7 @@ static void writeModelDescription(FILE* file, const modelDefinition* def)
           "        <Category name=\"logStatusWarning\" description=\"A function returned fmi2Warning or fmi2Discard\"/>\n"
           "        <Category name=\"logStatusError\" description=\"A function returned fmi2Error\"/>\n"
           "        <Category name=\"logFmi2Call\" description=\"Successful calls of fmi2GetXXX, fmi2SetXXX and fmi2DoStep\"/>\n"
+          "        <Category name=\"logStatistics\" description=\"The cost of every fmi2DoStep (evaluations, steps, Jacobians, decompositions, iterations, location trials), and its total at fmi2Terminate\"/>\n"
           "    </LogCategories>\n\n", file);
 
     /* Default experiment (the settings the model suggests, if any) */

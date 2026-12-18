@@ -269,3 +269,39 @@ def set_debug_logging(fmu, categories: list[str], logging_on: bool = True) -> in
     names = (ctypes.c_char_p * len(categories))(*(c.encode() for c in categories))
     logging = fmpy.fmi2.fmi2True if logging_on else fmpy.fmi2.fmi2False
     return fmu.fmi2SetDebugLogging(fmu.component, logging, len(categories), names)
+
+
+# The counts of the work in a logStatistics message, in the order the FMU
+# writes them (see modelCounts in include/model.h)
+COUNT_NAMES = (
+    "derivatives",
+    "jacobians",
+    "decompositions",
+    "steps",
+    "rejectedSteps",
+    "newtonIterations",
+    "locationTrials",
+    "residuals",
+    "algebraicIterations",
+    "dampedTrials",
+)
+
+
+def parse_counts(message: str) -> tuple[str, dict[str, int]]:
+    """Split a logStatistics message "what: name=value ..." into what and the counts.
+
+    Every count must be there, in the order of COUNT_NAMES.
+    """
+    what, _, counts = message.partition(": ")
+    pairs = [item.split("=") for item in counts.split()]
+    assert [name for name, _ in pairs] == list(COUNT_NAMES), message
+    return what, {name: int(value) for name, value in pairs}
+
+
+def logged_counts(log: list) -> list[tuple[str, dict[str, int]]]:
+    """The logStatistics messages of a log of (status, category, message), parsed."""
+    return [
+        parse_counts(message)
+        for _, category, message in log
+        if category == "logStatistics"
+    ]

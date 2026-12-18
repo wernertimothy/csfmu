@@ -92,7 +92,8 @@ typedef enum {
     logStatusWarning = 1 << 1,  /* A function returned fmi2Warning or fmi2Discard */
     logStatusError   = 1 << 2,  /* A function returned fmi2Error */
     logFmi2Call      = 1 << 3,  /* Successful calls of frequently used functions */
-    logAll           = (1 << 4) - 1
+    logStatistics    = 1 << 4,  /* The cost of every fmi2DoStep, and in total at fmi2Terminate */
+    logAll           = (1 << 5) - 1
 } logCategory;
 
 /**
@@ -111,6 +112,7 @@ static const struct {
     { "logStatusWarning", logStatusWarning },
     { "logStatusError",   logStatusError },
     { "logFmi2Call",      logFmi2Call },
+    { "logStatistics",    logStatistics },
 };
 
 #define NUMBER_OF_LOG_CATEGORIES (sizeof(LOG_CATEGORIES) / sizeof(LOG_CATEGORIES[0]))
@@ -296,6 +298,46 @@ static void logCallMessage(const myFMU2* fmu, const char* message, ...)
     va_start(args, message);
     logMessage(fmu, logFmi2Call, fmi2OK, message, args);
     va_end(args);
+}
+
+/**
+ * Log the cost of the simulation
+ */
+static void logStatisticsMessage(const myFMU2* fmu, const char* message, ...)
+{
+    va_list args;
+    va_start(args, message);
+    logMessage(fmu, logStatistics, fmi2OK, message, args);
+    va_end(args);
+}
+
+/**
+ * Log a set of counts of the work (see modelStatistics in model.h) as
+ * "what: name=value ...", every counter by the name of its field in the
+ * order of the struct, so that a master can parse the line
+ *
+ * Implementation notes:
+ * - %llu with a cast: uint64_t is unsigned long on some platforms and
+ *   unsigned long long on others, and %llu is understood by every compiler
+ *   csfmu supports (PRIu64 needs <inttypes.h> for one format)
+ */
+static void logCounts(const myFMU2* fmu, const char* what, const modelCounts* counts)
+{
+    logStatisticsMessage(fmu,
+                         "%s: derivatives=%llu jacobians=%llu decompositions=%llu steps=%llu rejectedSteps=%llu "
+                         "newtonIterations=%llu locationTrials=%llu residuals=%llu algebraicIterations=%llu "
+                         "dampedTrials=%llu",
+                         what,
+                         (unsigned long long)counts->derivatives,
+                         (unsigned long long)counts->jacobians,
+                         (unsigned long long)counts->decompositions,
+                         (unsigned long long)counts->steps,
+                         (unsigned long long)counts->rejectedSteps,
+                         (unsigned long long)counts->newtonIterations,
+                         (unsigned long long)counts->locationTrials,
+                         (unsigned long long)counts->residuals,
+                         (unsigned long long)counts->algebraicIterations,
+                         (unsigned long long)counts->dampedTrials);
 }
 
 /**
@@ -905,6 +947,8 @@ fmi2Status fmi2SetupExperiment(
  * - logStatusWarning: a function returned fmi2Warning or fmi2Discard
  * - logStatusError: a function returned fmi2Error
  * - logFmi2Call: successful calls of fmi2GetXXX, fmi2SetXXX and fmi2DoStep
+ * - logStatistics: the cost of every fmi2DoStep, and at fmi2Terminate the
+ *   total and the largest of one step
  * - logAll: all of the above
  *
  * Every category is a switch of its own. FMI 2.0.5, section 2.1.5: "If
@@ -1649,6 +1693,10 @@ static void clearInputDerivatives(myFMU2* fmu)
  * - The step ends exactly at currentCommunicationPoint + communicationStepSize,
  *   so rounding errors do not accumulate over the steps, and the outputs are
  *   evaluated exactly at the communication point
+ * - The cost of the step (model->statistics.lastCall) is logged in
+ *   logStatistics after simulateTo(), whatever its result; a call refused
+ *   before it (the clock, the step size, the stop time) did no work and
+ *   logs none
  *
  * Results of simulateTo():
  * - SIM_OK: fmi2OK, or fmi2Warning after a clock difference
@@ -1733,6 +1781,15 @@ fmi2Status fmi2DoStep(
     }
     clearInputDerivatives(myfmu2);
 
+    /* The cost of the step, whatever its result: a failed step did its work
+       too */
+    if (myfmu2->logLevel & logStatistics) {
+        char what[96];
+        snprintf(what, sizeof(what), "Step from %.16g to %.16g", currentCommunicationPoint,
+                 nextCommunicationPoint);
+        logCounts(myfmu2, what, &model->statistics.lastCall);
+    }
+
     if (result == SIM_ERROR) {
         /* The model is left as simulateTo() left it (for diagnosis); the
            outputs are marked stale, so that values read in the error state
@@ -1779,6 +1836,11 @@ fmi2Status fmi2CancelStep(fmi2Component c)
  *
  * Signals that the simulation is ending. No resources are freed
  * (that happens in fmi2FreeInstance).
+ *
+ * Implementation notes:
+ * - Logs the counts of the work in logStatistics (see modelStatistics in
+ *   model.h): the total since fmi2Instantiate or fmi2Reset, the work outside
+ *   fmi2DoStep included, and each count's largest value in one fmi2DoStep
  */
 fmi2Status fmi2Terminate(fmi2Component c)
 {
@@ -1788,6 +1850,11 @@ fmi2Status fmi2Terminate(fmi2Component c)
     }
 
     /* Nothing to cleanup here (done in fmi2FreeInstance) */
+
+    /* The cost of the whole simulation, and the largest of one step: the
+       frame a real-time master must budget for */
+    logCounts(myfmu2, "Total", &myfmu2->model->statistics.total);
+    logCounts(myfmu2, "Largest in one step", &myfmu2->model->statistics.maximum);
 
     /* Transition state */
     myfmu2->state = stateTerminated;
@@ -1805,8 +1872,8 @@ fmi2Status fmi2Terminate(fmi2Component c)
  *
  * Implementation notes:
  * - Resets the experiment (start time 0.0, no stop time)
- * - Resets the time to 0.0 and all model variables to their start values
- *   (see resetModel())
+ * - Resets the time to 0.0 and all model variables to their start values,
+ *   and starts the counts of the work again (see resetModel())
  * - Preserves instance identity (name, callbacks, log level)
  * - Can be called from any state and is the way out of the error state
  */

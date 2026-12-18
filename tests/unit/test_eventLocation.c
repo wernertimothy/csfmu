@@ -181,6 +181,9 @@ static int locate(indicatorShape shape, double t0)
     TEST_ASSERT_EQUAL_INT(SIM_OK, simulateTo(model, FRAME_END));
     TEST_ASSERT_EQUAL_INT(1, eventCount);
     TEST_ASSERT_EQUAL_DOUBLE(FRAME_END, model->time);
+
+    /* The core counts the same trials */
+    TEST_ASSERT_EQUAL_UINT64((uint64_t)(stepsAtTheFrameStart - 1), model->statistics.lastCall.locationTrials);
     return stepsAtTheFrameStart - 1;
 }
 

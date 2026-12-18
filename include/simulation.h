@@ -146,6 +146,11 @@ extern "C" {
  * The model data at the start are saved to model->stepStart, which was
  * allocated with the instance, so nothing is allocated here.
  *
+ * Every call sets model->statistics.lastCall to the work it did and raises
+ * model->statistics.maximum where that is larger (see modelStatistics in
+ * model.h): also a call that fails, whose work was done, and with zero
+ * counts a call that is refused.
+ *
  * The model keeps the time (model->time), so the caller needs no clock of
  * its own. There are two ways to call simulateTo():
  *

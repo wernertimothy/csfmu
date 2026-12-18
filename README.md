@@ -89,6 +89,10 @@ Which systems you can turn into an FMU, and which demo model showcases which fea
 Since you have found your way to this project, you are probably already familiar with what an FMU is.
 If not, go here to read more about [Co-Sim FMUs][].
 
+## The Cost of a Step
+
+How much work every step of the simulation takes (evaluations, integration steps, Jacobians, iterations), and how to read it through FMI or in C, is described in [statistics][].
+
 ## API Reference
 
 To get an overview over the implemented fmi functions, take a look at the reference for [fmi2][].
@@ -107,5 +111,6 @@ And although ~~most~~ some of the code was written by a real human being, it was
 [csfmu cli]: docs/csfmu_cli.md
 [simulation]: docs/csfmu_simulation.md
 [Co-Sim FMUs]: docs/csfmu_coSimFMUs.md
+[statistics]: docs/csfmu_statistics.md
 [fmi2]: docs/csfmu_fmi2Reference.md
 [fmi3]: docs/csfmu_fmi3Reference.md

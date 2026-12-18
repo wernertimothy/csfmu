@@ -338,7 +338,12 @@ def test_switching_a_category_off_keeps_the_others(new_fmu) -> None:
 
     categories = logged_categories_of_a_warning_a_step_and_an_error(fmu, log)
 
-    assert categories == {"logEvents", "logStatusWarning", "logStatusError"}, log
+    assert categories == {
+        "logEvents",
+        "logStatusWarning",
+        "logStatusError",
+        "logStatistics",
+    }, log
 
 
 def test_switching_a_category_on_keeps_the_others(new_fmu) -> None:

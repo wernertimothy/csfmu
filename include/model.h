@@ -760,6 +760,71 @@ typedef struct {
 typedef void (*inputProviderFn)(modelInstance* model, double time, void* context);
 
 /**
+ * @brief Counts of the work of the simulation, one counter per kind of work.
+ *
+ * The counters are raised where the work happens, so they count the methods
+ * a model brings itself as well as the built-in ones (see the integrator
+ * contract in integrator.h). Each counter counts one kind of work:
+ *
+ * - derivatives: evaluations of the state equation f, those of the finite
+ *   differences of the Jacobian and of the time derivative included. With a
+ *   mass matrix, an evaluation at finite states includes the LU
+ *   decomposition of M
+ * - jacobians: Jacobians df/dx, the model's own (getJacobian) or by finite
+ *   differences, whose evaluations of f count in derivatives
+ * - decompositions: LU decompositions of the integrator's matrix, the Newton
+ *   matrix of an implicit stage or the matrix of a Rosenbrock attempt
+ * - steps: integration steps accepted, the steps of the trials of an event
+ *   location included
+ * - rejectedSteps: attempts that the error estimate of an adaptive method
+ *   rejected, those with a stage that could not be evaluated included
+ * - newtonIterations: iterations of Newton's method of the implicit stages
+ * - locationTrials: trials of the location of a state event, each of which
+ *   integrates the step again to a trial time
+ * - residuals: evaluations of the residuals g of the algebraic equations,
+ *   those of the finite differences of dg/dw included
+ * - algebraicIterations: iterations of Newton's method of the algebraic
+ *   equations, each with dg/dw by finite differences and its LU
+ *   decomposition
+ * - dampedTrials: trials of a Newton step of the algebraic equations with a
+ *   damping factor below 1 (the full step is not damped)
+ */
+typedef struct {
+    uint64_t derivatives;
+    uint64_t jacobians;
+    uint64_t decompositions;
+    uint64_t steps;
+    uint64_t rejectedSteps;
+    uint64_t newtonIterations;
+    uint64_t locationTrials;
+    uint64_t residuals;
+    uint64_t algebraicIterations;
+    uint64_t dampedTrials;
+} modelCounts;
+
+/**
+ * @brief The cost of the simulation of an instance, in three sets of counts.
+ *
+ * - total: all the work since newModel() or resetModel(), also that outside
+ *   simulateTo() (the outputs, the derivatives of the outputs, the
+ *   initialization). The counters raise this set only
+ * - lastCall: the work of the last simulateTo() call, the difference of
+ *   total over that call; also of a call that failed (the work was done) and
+ *   zero for a call that was refused
+ * - maximum: each counter's largest value in one simulateTo() call; the
+ *   values of one counter and another may come from different calls
+ *
+ * Not part of the model data: saving or restoring a snapshot (saveModelData(),
+ * restoreModelData()) and the rollback of a failed step leave the counts as
+ * they are. resetModel() zeroes them.
+ */
+typedef struct {
+    modelCounts total;
+    modelCounts lastCall;
+    modelCounts maximum;
+} modelStatistics;
+
+/**
  * @brief Complete model instance structure.
  *
  * Represents a single instance of a dynamical system model, containing:
@@ -799,6 +864,7 @@ typedef void (*inputProviderFn)(modelInstance* model, double time, void* context
  * - An input provider that its caller may install (see inputProviderFn)
  * - A message buffer that explains the last error (see modelError())
  * - The path of the folder with the model's data files (see resourcePath)
+ * - The counts of the work of the simulation (see modelStatistics)
  *
  * Memory layout is managed by newModel() and freeModel().
  *
@@ -982,6 +1048,11 @@ struct modelInstance {
     void* outputDirectionalDerivative;       /**< dy = dh/du * du [def->sizeOfOutputs bytes], an Outputs struct,
                                                   written by getOutputDirectionalDerivative. Work memory like
                                                   inputDirection */
+    modelStatistics statistics;              /**< The counts of the work of the simulation (see modelStatistics).
+                                                  Raised by the core, and by an integrator of a model's own for
+                                                  the work only it knows (see the integrator contract in
+                                                  integrator.h); read-only for every other caller. Zeroed by
+                                                  resetModel(), not part of the model data */
 };
 
 /**
@@ -1015,8 +1086,9 @@ modelInstance* newModel(const modelDefinition* def);
  * pointers from the definition, forgets the initial guesses (see
  * beginInitialization()) of the states, discrete states and algebraic
  * variables, the index of the next sample hit and the
- * reference domains of the event indicators (see simulateTo()) and clears
- * the message. The resource path
+ * reference domains of the event indicators (see simulateTo()), zeroes the
+ * counts of the work (see modelStatistics) and clears the message. The
+ * resource path
  * (see modelSetResourcePath()) is kept: it belongs to the instance, not to
  * a simulation. This function is NULL-safe.
  *

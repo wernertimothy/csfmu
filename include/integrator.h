@@ -29,6 +29,13 @@
  *   as a failed attempt: it restores the states, f and the time of the start
  *   and tries a shorter step, as embeddedRungeKuttaStep() and
  *   rosenbrockStep() do. SIM_ERROR is always returned at once.
+ * - The method counts the work only it knows, in model->statistics.total
+ *   (see modelStatistics in model.h), as the built-in methods do: an
+ *   adaptive method every attempt it rejects (rejectedSteps), an implicit
+ *   one every LU decomposition of its matrix (decompositions) and every
+ *   Newton iteration (newtonIterations). The rest is counted for it:
+ *   evaluateDerivatives() counts the evaluations, evaluateJacobian() the
+ *   Jacobians, simulateTo() the steps taken.
  * - On return the states and model->time are at t + *hTaken. A fixed-step
  *   method takes the whole step: *hTaken = hMax. An adaptive method
  *   (.adaptive = true) takes 0 < *hTaken <= hMax. simulateTo() checks both,

@@ -525,6 +525,7 @@ simStatus embeddedRungeKuttaStep(modelInstance* model, const butcherTableau* tab
         }
 
         /* Rejected: back to the start, try again with a smaller step */
+        model->statistics.total.rejectedSteps++;
         memcpy(model->states, start, nx * sizeof(double));
         memcpy(model->stateDerivatives, firstStage, nx * sizeof(double));
         model->time = t0;
@@ -655,6 +656,7 @@ static simStatus solveImplicitStage(modelInstance* model, size_t stage, size_t s
     memcpy(model->states, explicitPart, nx * sizeof(double));
 
     for (int iteration = 1; iteration <= NEWTON_MAX_ITERATIONS; iteration++) {
+        model->statistics.total.newtonIterations++;
         simStatus status = evaluateJacobian(model);
         if (status != SIM_OK) {
             return status;
@@ -666,6 +668,7 @@ static simStatus solveImplicitStage(modelInstance* model, size_t stage, size_t s
             }
             increment[i] = explicitPart[i] + factor * model->stateDerivatives[i] - model->states[i];
         }
+        model->statistics.total.decompositions++;
         if (luDecompose(nx, matrix, model->pivots) < nx) {
             return modelDiscard(model, "The Newton matrix of stage %zu is singular or not finite at t = %.16g.",
                                 stage + 1, model->time);
@@ -947,6 +950,7 @@ static simStatus rosenbrockAttempt(modelInstance* model, const rosenbrockMethod*
             matrix[i * nx + j] = ((i == j) ? 1.0 / (h * gamma) : 0.0) - model->jacobian[i * nx + j];
         }
     }
+    model->statistics.total.decompositions++;
     *singular = luDecompose(nx, matrix, model->pivots) < nx;
     if (*singular) {
         return SIM_OK;
@@ -1135,6 +1139,7 @@ simStatus rosenbrockStep(modelInstance* model, const rosenbrockMethod* method, d
         }
 
         /* Rejected: back to the start, try again with a smaller step */
+        model->statistics.total.rejectedSteps++;
         memcpy(model->states, start, nx * sizeof(double));
         memcpy(model->stateDerivatives, firstStage, nx * sizeof(double));
         model->time = t0;

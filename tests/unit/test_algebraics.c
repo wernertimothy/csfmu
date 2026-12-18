@@ -485,11 +485,18 @@ void test_solve_findsTheNodeVoltage_fromAnyGuess(void)
     for (size_t k = 0; k < ARRAY_LEN(guesses); k++) {
         setValues(model, 1.0, 0.0, guesses[k]);
         residualCalls = 0;
+        modelCounts before = model->statistics.total;
 
         TEST_ASSERT_EQUAL(SIM_OK, evaluateAlgebraics(model));
 
         TEST_ASSERT_DOUBLE_WITHIN(1e-15, linearNodeVoltage(1.0, 0.0), model->algebraics[0]);
         TEST_ASSERT_EQUAL_INT(3 * 2, residualCalls);
+
+        /* The core counts the same residuals, the three iterations, and no
+           damped trial: on a linear equation every full step reduces */
+        TEST_ASSERT_EQUAL_UINT64((uint64_t)residualCalls, model->statistics.total.residuals - before.residuals);
+        TEST_ASSERT_EQUAL_UINT64(3, model->statistics.total.algebraicIterations - before.algebraicIterations);
+        TEST_ASSERT_EQUAL_UINT64(0, model->statistics.total.dampedTrials - before.dampedTrials);
     }
 }
 
@@ -603,11 +610,11 @@ void test_dampedSolve_convergesWhereTheFullStepOvershoots(void)
        far more than 10 steps (measured in Python: 183 from 0 at 10 V, 32 for
        the jump 1 -> 5 V, 183 for 0.5 -> 10 V) */
     ((Params*)model->params)->diode = true;
-    struct { double u; double start; int undampedAtLeast; } cases[] = {
-        { 10.0, 0.0, 11 },
-        { 5.0, diodeNodeVoltage(1.0, 0.0), 11 },
-        { 10.0, diodeNodeVoltage(0.5, 0.0), 11 },
-        { 0.5, diodeNodeVoltage(10.0, 0.0), 1 },  /* downwards: the full steps converge */
+    struct { double u; double start; int undampedAtLeast; bool overshoots; } cases[] = {
+        { 10.0, 0.0, 11, true },
+        { 5.0, diodeNodeVoltage(1.0, 0.0), 11, true },
+        { 10.0, diodeNodeVoltage(0.5, 0.0), 11, true },
+        { 0.5, diodeNodeVoltage(10.0, 0.0), 1, false },  /* downwards: the full steps converge */
     };
 
     for (size_t k = 0; k < ARRAY_LEN(cases); k++) {
@@ -616,10 +623,26 @@ void test_dampedSolve_convergesWhereTheFullStepOvershoots(void)
 
         setValues(model, cases[k].u, 0.0, cases[k].start);
         model->message[0] = '\0';
+        residualCalls = 0;
+        modelCounts before = model->statistics.total;
         TEST_ASSERT_EQUAL(SIM_OK, evaluateAlgebraics(model));
 
         TEST_ASSERT_DOUBLE_WITHIN(1e-12, diodeNodeVoltage(cases[k].u, 0.0), model->algebraics[0]);
         TEST_ASSERT_EQUAL_STRING("", model->message);  /* rejected trials leave no message */
+
+        /* The core counts the same residuals: the one at the start, per
+           iteration one for the finite difference (one algebraic variable)
+           and, but in the last, one for the full step, and every damped
+           trial. Damped trials where the full step overshoots (measured: 14,
+           3 and 5; and 1 downwards) */
+        uint64_t residuals = model->statistics.total.residuals - before.residuals;
+        uint64_t iterations = model->statistics.total.algebraicIterations - before.algebraicIterations;
+        uint64_t dampedTrials = model->statistics.total.dampedTrials - before.dampedTrials;
+        TEST_ASSERT_EQUAL_UINT64((uint64_t)residualCalls, residuals);
+        TEST_ASSERT_EQUAL_UINT64(2 * iterations + dampedTrials, residuals);
+        if (cases[k].overshoots) {
+            TEST_ASSERT_TRUE(dampedTrials > 0);
+        }
     }
 }
 

@@ -33,6 +33,7 @@
         <Category name="logStatusWarning" description="A function returned fmi2Warning or fmi2Discard"/>
         <Category name="logStatusError" description="A function returned fmi2Error"/>
         <Category name="logFmi2Call" description="Successful calls of fmi2GetXXX, fmi2SetXXX and fmi2DoStep"/>
+        <Category name="logStatistics" description="The cost of every fmi2DoStep (evaluations, steps, Jacobians, decompositions, iterations, location trials), and its total at fmi2Terminate"/>
     </LogCategories>
 
     <DefaultExperiment startTime="0.5" stopTime="10" tolerance="1e-08" stepSize="0.01"/>

@@ -22,7 +22,7 @@ from fmpy.fmi2 import (
     fmi2Warning,
 )
 
-from tests.fmu_helpers import advance, initialize
+from tests.fmu_helpers import advance, initialize, logged_counts
 
 STEP_SIZE = 0.1
 FAILING_STEP_START = 0.5
@@ -157,6 +157,25 @@ def test_discard_is_logged(new_fmu, vr) -> None:
     assert category == "logStatusWarning"
     assert "'x'" in message
     assert "rolled back to 0.5" in message
+
+
+def test_discarded_step_logs_the_work_it_did(new_fmu, vr) -> None:
+    """A discarded step logs its cost too: 4 sub-steps accepted, and 5 of 4 evaluations each.
+
+    The 5th sub-step, from 0.54 to 0.55, evaluates its last stage at t_fail;
+    the states it ends at are NaN, and the step is discarded.
+    """
+    log = []
+    fmu = faulty_fmu(new_fmu, vr, log=log)
+    log.clear()
+    step_into_the_fault(fmu)
+
+    [(what, counts)] = logged_counts(log)
+    assert what == "Step from 0.5 to 0.6", what
+    assert counts["steps"] == 4, counts
+    assert counts["derivatives"] == 5 * 4, counts
+    categories = [category for _, category, _ in log]
+    assert categories.index("logStatistics") < categories.index("logStatusWarning"), log
 
 
 def test_snapshot_taken_after_a_discard_keeps_the_failed_state(new_fmu, vr) -> None:

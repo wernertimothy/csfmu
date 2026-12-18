@@ -426,6 +426,7 @@ The FMU has the following categories. They are listed as `LogCategories` in the 
 | `logStatusWarning` | A function returned `fmi2Warning` or `fmi2Discard` |
 | `logStatusError` | A function returned `fmi2Error` (the message tells why). On from the instantiation, also with `loggingOn = fmi2False` |
 | `logFmi2Call` | Successful calls of `fmi2GetXXX`, `fmi2SetXXX` and `fmi2DoStep` (very verbose) |
+| `logStatistics` | The cost of every `fmi2DoStep` (evaluations, integration steps, Jacobians, decompositions, iterations, location trials), and at `fmi2Terminate` the total and the largest of one step (see [statistics](csfmu_statistics.md)) |
 | `logAll` | All of the above |
 
 #### Usage Example
@@ -448,10 +449,15 @@ fmi2SetDebugLogging(fmu, fmi2True, 2, categories);
 fmi2String calls[] = {"logFmi2Call"};
 fmi2SetDebugLogging(fmu, fmi2False, 1, calls);
 
-// Example 5: Disable all logging, the errors included
+// Example 5: Log only the cost of every step: all off, then the statistics on
+fmi2SetDebugLogging(fmu, fmi2False, 0, NULL);
+fmi2String statistics[] = {"logStatistics"};
+fmi2SetDebugLogging(fmu, fmi2True, 1, statistics);
+
+// Example 6: Disable all logging, the errors included
 fmi2SetDebugLogging(fmu, fmi2False, 0, NULL);
 
-// Example 6: Change logging during simulation
+// Example 7: Change logging during simulation
 fmi2DoStep(fmu, 0.0, 0.1, fmi2True);
 // ... enable verbose logging for next step
 fmi2String verbose[] = {"logAll"};
@@ -1139,6 +1145,14 @@ The step is computed by `simulateTo()` (`include/simulation.h`), the FMI-indepen
 **Why sub-stepping?** Explicit integrators like forward Euler have stability limits. For typical first-order systems, `maxStepSize = 1e-3` ensures stable integration even when the integration tool requests larger communication steps (e.g., 0.1 s).
 
 **Why equal sub-steps?** A full-steps-plus-remainder scheme needs a threshold below which the remainder is dropped, and the remainder step can be arbitrarily small. Equal steps need neither. With step-size control the same is achieved by the integrator: a suggested step within 1 % of what remains takes all of it.
+
+#### The Cost of the Step
+
+After the integration `fmi2DoStep` logs the work of the step in `logStatistics`, whatever the step's result: a discarded or failed step did its work too. A call refused before the integration (the clock, the step size, the stop time) did no work and logs nothing. Every count has its name (see [statistics](csfmu_statistics.md)):
+
+```
+Step from 1498 to 1499: derivatives=4 jacobians=1 decompositions=1 steps=1 rejectedSteps=0 newtonIterations=0 locationTrials=0 residuals=0 algebraicIterations=0 dampedTrials=0
+```
 
 #### Discarded Steps
 
@@ -1862,6 +1876,9 @@ Signals that the simulation has ended and the FMU should perform any necessary f
 **Can be called in**: **Step Complete** or **Step Failed** (after simulation ends)
 **State transitions**: Transitions from current state to **Terminated** state
 
+#### The Cost of the Simulation
+`fmi2Terminate` logs two lines in `logStatistics` (see [statistics](csfmu_statistics.md)): `Total: ...`, the work since `fmi2Instantiate` or `fmi2Reset`, also outside `fmi2DoStep`, and `Largest in one step: ...`, each count's largest value in one `fmi2DoStep`, the frame a real-time target must budget for.
+
 #### Valid Call Sequence
 The complete co-simulation lifecycle is:
 ```c
@@ -2002,6 +2019,7 @@ This function is the preferred alternative to destroying and recreating the FMU 
 | Outputs | All zeroed and marked as stale (computed again when read and in `fmi2ExitInitializationMode`) |
 | State derivatives | All zeroed |
 | Function pointers | Re-bound from the model definition |
+| The counts of the work (`logStatistics`) | All zeroed |
 | FMU state machine | → `stateInstantiated` |
 
 #### What Is Preserved

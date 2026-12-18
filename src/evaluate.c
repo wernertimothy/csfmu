@@ -121,6 +121,7 @@ static simStatus evaluateResiduals(modelInstance* model)
 {
     size_t nw = model->def->numberOfAlgebraics;
 
+    model->statistics.total.residuals++;
     model->def->getAlgebraicResidual(model);
     for (size_t i = 0; i < nw; i++) {
         if (!isfinite(model->algebraicResiduals[i])) {
@@ -170,6 +171,10 @@ static simStatus dampedNewtonStep(modelInstance* model, const double* iterate, c
         for (size_t i = 0; i < nw; i++) {
             w[i] = iterate[i] + damping * increment[i];
         }
+        if (damping < 1.0) {
+            model->statistics.total.dampedTrials++;
+        }
+        model->statistics.total.residuals++;
         def->getAlgebraicResidual(model);
 
         bool finite = true;
@@ -265,6 +270,7 @@ simStatus evaluateAlgebraics(modelInstance* model)
     }
 
     for (int iteration = 1; status == SIM_OK && iteration <= ALGEBRAIC_NEWTON_MAX_ITERATIONS; iteration++) {
+        model->statistics.total.algebraicIterations++;
         memcpy(iterate, w, nw * sizeof(double));
         status = forwardDifferenceColumns(model, evaluateResiduals, w, model->algebraicNominals, nw,
                                           model->algebraicResiduals, base, nw, model->algebraicJacobian);
@@ -395,6 +401,7 @@ static simStatus derivativesAtCurrentInputs(modelInstance* model)
     if (status != SIM_OK) {
         return status;
     }
+    model->statistics.total.derivatives++;
     model->getStateDerivatives(model);
     if (model->def->getMassMatrix) {
         return solveMassMatrix(model);
@@ -760,6 +767,7 @@ static simStatus jacobianFromCurrentDerivatives(modelInstance* model)
 {
     size_t nx = model->def->numberOfStates;
 
+    model->statistics.total.jacobians++;
     if (model->getJacobian) {
         model->getJacobian(model);
         return SIM_OK;

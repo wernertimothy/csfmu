@@ -318,6 +318,7 @@ static simStatus locateStateEvent(modelInstance* model, double stepStart, double
         }
         secantTrial = (bisect || movedInside) ? NAN : trial;
 
+        model->statistics.total.locationTrials++;
         simStatus status = integrateTrial(model, stepStart, trial);
         if (status != SIM_OK) {
             return status;
@@ -450,6 +451,7 @@ static simStatus integrateFixed(modelInstance* model, double start, double end, 
         if ((status = checkStepEnd(model, integrator, subStepStart, stepTaken)) != SIM_OK) {
             return status;
         }
+        model->statistics.total.steps++;
 
         if (checkEvents) {
             double stepEnd = (k + 1 == (size_t)numberOfSteps) ? end : start + (double)(k + 1) * stepSize;
@@ -542,6 +544,7 @@ static simStatus integrateAdaptive(modelInstance* model, double start, double tE
         if ((status = checkStepEnd(model, integrator, t, stepTaken)) != SIM_OK) {
             return status;
         }
+        model->statistics.total.steps++;
 
         double stepStart = t;
         t = (stepTaken == remaining) ? tEnd : fmin(t + stepTaken, tEnd);
@@ -802,7 +805,7 @@ static simStatus checkSampling(modelInstance* model, double start, double tEnd)
 }
 
 /**
- * Implementation notes for simulateTo():
+ * Implementation notes for advance(), the work of simulateTo():
  * - All checks that can refuse the call come before saveModelData(), so a
  *   refused call changes nothing. The number of steps of at most maxStepSize
  *   is checked for every method: an adaptive one needs at least as many
@@ -858,7 +861,7 @@ static simStatus checkSampling(modelInstance* model, double start, double tEnd)
  *   (SIM_DISCARD, rolled back to the start). Without algebraic variables
  *   nothing changes
  */
-simStatus simulateTo(modelInstance* model, double tEnd)
+static simStatus advance(modelInstance* model, double tEnd)
 {
     const modelDefinition* def = model->def;
     const integratorDef* integrator = model->integrator;
@@ -1045,4 +1048,47 @@ simStatus simulateTo(modelInstance* model, double tEnd)
     }
 
     return SIM_OK;
+}
+
+/* The counts of one call, counter by counter: the difference of the total
+   over the call, and the largest such difference so far */
+#define COUNT_CALL(counter)                                                         \
+    do {                                                                            \
+        statistics->lastCall.counter = statistics->total.counter - before->counter; \
+        if (statistics->lastCall.counter > statistics->maximum.counter) {           \
+            statistics->maximum.counter = statistics->lastCall.counter;             \
+        }                                                                           \
+    } while (0)
+
+static void countCall(modelStatistics* statistics, const modelCounts* before)
+{
+    COUNT_CALL(derivatives);
+    COUNT_CALL(jacobians);
+    COUNT_CALL(decompositions);
+    COUNT_CALL(steps);
+    COUNT_CALL(rejectedSteps);
+    COUNT_CALL(newtonIterations);
+    COUNT_CALL(locationTrials);
+    COUNT_CALL(residuals);
+    COUNT_CALL(algebraicIterations);
+    COUNT_CALL(dampedTrials);
+}
+
+#undef COUNT_CALL
+
+/**
+ * Implementation notes for simulateTo():
+ * - The counters raise model->statistics.total only, where the work
+ *   happens; the counts of the call are its difference over advance(), so
+ *   the work done between two calls (the outputs, the derivatives of the
+ *   outputs) is not counted in either of them
+ * - countCall() runs after every return of advance(): a refused call has
+ *   zero counts, a failed one the work it did before it failed
+ */
+simStatus simulateTo(modelInstance* model, double tEnd)
+{
+    modelCounts before = model->statistics.total;
+    simStatus status = advance(model, tEnd);
+    countCall(&model->statistics, &before);
+    return status;
 }
