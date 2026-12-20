@@ -58,12 +58,12 @@ extern "C" {
  * The work memory of evaluateAlgebraics() (the residuals at the current
  * iterate, the Newton increment, the algebraic variables at its start, the
  * iterate a damped step starts from and its simplified correction) and of
- * the finite differences of evaluateJacobian() and evaluateTimeDerivative(),
- * which keep the algebraic variables of the unperturbed point there, as
- * evaluateOutputDerivatives() does while it evaluates the state derivatives.
- * newModel() allocates it for a model with algebraic variables.
+ * the derivatives (evaluateJacobian(), evaluateTimeDerivative(),
+ * evaluateDirectionalDerivative() and evaluateOutputDerivatives()), which
+ * keep the algebraic variables and the residuals of the unperturbed point
+ * there. newModel() allocates it for a model with algebraic variables.
  */
-#define ALGEBRAIC_SCRATCH_VECTORS 6
+#define ALGEBRAIC_SCRATCH_VECTORS 7
 
 /**
  * @brief Writes the inputs at the current time, if an input provider is installed.
@@ -92,9 +92,13 @@ void applyInputProvider(modelInstance* model);
  *   (linalg.h), scaled by the nominal of the algebraic variable
  *   (model->algebraicNominals).
  * - Every call takes at least one Newton step, also from values that already
- *   solve the equations, so that a call at a slightly perturbed point (a
- *   finite difference of evaluateJacobian()) moves the algebraic variables
- *   with it.
+ *   solve the equations, so that a call at a slightly perturbed point moves
+ *   the algebraic variables with it, also from a start that solves the
+ *   unperturbed equations: the directional derivatives during the
+ *   initialization difference whole initialization runs, each of which
+ *   solves from the same guesses (see evaluateDirectionalDerivative()). The
+ *   other derivatives solve at their unperturbed point only (see
+ *   evaluateJacobian()).
  * - The iteration has converged when the root mean square of the Newton
  *   increments, each divided by atol_i + rtol * |w_i|, is at most 1e-3, with
  *   rtol = model->relTol and atol_i = 0.01 * rtol * nominal_i (the
@@ -187,9 +191,12 @@ simStatus evaluateOutputs(modelInstance* model);
  * VAR_REAL. Which ones are allowed depends on initialization:
  *
  * - false (after the initialization): the unknowns are the outputs, the
- *   knowns the inputs. Every evaluation is evaluateOutputs() at the current
- *   time, states and parameters, so for a model with algebraic equations the
- *   derivative is the total derivative along 0 = g(t, x, w, u).
+ *   knowns the inputs. The unperturbed point is evaluateOutputs() at the
+ *   current time, states and parameters; for a model with algebraic
+ *   equations the derivative is the total derivative along
+ *   0 = g(t, x, w, u), and a perturbed point moves the algebraic variables
+ *   by their linear response (see evaluateJacobian()) before the output
+ *   equation.
  * - true (during the initialization): the unknowns are the outputs and the
  *   calculated parameters, the knowns the inputs, the parameters and the
  *   states and discrete states with .initial = VAR_EXACT. Every evaluation is
@@ -203,7 +210,12 @@ simStatus evaluateOutputs(modelInstance* model);
  * model.h) is called once instead: the seeds of the inputs form the
  * direction, and the results are read from the derivative it writes. The
  * algebraic variables are solved at the current values first
- * (evaluateAlgebraics()). During the initialization, and for a model without
+ * (evaluateAlgebraics()), and the part through them, which the model's
+ * partial at fixed algebraic variables leaves out, is added by forward
+ * differences: per input that a column would be taken for, the output
+ * equation at the current inputs and the linear response of the algebraic
+ * variables to that input, added only to the outputs that depend on the
+ * input. During the initialization, and for a model without
  * its own, the derivatives are computed by forward differences, one column
  * per known whose seed is not 0:
  *
@@ -219,9 +231,13 @@ simStatus evaluateOutputs(modelInstance* model);
  * not depend on (modelOutputDependsOn()), and a known that no requested
  * output depends on costs nothing either. The cost is one evaluation for the
  * unperturbed point plus one per column, none if there is no column; during
- * the initialization every evaluation is an initialization run. With the
+ * the initialization every evaluation is an initialization run. After the
+ * initialization, with algebraic equations, the columns solve nothing: each
+ * costs one evaluation of g and of the output equation, after
+ * 2 * nw + 1 evaluations of g for dg/dw at the unperturbed point. With the
  * model's own derivative it is one solution of the algebraic equations and
- * one call, none if there is no column.
+ * one call, with algebraic equations plus dg/dw and one evaluation of g and
+ * of the output equation per input; none if there is no column.
  *
  * Self-contained: it evaluates the unperturbed point itself. Every
  * evaluation starts from the model data the function was called with, which
@@ -256,7 +272,8 @@ simStatus evaluateDirectionalDerivative(modelInstance* model, bool initializatio
  * states into model->jacobian, row by row (jacobian[i*nx + j] = df_i/dx_j):
  *
  * - with the model's Jacobian (model->getJacobian, bound from
- *   def->getJacobian) if it has one;
+ *   def->getJacobian) if it has one, completed as described below for a
+ *   model with algebraic equations or a mass matrix;
  * - otherwise by forward differences, one column per state:
  *
  *       df/dx_j = (f(t, x + delta_j * e_j, u) - f(t, x, u)) / delta_j
@@ -273,12 +290,33 @@ simStatus evaluateDirectionalDerivative(modelInstance* model, bool initializatio
  * A model without states has nothing to compute.
  *
  * For a model with algebraic equations, f depends on the states also
- * through the algebraic variables, which every evaluation solves: the
- * Jacobian is the total derivative along 0 = g(t, x, w, u), and so must be a
- * Jacobian the model provides. The finite differences start every perturbed
- * evaluation from the algebraic variables of the unperturbed point, and set
- * them back to these on return. For a model with a mass matrix, f is the
- * solved dx/dt = M^-1 * f_rhs, and so is the Jacobian, by either source.
+ * through the algebraic variables, and the Jacobian is the total derivative
+ * along 0 = g(t, x, w, u). The algebraic equations are solved once, at the
+ * unperturbed point. At a perturbed point the algebraic variables move by
+ * their linear response
+ *
+ *     w = w_b - (dg/dw)^-1 * (g(perturbed, w_b) - g_b)
+ *
+ * with w_b, the residuals g_b and dg/dw at the unperturbed point, dg/dw by
+ * central differences with the increment cbrt(eps) * max(|w_j|, nominal_j):
+ * 2 * nw + 1 evaluations of g once, then one per state, and no Newton
+ * iteration, so no difference depends on how far a solution converged.
+ * A Jacobian the model provides is the partial derivative at fixed w (see
+ * jacobianFn in model.h): the part through w is added by one evaluation of
+ * f per state, at the unperturbed states and the linear response of w to
+ * the perturbed one. On return the algebraic variables are those of the
+ * unperturbed point, also after a failure.
+ *
+ * For a model with a mass matrix, the Jacobian is that of the solved
+ * dx/dt = M^-1 * f_rhs. M is decomposed once, at the unperturbed point
+ * (M_b), with one more evaluation of f_rhs there; a perturbed point
+ * evaluates f_rhs and M and gives the change of dx/dt as
+ * M_b^-1 * ((f_rhs - f_rhs,b) - (M - M_b) * dx/dt), so a part of f_rhs or M
+ * that does not depend on the perturbed state gives exactly 0. A Jacobian
+ * the model provides is that of f_rhs at fixed M (see massMatrixFn in
+ * model.h): the part of M^-1 is added by one evaluation of M per state.
+ * At states that are not finite the Jacobian is NaN, as dx/dt is there (see
+ * evaluateDerivatives()).
  *
  * The work memory (model->jacobian, ...) is allocated by newModel() only if
  * the model's integrator is marked .needsJacobian; without it the function
@@ -286,10 +324,12 @@ simStatus evaluateDirectionalDerivative(modelInstance* model, bool initializatio
  *
  * @param model Pointer to the model instance
  *
- * @return SIM_OK; the status of an evaluation of f that did not return
- *         SIM_OK (at once; model->stateDerivatives and model->jacobian are
- *         then undefined); or SIM_ERROR with the reason in model->message if
- *         the instance has no work memory for the Jacobian
+ * @return SIM_OK; the status of an evaluation that did not return SIM_OK
+ *         (at once; model->stateDerivatives and model->jacobian are then
+ *         undefined), also SIM_DISCARD with the reason in model->message if
+ *         dg/dw or M is singular or not finite at the unperturbed point, or
+ *         M not finite at a perturbed one; or SIM_ERROR with the reason in
+ *         model->message if the instance has no work memory for the Jacobian
  */
 simStatus evaluateJacobian(modelInstance* model);
 
@@ -300,34 +340,36 @@ simStatus evaluateJacobian(modelInstance* model);
  * time, with the states and inputs held fixed, into model->timeDerivative:
  *
  * - with the model's time derivative (model->getTimeDerivative, bound from
- *   def->getTimeDerivative) if it has one;
+ *   def->getTimeDerivative) if it has one, completed as the Jacobian is for
+ *   a model with algebraic equations or a mass matrix;
  * - otherwise by a forward difference in time:
  *
  *       df/dt = (f(t + delta, x, u) - f(t, x, u)) / delta
  *
  *   with the increment delta = timeDifferenceIncrement(t) (linalg.h). This
  *   costs one more evaluation of f; for a model that does not depend on the
- *   time explicitly, the result is exactly 0 (with algebraic equations up to
- *   the rounding of their solution at t + delta, divided by delta: measured
- *   1e-6 at t = 0 and 4e-9 at t = 1 on a linear resistor network, so such a
- *   model binds zeroTimeDerivative).
+ *   time explicitly, the result is exactly 0, also with algebraic equations
+ *   and a mass matrix that do not (their residuals and M at t + delta are
+ *   those at t bit for bit). zeroTimeDerivative gives the same 0 without
+ *   the evaluations.
  *
  * Self-contained, like evaluateJacobian(): it evaluates f(t, x, u) itself
  * first, and on SIM_OK model->stateDerivatives holds f(t, x, u) on return,
  * with either source. The states and the time are never changed: the
  * perturbed time is set back exactly. For a model with algebraic equations
- * it is the total derivative along 0 = g(t, x, w, u), and the algebraic
- * variables are set back like the time (see evaluateJacobian()); for a model
- * with a mass matrix it is that of the solved dx/dt = M^-1 * f_rhs. A model
- * without states has nothing to compute. It uses the work memory of the
- * Jacobian (see evaluateJacobian()).
+ * or a mass matrix it is the total derivative of the solved dx/dt, computed
+ * as the Jacobian is (see evaluateJacobian()): the point at t + delta moves
+ * the algebraic variables by their linear response and differences f_rhs
+ * and M. The model's own time derivative is the partial at fixed w (see
+ * timeDerivativeFn in model.h), completed by one evaluation of g, f and M,
+ * those that exist. The algebraic variables are set back like the time. A
+ * model without states has nothing to compute. It uses the work memory of
+ * the Jacobian (see evaluateJacobian()).
  *
  * @param model Pointer to the model instance
  *
- * @return SIM_OK; the status of an evaluation of f that did not return
- *         SIM_OK (at once; model->stateDerivatives and model->timeDerivative
- *         are then undefined); or SIM_ERROR with the reason in model->message
- *         if the instance has no work memory for the Jacobian
+ * @return As evaluateJacobian(), with model->timeDerivative in place of
+ *         model->jacobian
  */
 simStatus evaluateTimeDerivative(modelInstance* model);
 
@@ -339,7 +381,10 @@ simStatus evaluateTimeDerivative(modelInstance* model);
  * on entry of an integrator step (see the contract of step() in
  * integrator.h). It is taken as f at the unperturbed point instead of being
  * evaluated again: the finite differences cost one evaluation of f per
- * state, the model's own Jacobian none. Derivatives that are not current give
+ * state, the model's own Jacobian none, both with the work at the
+ * unperturbed point and the evaluations that complete the model's own for
+ * a model with algebraic equations or a mass matrix (see
+ * evaluateJacobian()). Derivatives that are not current give
  * a wrong Jacobian, so evaluateJacobian() is the choice whenever in doubt.
  * On SIM_OK, model->stateDerivatives is unchanged on return; the states and
  * the time are never changed.
@@ -356,8 +401,10 @@ simStatus evaluateJacobianWithCurrentDerivatives(modelInstance* model);
  * Same as evaluateTimeDerivative(), with the precondition of
  * evaluateJacobianWithCurrentDerivatives(): model->stateDerivatives holds
  * f(t, x, u). The finite difference costs one evaluation of f, the model's
- * own time derivative none. On SIM_OK, model->stateDerivatives is unchanged
- * on return; the states and the time are never changed.
+ * own time derivative none, both with the work that algebraic equations or
+ * a mass matrix add (see evaluateTimeDerivative()). On SIM_OK,
+ * model->stateDerivatives is unchanged on return; the states and the time
+ * are never changed.
  *
  * @param model Pointer to the model instance, with model->stateDerivatives = f(t, x, u)
  *
@@ -419,12 +466,13 @@ void zeroTimeDerivative(modelInstance* model);
  * with dt = outputTimeDifferenceIncrement(t) and
  * dx = directionDifferenceIncrement() of the states along f, scaled by the
  * nominals of the states (model->stateNominals), so that no state moves by
- * more than its own increment finiteDifferenceIncrement() (linalg.h). Every
- * evaluation goes through evaluateDerivatives() and evaluateOutputs(), so
- * for a model with algebraic equations the derivative is the total
- * derivative along 0 = g(t, x, w, u), and with a mass matrix f is the
- * solved dx/dt. The discrete states hold their values: the derivative is
- * that of the outputs between events.
+ * more than its own increment finiteDifferenceIncrement() (linalg.h). f
+ * comes from evaluateDerivatives(), so with a mass matrix it is the solved
+ * dx/dt. For a model with algebraic equations the derivative is the total
+ * derivative along 0 = g(t, x, w, u): they are solved once, with f, and the
+ * points of both differences move the algebraic variables by their linear
+ * response (see evaluateJacobian()). The discrete states hold their values:
+ * the derivative is that of the outputs between events.
  *
  * The error is about sqrt(eps) times the scale of the output over a time
  * scale of 1 (dt) or over the time the fastest state takes to move by its
@@ -433,7 +481,9 @@ void zeroTimeDerivative(modelInstance* model);
  * if every component of f is 0 or the model has no states. If a component
  * of f is not finite, every result is NaN. The cost is one evaluation of f
  * and three of the outputs; two of the outputs, and no f without states,
- * when the difference along f is left out.
+ * when the difference along f is left out. With algebraic equations, add
+ * their solution, 2 * nw + 1 evaluations of g for dg/dw and one per
+ * difference.
  *
  * Self-contained: it evaluates the unperturbed point itself. Every
  * evaluation starts from the model data the function was called with, which

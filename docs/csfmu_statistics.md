@@ -6,14 +6,14 @@ csfmu counts the work of the simulation where it happens: every evaluation of th
 
 | Count | What |
 |---|---|
-| `derivatives` | Evaluations of the state equation, those of the finite differences of the Jacobian and of the time derivative included. With a mass matrix, each one includes the LU decomposition of M |
+| `derivatives` | Evaluations of the state equation, those of the finite differences of the Jacobian and of the time derivative included. With a mass matrix, each one in a step includes the LU decomposition of M; the Jacobian and the time derivative decompose M once each |
 | `jacobians` | Jacobians of the state equation, your own or by finite differences |
 | `decompositions` | LU decompositions of the integrator's matrix: the Newton matrix of an implicit stage (`BACKWARD_EULER`, a [diagonally implicit method](csfmu_gettingStarted.md#a-diagonally-implicit-runge-kutta-method) of your own), the matrix of every attempt of `ROS34PW2`, of every step of `ROS34PW2_FIXED` and `LINEARLY_IMPLICIT_EULER` |
 | `steps` | Integration steps taken, the steps of the trials of an event location included |
 | `rejectedSteps` | Attempts that an adaptive method rejected and repeated with a shorter step |
 | `newtonIterations` | Newton iterations of the implicit stages (`BACKWARD_EULER`, a diagonally implicit method of your own) |
 | `locationTrials` | Trials of the location of a [state event](csfmu_gettingStarted.md#state-events): each one integrates the step again, up to a trial time |
-| `residuals` | Evaluations of the residuals of the [algebraic equations](csfmu_gettingStarted.md#algebraic-equations), those of the finite differences included |
+| `residuals` | Evaluations of the residuals of the [algebraic equations](csfmu_gettingStarted.md#algebraic-equations), those of the finite differences of Newton's method and of the derivatives included |
 | `algebraicIterations` | Newton iterations of the algebraic equations, each with the Jacobian of the residuals and its LU decomposition |
 | `dampedTrials` | Shortened Newton steps of the algebraic equations, where the full step did not reduce the correction |
 

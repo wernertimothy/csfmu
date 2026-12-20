@@ -3,8 +3,10 @@
  * model.h), which evaluateDerivatives() solves for dx/dt (see
  * include/evaluate.h): the solution against equations solved by hand, the
  * finite-difference Jacobian and the time derivative of the outputs through
- * it, simulateTo() with an explicit and an implicit method, the failures, the
- * order after the algebraic equations and the work memory.
+ * it, the model's own partial derivatives of the right-hand side with the
+ * part of M^-1 added, simulateTo() with an explicit and an implicit method,
+ * the failures, the order after the algebraic equations and the work
+ * memory.
  *
  * The models are copies of the pendulum on a cart of src/models/pendulum_on_cart
  * (unit tests use definitions of their own), written twice. Once with the
@@ -46,8 +48,15 @@
 #define TRAJECTORY_TOLERANCE 1e-10
 
 /* Agreement of the two finite-difference Jacobians, relative to the largest
- * entry, as in test_jacobian.c (measured 7.7e-8) */
+ * entry, as in test_jacobian.c (measured 7.2e-8), and of the model's own
+ * partial with the part of M^-1 added (measured 2.4e-8) */
 #define JACOBIAN_TOLERANCE 1e-6
+
+/* The Jacobian and the time derivative of (2 + sin t)*dx/dt = -x + cos t
+ * against their formulas, relative to the larger of |df/dt| and |dx/dt|:
+ * the Jacobian exact (M does not depend on x), the time derivative measured
+ * at most 2.1e-8 */
+#define TIME_MASS_TOLERANCE 2e-7
 
 /* ROS34PW2 at the default tolerance 1e-6 against RK4 at 1e-3, over 2 s
  * (measured 1.0e-6) */
@@ -118,6 +127,24 @@ static void massMatrix(modelInstance* m)
     M[2 * 4 + 3] = p->scale * coupling;
     M[3 * 4 + 2] = p->scale * coupling;
     M[3 * 4 + 3] = p->scale * p->m * p->l * p->l;
+}
+
+/* The partial derivatives of the right-hand side f with respect to the
+   states (x, th, v, w), at fixed M */
+static void rightHandSideJacobian(modelInstance* m)
+{
+    const Params* p = m->params;
+    const States* x = (const States*)m->states;
+    double* J = m->jacobian;
+
+    for (size_t k = 0; k < 16; k++) {
+        J[k] = 0.0;
+    }
+    J[0 * 4 + 2] = 1.0;
+    J[1 * 4 + 3] = 1.0;
+    J[2 * 4 + 1] = p->m * p->l * cos(x->theta) * x->omega * x->omega;
+    J[2 * 4 + 3] = 2.0 * p->m * p->l * sin(x->theta) * x->omega;
+    J[3 * 4 + 1] = -p->m * p->g * p->l * cos(x->theta);
 }
 
 static void pendulumOutputs(modelInstance* m)
@@ -201,6 +228,19 @@ static const modelDefinition MASS_MATRIX_WITH_JACOBIAN = {
     .maxStepSize         = 1e-3,
 };
 
+/* With its own Jacobian and time derivative, those of the right-hand side:
+   the core adds the part of M^-1 */
+static const modelDefinition MASS_MATRIX_WITH_OWN_JACOBIAN = {
+    .name                = "mass_matrix_with_own_jacobian",
+    PENDULUM_FIELDS,
+    .getStateDerivatives = rightHandSide,
+    .getMassMatrix       = massMatrix,
+    .getJacobian         = rightHandSideJacobian,
+    .getTimeDerivative   = zeroTimeDerivative,
+    .integrator          = &WITH_JACOBIAN,
+    .maxStepSize         = 1e-3,
+};
+
 /* Stepped by ROS34PW2 without a Jacobian of its own: finite differences of
    the solved dx/dt */
 static const modelDefinition MASS_MATRIX_ROS34PW2 = {
@@ -256,6 +296,57 @@ static const modelDefinition WITH_ALGEBRAIC_MASS = {
     .integrator           = &RUNGE_KUTTA_4,
     .maxStepSize          = 0.1,
 };
+
+/***************************************************
+ * A mass matrix that depends on the time:
+ *     (2 + sin t)*dx/dt = -x + cos t
+ * dx/dt = a = (-x + cos t)/(2 + sin t), whose Jacobian is -1/(2 + sin t)
+ * and whose time derivative is (-sin t - a*cos t)/(2 + sin t). M is NaN
+ * from t = timeMassEnd on
+ ***************************************************/
+
+static double timeMassEnd;  /* INFINITY: never */
+
+static void timeMassSystem(modelInstance* m)
+{
+    m->stateDerivatives[0] = -m->states[0] + cos(m->time);
+}
+
+static void timeMassMatrix(modelInstance* m)
+{
+    m->massMatrix[0] = (m->time >= timeMassEnd) ? NAN : 2.0 + sin(m->time);
+}
+
+/* The partials of the right-hand side -x + cos t */
+static void timeMassJacobian(modelInstance* m)
+{
+    m->jacobian[0] = -1.0;
+}
+
+static void timeMassTimeDerivative(modelInstance* m)
+{
+    m->timeDerivative[0] = -sin(m->time);
+}
+
+static const modelVariable TIME_MASS_VARIABLES[] = {
+    { .name = "x", .type = VAR_REAL, .role = VAR_STATE, .offset = 0, .size = sizeof(double), .start = 0.0 },
+};
+
+#define TIME_MASS_FIELDS                                   \
+    .variables           = TIME_MASS_VARIABLES,            \
+    .numberOfVariables   = ARRAY_LEN(TIME_MASS_VARIABLES), \
+    .numberOfStates      = 1,                              \
+    .getStateDerivatives = timeMassSystem,                 \
+    .getOutputs          = noOutputs,                      \
+    .getMassMatrix       = timeMassMatrix,                 \
+    .integrator          = &WITH_JACOBIAN,                 \
+    .maxStepSize         = 0.1
+
+static const modelDefinition TIME_MASS = { .name = "time_mass", TIME_MASS_FIELDS };
+static const modelDefinition TIME_MASS_WITH_OWN_DERIVATIVES = { .name = "time_mass_with_own_derivatives",
+                                                                TIME_MASS_FIELDS,
+                                                                .getJacobian = timeMassJacobian,
+                                                                .getTimeDerivative = timeMassTimeDerivative };
 
 /***************************************************
  * A decay whose trial stages overshoot into NaN:
@@ -351,6 +442,7 @@ void setUp(void)
 {
     model = newModel(&MASS_MATRIX);
     massMatrixCalls = 0;
+    timeMassEnd = INFINITY;
 }
 
 void tearDown(void)
@@ -425,6 +517,107 @@ void test_finiteDifferences_throughTheSolution_matchTheExplicitJacobian(void)
     }
     freeModel(reference);
     freeModel(m);
+}
+
+void test_ownPartialJacobian_getsThePartOfTheMassMatrixAdded(void)
+{
+    /* The model's Jacobian of the right-hand side, with the part of M^-1
+       that the core adds, against the finite differences of the explicit
+       equations */
+    modelInstance* m = newModel(&MASS_MATRIX_WITH_OWN_JACOBIAN);
+    modelInstance* reference = newModel(&EXPLICIT_WITH_JACOBIAN);
+    const double angles[] = { 0.0, 0.1, 1.5707963267948966, 2.5, 3.0 };
+
+    for (size_t k = 0; k < ARRAY_LEN(angles); k++) {
+        setState(m, 0.3, angles[k], -0.7, 1.9, 2.0);
+        setState(reference, 0.3, angles[k], -0.7, 1.9, 2.0);
+
+        TEST_ASSERT_EQUAL(SIM_OK, evaluateJacobian(m));
+        TEST_ASSERT_EQUAL(SIM_OK, evaluateJacobian(reference));
+
+        TEST_ASSERT_LESS_OR_EQUAL_DOUBLE(JACOBIAN_TOLERANCE * largestMagnitude(reference->jacobian, 16),
+                                         largestDifference(m->jacobian, reference->jacobian, 16));
+    }
+    freeModel(reference);
+    freeModel(m);
+}
+
+void test_jacobian_decomposesTheMassMatrixOnce(void)
+{
+    /* With dx/dt at the start: M at the unperturbed point, decomposed, and at
+       each of the 4 perturbed states, only differenced: 5 calls, by finite
+       differences and with the model's own partial. The state equation
+       without M counts once per perturbed point and once at the start, or
+       only at the start with the model's own partial */
+    const modelDefinition* definitions[] = { &MASS_MATRIX_WITH_JACOBIAN, &MASS_MATRIX_WITH_OWN_JACOBIAN };
+    const uint64_t expectedDerivatives[] = { 1 + 4, 1 };
+
+    for (size_t k = 0; k < ARRAY_LEN(definitions); k++) {
+        modelInstance* m = newModel(definitions[k]);
+        setState(m, 0.3, 2.5, -0.7, 1.9, 2.0);
+        TEST_ASSERT_EQUAL(SIM_OK, evaluateDerivatives(m));
+        massMatrixCalls = 0;
+        uint64_t derivatives = m->statistics.total.derivatives;
+
+        TEST_ASSERT_EQUAL(SIM_OK, evaluateJacobianWithCurrentDerivatives(m));
+
+        TEST_ASSERT_EQUAL_INT_MESSAGE(4 + 1, massMatrixCalls, definitions[k]->name);
+        TEST_ASSERT_EQUAL_UINT64_MESSAGE(expectedDerivatives[k], m->statistics.total.derivatives - derivatives,
+                                         definitions[k]->name);
+        freeModel(m);
+    }
+}
+
+void test_timeDerivative_ofTheAutonomousPendulum_isExactlyZero(void)
+{
+    /* Neither f nor M reads the time: f and M at t + delta are those at t
+       bit for bit, so both differences are exactly 0, by finite differences
+       and with the model's own partial 0 */
+    const modelDefinition* definitions[] = { &MASS_MATRIX_WITH_JACOBIAN, &MASS_MATRIX_WITH_OWN_JACOBIAN };
+
+    for (size_t k = 0; k < ARRAY_LEN(definitions); k++) {
+        modelInstance* m = newModel(definitions[k]);
+        setState(m, 0.3, 2.5, -0.7, 1.9, 2.0);
+        m->time = 0.7;
+
+        TEST_ASSERT_EQUAL(SIM_OK, evaluateTimeDerivative(m));
+
+        for (size_t i = 0; i < 4; i++) {
+            TEST_ASSERT_TRUE_MESSAGE(m->timeDerivative[i] == 0.0, definitions[k]->name);
+        }
+        freeModel(m);
+    }
+}
+
+void test_timeDependentMassMatrix_jacobianAndTimeDerivative_matchTheirFormulas(void)
+{
+    /* Not near t = 0, where the increment in time is 4.7e-11 and its
+       rounding about 1e-6 relative (see timeDifferenceIncrement()) */
+    const modelDefinition* definitions[] = { &TIME_MASS, &TIME_MASS_WITH_OWN_DERIVATIVES };
+    const double times[] = { 0.4, 2.0, 4.5 };
+
+    for (size_t k = 0; k < ARRAY_LEN(definitions); k++) {
+        modelInstance* m = newModel(definitions[k]);
+        for (size_t i = 0; i < ARRAY_LEN(times); i++) {
+            double t = times[i];
+            m->time = t;
+            m->states[0] = 0.8;
+
+            TEST_ASSERT_EQUAL(SIM_OK, evaluateJacobian(m));
+            TEST_ASSERT_EQUAL(SIM_OK, evaluateTimeDerivative(m));
+
+            double mass = 2.0 + sin(t);
+            double a = (-0.8 + cos(t)) / mass;
+            double jacobian = -1.0 / mass;
+            double timeDerivative = (-sin(t) - a * cos(t)) / mass;
+            TEST_ASSERT_DOUBLE_WITHIN_MESSAGE(TIME_MASS_TOLERANCE * fabs(jacobian), jacobian, m->jacobian[0],
+                                              definitions[k]->name);
+            TEST_ASSERT_DOUBLE_WITHIN_MESSAGE(TIME_MASS_TOLERANCE * fmax(fabs(timeDerivative), fabs(a)),
+                                              timeDerivative, m->timeDerivative[0], definitions[k]->name);
+            TEST_ASSERT_DOUBLE_WITHIN_MESSAGE(1e-15, a, m->stateDerivatives[0], definitions[k]->name);
+        }
+        freeModel(m);
+    }
 }
 
 void test_ros34pw2_throughTheSolution_followsTheExplicitTrajectory(void)
@@ -598,6 +791,30 @@ void test_simulateTo_rungeKutta4_stageThatOvershoots_discardsAsWithoutAMassMatri
     freeModel(m);
 }
 
+void test_timeDerivative_discardsAMassMatrixThatIsNotFiniteAtTheLaterTime(void)
+{
+    /* M is NaN from t = 1 on: at t = 1 - 1e-9 the difference in time
+       reaches it (delta = 1.5e-8). M is not decomposed there, so only its
+       entries are checked, and the failure is reported as one of M, not as
+       a derivative that is not finite. The time and the state are as they
+       were */
+    const modelDefinition* definitions[] = { &TIME_MASS, &TIME_MASS_WITH_OWN_DERIVATIVES };
+
+    for (size_t k = 0; k < ARRAY_LEN(definitions); k++) {
+        modelInstance* m = newModel(definitions[k]);
+        timeMassEnd = 1.0;
+        m->time = 1.0 - 1e-9;
+        m->states[0] = 0.8;
+
+        TEST_ASSERT_EQUAL_INT_MESSAGE(SIM_DISCARD, evaluateTimeDerivative(m), definitions[k]->name);
+
+        TEST_ASSERT_NOT_NULL_MESSAGE(strstr(m->message, "mass matrix is not finite"), m->message);
+        TEST_ASSERT_TRUE(m->time == 1.0 - 1e-9);
+        TEST_ASSERT_TRUE(m->states[0] == 0.8);
+        freeModel(m);
+    }
+}
+
 void test_evaluateDerivatives_refusesAnInstanceWithoutItsMemory(void)
 {
     modelInstance* m = newModel(&EXPLICIT);
@@ -648,6 +865,10 @@ int main(void)
     RUN_TEST(test_simulateTo_reproducesTheExplicitTrajectory);
 
     RUN_TEST(test_finiteDifferences_throughTheSolution_matchTheExplicitJacobian);
+    RUN_TEST(test_ownPartialJacobian_getsThePartOfTheMassMatrixAdded);
+    RUN_TEST(test_jacobian_decomposesTheMassMatrixOnce);
+    RUN_TEST(test_timeDerivative_ofTheAutonomousPendulum_isExactlyZero);
+    RUN_TEST(test_timeDependentMassMatrix_jacobianAndTimeDerivative_matchTheirFormulas);
     RUN_TEST(test_ros34pw2_throughTheSolution_followsTheExplicitTrajectory);
     RUN_TEST(test_outputDerivatives_throughTheSolution_areTheExplicitAccelerations);
 
@@ -657,6 +878,7 @@ int main(void)
     RUN_TEST(test_evaluateDerivatives_atStatesThatAreNotFinite_givesNaN_withoutTheMassMatrix);
     RUN_TEST(test_simulateTo_adaptive_stageThatOvershoots_behavesAsWithoutAMassMatrix);
     RUN_TEST(test_simulateTo_rungeKutta4_stageThatOvershoots_discardsAsWithoutAMassMatrix);
+    RUN_TEST(test_timeDerivative_discardsAMassMatrixThatIsNotFiniteAtTheLaterTime);
     RUN_TEST(test_evaluateDerivatives_refusesAnInstanceWithoutItsMemory);
 
     RUN_TEST(test_massMatrix_seesTheSolvedAlgebraicVariables);

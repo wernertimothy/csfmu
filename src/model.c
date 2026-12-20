@@ -93,7 +93,10 @@ static size_t algebraicDataSize(const modelDefinition* def)
  *   and the pivots of its LU decomposition (nx), work memory of
  *   evaluateDerivatives(); a model without one gets neither. They are kept
  *   apart from jacobian and pivots, because an implicit method keeps the LU
- *   of its iteration matrix there while its stages evaluate the derivatives
+ *   of its iteration matrix there while its stages evaluate the derivatives.
+ *   With the work memory of the Jacobian it also gets the LU of M at the
+ *   unperturbed point of a derivative (nx * nx) and two vectors there (2 * nx),
+ *   apart from massMatrix, which getMassMatrix writes at the perturbed points
  * - Every model gets the work memory of the directional derivatives
  *   (derivativeBase: a parameter block and an output block), so that they
  *   allocate nothing when they are called; a model without parameters and
@@ -136,6 +139,7 @@ modelInstance* newModel(const modelDefinition* def)
     size_t numberOfAlgebraics = def->numberOfAlgebraics;
     size_t sizeOfAlgebraics = numberOfAlgebraics * sizeof(double);
     size_t massMatrixOrder = def->getMassMatrix ? def->numberOfStates : 0;
+    size_t massMatrixDerivativeOrder = def->getMassMatrix ? jacobianOrder : 0;
     bool ownDirectionalDerivative = def->getOutputDirectionalDerivative != NULL;
     if (!allocateBlock(&model->params, def->sizeOfParams) ||
         !allocateBlock(&model->inputs, def->sizeOfInputs) ||
@@ -172,6 +176,9 @@ modelInstance* newModel(const modelDefinition* def)
         !allocateBlock((void**)&model->algebraicScratch, ALGEBRAIC_SCRATCH_VECTORS * sizeOfAlgebraics) ||
         !allocateBlock((void**)&model->massMatrix, massMatrixOrder * massMatrixOrder * sizeof(double)) ||
         !allocateBlock((void**)&model->massMatrixPivots, massMatrixOrder * sizeof(size_t)) ||
+        !allocateBlock((void**)&model->massMatrixDecomposition,
+                       massMatrixDerivativeOrder * massMatrixDerivativeOrder * sizeof(double)) ||
+        !allocateBlock((void**)&model->massMatrixScratch, 2 * massMatrixDerivativeOrder * sizeof(double)) ||
         !allocateBlock(&model->derivativeBase, def->sizeOfParams + def->sizeOfOutputs) ||
         !allocateBlock(&model->inputDirection, ownDirectionalDerivative ? def->sizeOfInputs : 0) ||
         !allocateBlock(&model->outputDirectionalDerivative, ownDirectionalDerivative ? def->sizeOfOutputs : 0)) {
@@ -1044,6 +1051,8 @@ void freeModel(modelInstance* model)
     free(model->algebraicScratch);
     free(model->massMatrix);
     free(model->massMatrixPivots);
+    free(model->massMatrixDecomposition);
+    free(model->massMatrixScratch);
     free(model->derivativeBase);
     free(model->inputDirection);
     free(model->outputDirectionalDerivative);

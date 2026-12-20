@@ -97,9 +97,15 @@ typedef void (*stateDerivativesFn)(modelInstance* model);
  *
  * where nx is the number of states. It must be the derivative of the state
  * equation the model uses. A model without one gets the Jacobian by finite
- * differences (see evaluateJacobian() in evaluate.h). For a model with a mass
- * matrix (see massMatrixFn), f is the solved dx/dt = M^-1 * f_rhs, so the
- * Jacobian is that of M^-1 * f_rhs, not of the right-hand side alone.
+ * differences (see evaluateJacobian() in evaluate.h).
+ *
+ * With algebraic variables (see algebraicResidualFn) or a mass matrix (see
+ * massMatrixFn), it is the partial derivative of what the state equation
+ * computes, f(t, x, w, u) (the right-hand side with a mass matrix), at
+ * fixed algebraic variables, and the simulation adds the rest of the
+ * Jacobian of the solved dx/dt by finite differences: the part through the
+ * algebraic variables, which move with the states along 0 = g, and that of
+ * M^-1 (see evaluateJacobian()).
  *
  * @param model Pointer to the model instance containing current states and inputs
  */
@@ -121,9 +127,14 @@ typedef void (*jacobianFn)(modelInstance* model);
  * adds their part df/du * du/dt itself.
  * It must be the derivative of the state equation the model uses. A model
  * without one gets it by finite differences in time (see
- * evaluateTimeDerivative() in evaluate.h). For a model with a mass matrix
- * (see massMatrixFn), it is the time derivative of the solved
- * dx/dt = M^-1 * f_rhs.
+ * evaluateTimeDerivative() in evaluate.h).
+ *
+ * With algebraic variables (see algebraicResidualFn) or a mass matrix (see
+ * massMatrixFn), it is the partial derivative of what the state equation
+ * computes, f(t, x, w, u) (the right-hand side with a mass matrix), with
+ * the algebraic variables held fixed too, and the simulation adds the part
+ * through the algebraic variables and that of M^-1 by finite differences,
+ * as for the Jacobian (see jacobianFn).
  *
  * @param model Pointer to the model instance containing current states and inputs
  */
@@ -363,7 +374,12 @@ typedef void (*eventIndicatorsFn)(modelInstance* model);
  * algebraic variables: before every evaluation of the state equation, of the
  * event indicators and of the output equation (see evaluateAlgebraics() in
  * evaluate.h), starting from their last solution. These functions therefore
- * read model->algebraics as solved values. The Jacobian dg/dw is computed by
+ * read model->algebraics as solved values. The derivatives (the Jacobian,
+ * the time derivative, the directional derivative after the initialization
+ * and the time derivatives of the outputs) solve once, at their unperturbed
+ * point: at a point of their finite differences the algebraic variables
+ * move by their linear response w - (dg/dw)^-1 * dg instead, which solves
+ * g = 0 to first order (see evaluateJacobian()). The Jacobian dg/dw is computed by
  * finite differences, with increments scaled by the nominal values of the
  * algebraic variables; it must be nonsingular wherever the model is
  * simulated (index 1: the algebraic equations determine every algebraic
@@ -375,8 +391,9 @@ typedef void (*eventIndicatorsFn)(modelInstance* model);
  * outputs or the local variables, and changes nothing but
  * model->algebraicResiduals. It is called many times per integration step
  * (numberOfAlgebraics + 1 times per Newton iteration, also at values of w the
- * iteration only tries). The residuals may have any unit: the iteration
- * measures its convergence in the algebraic variables.
+ * iteration only tries, and per derivative 2 * numberOfAlgebraics + 1 times
+ * and once per point of its finite differences). The residuals may have any
+ * unit: the iteration measures its convergence in the algebraic variables.
  *
  * @param model Pointer to the model instance
  */
@@ -401,9 +418,12 @@ typedef void (*algebraicResidualFn)(modelInstance* model);
  * pivoting after every evaluation of the state equation (see
  * evaluateDerivatives() in evaluate.h), so everything that uses the state
  * derivatives (the integrators, the Jacobian, the event location) sees the
- * solved dx/dt = M^-1 * f. A state whose derivative the state equation gives
- * directly, such as a position whose derivative is its velocity, has the unit
- * row: M_ii = 1 and 0 elsewhere in row i.
+ * solved dx/dt = M^-1 * f. The Jacobian and the time derivative decompose
+ * M once, at their unperturbed point, and difference f and M at the points
+ * of their finite differences (see evaluateJacobian()). A state whose
+ * derivative the state equation gives directly, such as a position whose
+ * derivative is its velocity, has the unit row: M_ii = 1 and 0 elsewhere in
+ * row i.
  *
  * M must be nonsingular wherever the model is simulated, as the mass matrix
  * of a mechanism is (its kinetic energy is positive for every motion). A
@@ -411,15 +431,17 @@ typedef void (*algebraicResidualFn)(modelInstance* model);
  * discarded and rolled back.
  *
  * The function is called once per evaluation of the state equation, right
- * after it, but only at finite states: at the stage of a trial step that
- * overshot to states that are not finite, the state derivatives are NaN
- * without it, and the integrator treats them as a NaN of the state equation
- * of a model without a mass matrix. It reads what the state equation reads
- * (the time, the states, the algebraic variables, the inputs, the
- * parameters, the discrete states and the internals), never the outputs or
- * the local variables, and changes nothing but model->massMatrix. A
- * Jacobian or time derivative the model provides
- * (jacobianFn, timeDerivativeFn) is that of the solved dx/dt = M^-1 * f.
+ * after it, and once per point of the finite differences of a Jacobian or
+ * a time derivative, but only at finite states: at the stage of a trial
+ * step that overshot to states that are not finite, the state derivatives
+ * are NaN without it, and the integrator treats them as a NaN of the state
+ * equation of a model without a mass matrix. It reads what the state
+ * equation reads (the time, the states, the algebraic variables, the
+ * inputs, the parameters, the discrete states and the internals), never the
+ * outputs or the local variables, and changes nothing but
+ * model->massMatrix. A Jacobian or time derivative the model provides
+ * (jacobianFn, timeDerivativeFn) is that of the right-hand side f at fixed
+ * M: the simulation adds the part of M^-1.
  *
  * @param model Pointer to the model instance
  */
@@ -454,9 +476,12 @@ typedef void (*massMatrixFn)(modelInstance* model);
  *   (.dependsOn), even if the direction moves that input: the dependencies
  *   the modelDescription.xml publishes hold exactly, as with the finite
  *   differences.
- * - With algebraic variables, it is the total derivative along 0 = g, in
- *   which w moves with u (dw/du = -(dg/dw)^-1 * dg/du), as for the Jacobian
- *   (see jacobianFn).
+ * - With algebraic variables, it is the partial derivative at fixed
+ *   algebraic variables, as for the Jacobian (see jacobianFn). The
+ *   simulation adds the part through them, in which w moves with u along
+ *   0 = g (dw/du = -(dg/dw)^-1 * dg/du), by finite differences: one
+ *   evaluation of g and of the output equation per input the direction
+ *   moves, added only to the outputs that depend on that input.
  * - It is called after the initialization only. During the initialization
  *   the derivatives also follow the parameters and the start values through
  *   the initialization, and are always computed by finite differences.
@@ -768,8 +793,9 @@ typedef void (*inputProviderFn)(modelInstance* model, double time, void* context
  *
  * - derivatives: evaluations of the state equation f, those of the finite
  *   differences of the Jacobian and of the time derivative included. With a
- *   mass matrix, an evaluation at finite states includes the LU
- *   decomposition of M
+ *   mass matrix, an evaluation of a step at finite states includes the LU
+ *   decomposition of M; a Jacobian or a time derivative decomposes M once
+ *   and differences f and M at its other points
  * - jacobians: Jacobians df/dx, the model's own (getJacobian) or by finite
  *   differences, whose evaluations of f count in derivatives
  * - decompositions: LU decompositions of the integrator's matrix, the Newton
@@ -782,7 +808,8 @@ typedef void (*inputProviderFn)(modelInstance* model, double time, void* context
  * - locationTrials: trials of the location of a state event, each of which
  *   integrates the step again to a trial time
  * - residuals: evaluations of the residuals g of the algebraic equations,
- *   those of the finite differences of dg/dw included
+ *   those of the finite differences of dg/dw and those of the derivatives
+ *   (see evaluateJacobian() in evaluate.h) included
  * - algebraicIterations: iterations of Newton's method of the algebraic
  *   equations, each with dg/dw by finite differences and its LU
  *   decomposition
@@ -1032,8 +1059,19 @@ struct modelInstance {
                                                   place by evaluateDerivatives(). Work memory like scratch: NULL
                                                   if the model has no mass matrix, neither reset by resetModel()
                                                   nor part of the model data */
-    size_t* massMatrixPivots;                /**< Row interchanges of the LU decomposition of massMatrix [nx].
-                                                  Work memory like massMatrix */
+    size_t* massMatrixPivots;                /**< Row interchanges of the LU decomposition of massMatrix [nx], and of
+                                                  massMatrixDecomposition while the derivatives use it. Work memory
+                                                  like massMatrix */
+    double* massMatrixDecomposition;         /**< Work memory of the Jacobian and the time derivative of a model
+                                                  with a mass matrix [nx*nx]: the LU decomposition of M at the
+                                                  unperturbed point, kept while getMassMatrix writes M at perturbed
+                                                  points into massMatrix (see evaluateJacobian()). Allocated for a
+                                                  model with a mass matrix whose integrator asks for the work memory
+                                                  of the Jacobian (.needsJacobian), NULL otherwise; neither reset by
+                                                  resetModel() nor part of the model data */
+    double* massMatrixScratch;               /**< Work memory of the same derivatives [2*nx]: the right-hand side f
+                                                  and M * dx/dt at the unperturbed point. Allocated like
+                                                  massMatrixDecomposition */
     void* derivativeBase;                    /**< Work memory of evaluateDirectionalDerivative() and
                                                   evaluateOutputDerivatives() [def->sizeOfParams +
                                                   def->sizeOfOutputs bytes]: the parameter block and then the

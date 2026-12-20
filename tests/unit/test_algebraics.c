@@ -2,9 +2,10 @@
  * Test of the algebraic equations 0 = g(t, x, w, u) (evaluateAlgebraics(),
  * see include/evaluate.h): Newton's method, its damping and its failures, the entry
  * points that solve them first (evaluateDerivatives, evaluateOutputs,
- * evaluateEventIndicators), the finite-difference Jacobian, the
- * directional derivative of the outputs through the solution (and the
- * model's own, which reads the solution) and their time derivative, the
+ * evaluateEventIndicators), the derivatives at fixed algebraic variables
+ * with their linear response (the Jacobian, the time derivative, the
+ * directional derivative of the outputs and their time derivative, by finite
+ * differences and from the model's own partial derivatives), the
  * initialization and simulateTo().
  *
  * The models are copies of the resistor network of src/models/rc_network_dae
@@ -36,26 +37,41 @@
 #define THERMAL_VOLTAGE 0.025
 
 /* Agreement of finite differences and the analytic Jacobian, relative to
- * the largest entry, as in test_jacobian.c: through the solution of
- * the diode equation measured 2e-9 ... 9e-9 in Python */
+ * the largest entry, as in test_jacobian.c: at fixed v_n with its linear
+ * response along the diode equation measured 1.7e-9 ... 3.2e-9, by finite
+ * differences and with the model's own partial */
 #define JACOBIAN_TOLERANCE 1e-6
 
 /* Agreement of the directional derivative d(v_n)/du with its analytic value,
- * absolute for the linear network (measured at most 5e-9) and relative
- * through the diode equation (measured 2.9e-8 ... 9.7e-8 at 1 V and
- * 3.0e-7 ... 4.8e-7 at 5 V). The diode holds the node near its forward
+ * absolute for the linear network (measured at most 2.5e-9) and relative
+ * through the diode equation (measured 8.9e-9 ... 6.7e-8 at 1 V and
+ * 1.3e-8 ... 1.2e-7 at 5 V). The diode holds the node near its forward
  * voltage, so the slope is small (0.0055 at 5 V), and the rounding of v_n
  * divided by the increment of u, about sqrt(eps)*|v_n|/|u|, is a larger part
  * of it */
 #define DIVIDER_TOLERANCE 1e-7
 #define DIODE_DERIVATIVE_TOLERANCE 2.5e-6
 
+/* Agreement of d(v_n)/du with its analytic value, relative, where the diode
+ * begins to conduct (u + v_C = 1 and 1.2 V): the slope is still large there
+ * (0.18 and 0.087), so the rounding of v_n is a small part of it (measured
+ * 8.9e-9 and 1.0e-8, central differences of dg/dw). A forward difference of
+ * dg/dw would put its truncation error, delta*g_d/(2*V_T*(2/R + g_d)) relative
+ * with delta = sqrt(eps)*max(|v_n|, 1), into the derivative in full: measured
+ * 1.9e-7 and 2.5e-7 */
+#define CONDUCTION_ONSET_TOLERANCE 4e-8
+
 /* Agreement of the time derivative d(v_n)/dt with its analytic value,
- * relative to max(|d(v_n)/dt|, 0.1 V/s): the solution of v_n rounds by
- * about eps*|v_n| at every evaluation, which the increments of about 1.5e-8
+ * relative to max(|d(v_n)/dt|, 0.1 V/s): v_n rounds by about eps*|v_n| at
+ * every point of the differences, which the increments of about 1.5e-8
  * turn into an error that does not shrink with a small derivative (measured
- * at most 4.1e-8) */
+ * at most 1.6e-8) */
 #define NODE_TIME_DERIVATIVE_TOLERANCE 2e-7
+
+/* Agreement of the time derivative of the cubic lag with its analytic
+ * value, relative to max(|df/dt|, 1) (measured at most 4.8e-8, by a
+ * difference in time and with the model's own partial) */
+#define CUBIC_TIME_DERIVATIVE_TOLERANCE 1e-6
 
 typedef struct { double R1; double R2; double R3; double C; bool diode; } Params;
 typedef struct { double u; } Inputs;
@@ -104,17 +120,19 @@ static void networkIndicators(modelInstance* m)
     m->eventIndicators[0] = seenByIndicators - 10.0;  /* never crosses */
 }
 
-/* The network's own d(node)/du along g = 0: (1/R1)/(1/R1 + 1/R2 + g3), with
-   g3 = 1/R3 or the conductance of the diode at the solved v_n */
+/* The network's own d(node)/du at fixed v_n: node = v_n does not read u, so
+   the partial is 0, and the derivative through v_n is added by the core */
 static void networkOwnDerivative(modelInstance* m)
 {
-    const Params* p  = m->params;
-    double        vN = ((const Algebraics*)m->algebraics)->v_n;
-    double        g3 = p->diode ? SATURATION_CURRENT / THERMAL_VOLTAGE * exp(vN / THERMAL_VOLTAGE) : 1.0 / p->R3;
+    seenByOwnDerivative = ((const Algebraics*)m->algebraics)->v_n;
+    ((Outputs*)m->outputDirectionalDerivative)->node = 0.0;
+}
 
-    seenByOwnDerivative = vN;
-    ((Outputs*)m->outputDirectionalDerivative)->node =
-        (1.0 / p->R1) / (1.0 / p->R1 + 1.0 / p->R2 + g3) * ((const Inputs*)m->inputDirection)->u;
+/* The network's own df/dv_C at fixed v_n: -1/(R2*C) */
+static void networkPartialJacobian(modelInstance* m)
+{
+    const Params* p = m->params;
+    m->jacobian[0] = -1.0 / (p->R2 * p->C);
 }
 
 static simStatus nothingToUpdate(modelInstance* m)
@@ -209,8 +227,8 @@ static const modelDefinition NETWORK_WITH_FAILING_INITIALIZE = {
     .initialize  = failingInitialize,
 };
 
-/* Stepped by ROS34PW2 without a Jacobian of its own: finite differences of f,
-   every one through the solution of the algebraic equation */
+/* Stepped by ROS34PW2 without a Jacobian of its own: finite differences of f
+   at fixed v_n, with its linear response along the algebraic equation */
 static const modelDefinition NETWORK_ROS34PW2 = {
     .name        = "network_ros34pw2",
     NETWORK_FIELDS,
@@ -226,6 +244,75 @@ static const modelDefinition NETWORK_WITH_OWN_DERIVATIVE = {
     .maxStepSize                    = 0.1,
     .getOutputDirectionalDerivative = networkOwnDerivative,
 };
+
+/* With its own Jacobian, the partial at fixed v_n, and its own time
+   derivative, the partial 0 (f does not read t) */
+static const modelDefinition NETWORK_WITH_OWN_JACOBIAN = {
+    .name              = "network_with_own_jacobian",
+    NETWORK_FIELDS,
+    .integrator        = &WITH_JACOBIAN,
+    .maxStepSize       = 0.1,
+    .getJacobian       = networkPartialJacobian,
+    .getTimeDerivative = zeroTimeDerivative,
+};
+
+/* The network with two outputs: the node voltage, declared to depend on no
+   input (although it moves with u through v_n, so that the declaration can
+   be seen to hold), and the current through R1, (u - v_n)/R1, which reads u
+   and v_n. Its own derivative is the partial at fixed v_n: du/R1 and 0 */
+typedef struct { double node; double current; } CurrentOutputs;
+
+static void currentOutputs(modelInstance* m)
+{
+    const Params*   p  = m->params;
+    double          vN = ((const Algebraics*)m->algebraics)->v_n;
+    CurrentOutputs* y  = m->outputs;
+
+    y->node = vN;
+    y->current = (((const Inputs*)m->inputs)->u - vN) / p->R1;
+}
+
+static void currentOwnDerivative(modelInstance* m)
+{
+    const Params*   p  = m->params;
+    CurrentOutputs* dy = m->outputDirectionalDerivative;
+
+    dy->node = 0.0;
+    dy->current = ((const Inputs*)m->inputDirection)->u / p->R1;
+}
+
+static const modelVariable CURRENT_VARIABLES[] = {
+    { PARAM(R1),       .start = R },
+    { PARAM(R2),       .start = R },
+    { PARAM(R3),       .start = R },
+    { PARAM(C),        .start = CAPACITANCE },
+    { PARAM(diode),    .start = 0 },
+    { INPUT(u),        .start = 1.0 },
+    { .name = "node", .type = VAR_REAL, .role = VAR_OUTPUT, .offset = offsetof(CurrentOutputs, node),
+      .size = sizeof(double), .dependsOn = "" },
+    { .name = "current", .type = VAR_REAL, .role = VAR_OUTPUT, .offset = offsetof(CurrentOutputs, current),
+      .size = sizeof(double), .dependsOn = "u" },
+    { STATE(v_C),      .start = 0.0 },
+    { ALGEBRAIC(v_n),  .start = 0.0 },
+};
+
+#define CURRENT_FIELDS                                          \
+    .variables            = CURRENT_VARIABLES,                  \
+    .numberOfVariables    = ARRAY_LEN(CURRENT_VARIABLES),       \
+    .sizeOfParams         = sizeof(Params),                     \
+    .sizeOfInputs         = sizeof(Inputs),                     \
+    .sizeOfOutputs        = sizeof(CurrentOutputs),             \
+    .numberOfStates       = NUMBER_OF_DOUBLES(States),          \
+    .numberOfAlgebraics   = NUMBER_OF_DOUBLES(Algebraics),      \
+    .getStateDerivatives  = networkSystem,                      \
+    .getOutputs           = currentOutputs,                     \
+    .getAlgebraicResidual = networkResidual,                    \
+    .integrator           = &WITH_JACOBIAN,                     \
+    .maxStepSize          = 0.1
+
+static const modelDefinition CURRENT = { .name = "current", CURRENT_FIELDS };
+static const modelDefinition CURRENT_WITH_OWN_DERIVATIVE = { .name = "current_with_own_derivative", CURRENT_FIELDS,
+                                                             .getOutputDirectionalDerivative = currentOwnDerivative };
 
 /* Algebraic variables, but no residual (the build refuses it) */
 static const modelDefinition WITHOUT_RESIDUAL = {
@@ -372,17 +459,27 @@ static const modelVariable CUBIC_LAG_VARIABLES[] = {
     { .name = "w", .type = VAR_REAL, .role = VAR_ALGEBRAIC, .offset = 0, .size = sizeof(double), .start = 0.0 },
 };
 
-static const modelDefinition CUBIC_LAG = {
-    .name                 = "cubic_lag",
-    .variables            = CUBIC_LAG_VARIABLES,
-    .numberOfVariables    = ARRAY_LEN(CUBIC_LAG_VARIABLES),
-    .numberOfStates       = 1,
-    .numberOfAlgebraics   = 1,
-    .getStateDerivatives  = cubicLagSystem,
-    .getOutputs           = nothing,
-    .getAlgebraicResidual = cubicResidual,
-    .integrator           = &DORMAND_PRINCE_5,
-    .maxStepSize          = 1.0,
+#define CUBIC_LAG_FIELDS                                        \
+    .variables            = CUBIC_LAG_VARIABLES,                \
+    .numberOfVariables    = ARRAY_LEN(CUBIC_LAG_VARIABLES),     \
+    .numberOfStates       = 1,                                  \
+    .numberOfAlgebraics   = 1,                                  \
+    .getStateDerivatives  = cubicLagSystem,                     \
+    .getOutputs           = nothing,                            \
+    .getAlgebraicResidual = cubicResidual,                      \
+    .maxStepSize          = 1.0
+
+static const modelDefinition CUBIC_LAG = { .name = "cubic_lag", CUBIC_LAG_FIELDS, .integrator = &DORMAND_PRINCE_5 };
+
+/* For its time derivative, never stepped: by a difference in time, and with
+   its own, the partial 0 (f does not read t) */
+static const modelDefinition CUBIC_LAG_WITH_JACOBIAN = { .name = "cubic_lag_with_jacobian", CUBIC_LAG_FIELDS,
+                                                         .integrator = &WITH_JACOBIAN };
+static const modelDefinition CUBIC_LAG_WITH_OWN_TIME_DERIVATIVE = {
+    .name              = "cubic_lag_with_own_time_derivative",
+    CUBIC_LAG_FIELDS,
+    .integrator        = &WITH_JACOBIAN,
+    .getTimeDerivative = zeroTimeDerivative,
 };
 
 /***************************************************
@@ -715,7 +812,7 @@ void test_evaluateEventIndicators_seesTheSolvedAlgebraicVariables(void)
 }
 
 /***************************************************
- * Finite differences through the solution
+ * Derivatives at fixed algebraic variables
  ***************************************************/
 
 void test_finiteDifferences_throughTheDiodeEquation_matchTheReducedJacobian(void)
@@ -736,6 +833,153 @@ void test_finiteDifferences_throughTheDiodeEquation_matchTheReducedJacobian(void
             double expected = diodeReducedJacobian(vN);
             TEST_ASSERT_DOUBLE_WITHIN(JACOBIAN_TOLERANCE * fabs(expected), expected, model->jacobian[0]);
         }
+    }
+}
+
+void test_ownPartialJacobian_getsThePartThroughTheDiodeEquationAdded(void)
+{
+    /* The model's df/dv_C at fixed v_n, -1/(R2*C), plus the part through
+       v_n that the core adds: the reduced Jacobian of the finite
+       differences */
+    modelInstance* m = newModel(&NETWORK_WITH_OWN_JACOBIAN);
+    TEST_ASSERT_NOT_NULL(m);
+    ((Params*)m->params)->diode = true;
+    double inputs[] = { 1.0, 5.0 };
+    double capacitorVoltages[] = { 0.0, 0.3, 0.5 };
+
+    for (size_t i = 0; i < ARRAY_LEN(inputs); i++) {
+        for (size_t j = 0; j < ARRAY_LEN(capacitorVoltages); j++) {
+            double u = inputs[i];
+            double vC = capacitorVoltages[j];
+            double vN = diodeNodeVoltage(u, vC);
+            setValues(m, u, vC, vN);
+
+            TEST_ASSERT_EQUAL(SIM_OK, evaluateJacobian(m));
+
+            double expected = diodeReducedJacobian(vN);
+            TEST_ASSERT_DOUBLE_WITHIN(JACOBIAN_TOLERANCE * fabs(expected), expected, m->jacobian[0]);
+        }
+    }
+    freeModel(m);
+}
+
+void test_jacobian_solvesNothing_andMovesTheAlgebraicVariablesLinearly(void)
+{
+    /* With f at the solution: g and dg/dw at the unperturbed point (g at
+       both sides of the central difference), then per state one g for the
+       linear response of v_n and one f, with the model's own partial or
+       without it. No Newton iteration */
+    const modelDefinition* definitions[] = { &NETWORK, &NETWORK_WITH_OWN_JACOBIAN };
+
+    for (size_t k = 0; k < ARRAY_LEN(definitions); k++) {
+        modelInstance* m = newModel(definitions[k]);
+        TEST_ASSERT_NOT_NULL(m);
+        ((Params*)m->params)->diode = true;
+        setValues(m, 5.0, 0.3, diodeNodeVoltage(5.0, 0.3));
+        TEST_ASSERT_EQUAL(SIM_OK, evaluateDerivatives(m));
+        modelCounts before = m->statistics.total;
+
+        TEST_ASSERT_EQUAL(SIM_OK, evaluateJacobianWithCurrentDerivatives(m));
+
+        const modelCounts* after = &m->statistics.total;
+        TEST_ASSERT_EQUAL_UINT64_MESSAGE(1 + 2 + 1, after->residuals - before.residuals, definitions[k]->name);
+        TEST_ASSERT_EQUAL_UINT64_MESSAGE(1, after->derivatives - before.derivatives, definitions[k]->name);
+        TEST_ASSERT_EQUAL_UINT64_MESSAGE(0, after->algebraicIterations - before.algebraicIterations,
+                                         definitions[k]->name);
+        freeModel(m);
+    }
+}
+
+void test_timeDerivative_solvesNothing_andMovesTheAlgebraicVariablesLinearly(void)
+{
+    /* g and dg/dw at the unperturbed point (g at both sides of the central
+       difference), then one g and one f at t + delta, or at t with the
+       model's own partial. No Newton iteration */
+    const modelDefinition* definitions[] = { &NETWORK, &NETWORK_WITH_OWN_JACOBIAN };
+
+    for (size_t k = 0; k < ARRAY_LEN(definitions); k++) {
+        modelInstance* m = newModel(definitions[k]);
+        TEST_ASSERT_NOT_NULL(m);
+        ((Params*)m->params)->diode = true;
+        setValues(m, 5.0, 0.3, diodeNodeVoltage(5.0, 0.3));
+        TEST_ASSERT_EQUAL(SIM_OK, evaluateDerivatives(m));
+        modelCounts before = m->statistics.total;
+
+        TEST_ASSERT_EQUAL(SIM_OK, evaluateTimeDerivativeWithCurrentDerivatives(m));
+
+        const modelCounts* after = &m->statistics.total;
+        TEST_ASSERT_EQUAL_UINT64_MESSAGE(1 + 2 + 1, after->residuals - before.residuals, definitions[k]->name);
+        TEST_ASSERT_EQUAL_UINT64_MESSAGE(1, after->derivatives - before.derivatives, definitions[k]->name);
+        TEST_ASSERT_EQUAL_UINT64_MESSAGE(0, after->algebraicIterations - before.algebraicIterations,
+                                         definitions[k]->name);
+        freeModel(m);
+    }
+}
+
+void test_derivatives_leaveTheModelData(void)
+{
+    /* The Jacobian and the time derivative, by finite differences and from
+       the model's own partials, leave every byte of the model data where f
+       at the solution left it */
+    const modelDefinition* definitions[] = { &NETWORK, &NETWORK_WITH_OWN_JACOBIAN };
+
+    for (size_t k = 0; k < ARRAY_LEN(definitions); k++) {
+        modelInstance* m = newModel(definitions[k]);
+        TEST_ASSERT_NOT_NULL(m);
+        size_t size = modelDataSize(definitions[k]);
+        void* before = malloc(size);
+        void* after = malloc(size);
+        TEST_ASSERT_NOT_NULL(before);
+        TEST_ASSERT_NOT_NULL(after);
+        ((Params*)m->params)->diode = true;
+        setValues(m, 5.0, 0.3, diodeNodeVoltage(5.0, 0.3) + 1e-6);
+        m->time = 1.0;
+        TEST_ASSERT_EQUAL(SIM_OK, evaluateDerivatives(m));
+        saveModelData(m, before);
+
+        TEST_ASSERT_EQUAL(SIM_OK, evaluateJacobianWithCurrentDerivatives(m));
+        saveModelData(m, after);
+        TEST_ASSERT_EQUAL_MEMORY_MESSAGE(before, after, size, definitions[k]->name);
+
+        TEST_ASSERT_EQUAL(SIM_OK, evaluateTimeDerivativeWithCurrentDerivatives(m));
+        saveModelData(m, after);
+        TEST_ASSERT_EQUAL_MEMORY_MESSAGE(before, after, size, definitions[k]->name);
+
+        free(before);
+        free(after);
+        freeModel(m);
+    }
+}
+
+void test_jacobian_dependsOnlyOnTheModelData_notOnWhatWasSolvedBefore(void)
+{
+    /* Every derivative takes dg/dw at its own unperturbed point. The LU of
+       the last solution is work memory, which a snapshot does not restore:
+       after another point was solved and the snapshot restored, the
+       Jacobian at the current derivatives has the same bits, by finite
+       differences and with the model's own partial */
+    const modelDefinition* definitions[] = { &NETWORK, &NETWORK_WITH_OWN_JACOBIAN };
+
+    for (size_t k = 0; k < ARRAY_LEN(definitions); k++) {
+        modelInstance* m = newModel(definitions[k]);
+        TEST_ASSERT_NOT_NULL(m);
+        void* snapshot = malloc(modelDataSize(definitions[k]));
+        TEST_ASSERT_NOT_NULL(snapshot);
+        ((Params*)m->params)->diode = true;
+        setValues(m, 5.0, 0.3, diodeNodeVoltage(5.0, 0.3));
+        TEST_ASSERT_EQUAL(SIM_OK, evaluateDerivatives(m));
+        saveModelData(m, snapshot);
+        TEST_ASSERT_EQUAL(SIM_OK, evaluateJacobianWithCurrentDerivatives(m));
+        double first = m->jacobian[0];
+
+        setValues(m, 1.0, 0.0, diodeNodeVoltage(1.0, 0.0));
+        TEST_ASSERT_EQUAL(SIM_OK, evaluateDerivatives(m));
+        restoreModelData(m, snapshot);
+        TEST_ASSERT_EQUAL(SIM_OK, evaluateJacobianWithCurrentDerivatives(m));
+
+        TEST_ASSERT_EQUAL_UINT64_MESSAGE(bitsOf(first), bitsOf(m->jacobian[0]), definitions[k]->name);
+        free(snapshot);
+        freeModel(m);
     }
 }
 
@@ -823,11 +1067,53 @@ void test_directionalDerivative_throughTheDiodeEquation_matchesTheReducedDerivat
     }
 }
 
+void test_directionalDerivative_whereTheDiodeBeginsToConduct_hasNoTruncationErrorOfDgDw(void)
+{
+    /* The linear response of v_n divides by dg/dw, whose error no Newton
+       iteration absorbs: d(v_n)/du is accurate to the rounding of v_n only
+       with dg/dw by central differences */
+    ((Params*)model->params)->diode = true;
+    double capacitorVoltages[] = { 0.0, 0.2 };
+
+    for (size_t j = 0; j < ARRAY_LEN(capacitorVoltages); j++) {
+        double vC = capacitorVoltages[j];
+        double vN = diodeNodeVoltage(1.0, vC);
+        setValues(model, 1.0, vC, vN);
+
+        double gd = SATURATION_CURRENT / THERMAL_VOLTAGE * exp(vN / THERMAL_VOLTAGE);
+        double expected = (1.0 / R) / (2.0 / R + gd);
+        TEST_ASSERT_DOUBLE_WITHIN(CONDUCTION_ONSET_TOLERANCE * expected, expected, nodeDerivative());
+    }
+}
+
+void test_directionalDerivative_solvesOnlyTheUnperturbedPoint(void)
+{
+    /* The solution at the unperturbed point costs what evaluateOutputs()
+       costs from the same values. Then g and dg/dw there (g at both sides of
+       the central difference) and one g for the column of u: no further
+       Newton iteration */
+    ((Params*)model->params)->diode = true;
+    setValues(model, 5.0, 0.3, diodeNodeVoltage(5.0, 0.3) + 1e-6);
+    modelCounts start = model->statistics.total;
+    TEST_ASSERT_EQUAL(SIM_OK, evaluateOutputs(model));
+    uint64_t solutionResiduals = model->statistics.total.residuals - start.residuals;
+    uint64_t solutionIterations = model->statistics.total.algebraicIterations - start.algebraicIterations;
+
+    setValues(model, 5.0, 0.3, diodeNodeVoltage(5.0, 0.3) + 1e-6);
+    start = model->statistics.total;
+    nodeDerivative();
+
+    TEST_ASSERT_EQUAL_UINT64(solutionResiduals + 1 + 2 + 1, model->statistics.total.residuals - start.residuals);
+    TEST_ASSERT_EQUAL_UINT64(solutionIterations,
+                             model->statistics.total.algebraicIterations - start.algebraicIterations);
+}
+
 void test_directionalDerivative_leavesTheModelData_andRepeatsBitForBit(void)
 {
-    /* every column, and the unperturbed point, start their solution from the
-       algebraic variables the call found, which it leaves as they were: a
-       second call gives the same bits */
+    /* the unperturbed point starts its solution from the algebraic
+       variables the call found, the column moves them linearly from that
+       solution, and the call leaves them as they were: a second call gives
+       the same bits */
     ((Params*)model->params)->diode = true;
     setValues(model, 5.0, 0.3, diodeNodeVoltage(5.0, 0.3) + 1e-6);  /* not quite solved */
     size_t size = modelDataSize(&NETWORK);
@@ -860,7 +1146,9 @@ static simStatus nodeDerivativeOf(modelInstance* m, double* result)
 void test_ownDirectionalDerivative_readsTheSolutionAtTheCurrentValues_andSetsItBack(void)
 {
     /* v_n was solved for another input: the call solves it for the current
-       one before the model's own derivative reads it */
+       one before the model's own derivative reads it. The model's partial
+       is 0, the part through v_n is the voltage divider, 1/3 times the seed
+       2 */
     modelInstance* m = newModel(&NETWORK_WITH_OWN_DERIVATIVE);
     TEST_ASSERT_NOT_NULL(m);
     double stale = linearNodeVoltage(1.0, 0.6);
@@ -870,9 +1158,43 @@ void test_ownDirectionalDerivative_readsTheSolutionAtTheCurrentValues_andSetsItB
     TEST_ASSERT_EQUAL(SIM_OK, nodeDerivativeOf(m, &result));
 
     TEST_ASSERT_DOUBLE_WITHIN(1e-15, linearNodeVoltage(3.0, 0.6), seenByOwnDerivative);
-    TEST_ASSERT_EQUAL_DOUBLE(2.0 / 3.0, result);
+    TEST_ASSERT_DOUBLE_WITHIN(2.0 * DIVIDER_TOLERANCE, 2.0 / 3.0, result);
     TEST_ASSERT_EQUAL_UINT64(bitsOf(stale), bitsOf(m->algebraics[0]));
     freeModel(m);
+}
+
+/* d(node)/du and d(current)/du of the network with two outputs, seed 1 */
+static void currentDerivatives(modelInstance* m, double results[2])
+{
+    unsigned int unknowns[] = { 6, 7 };  /* node, current in CURRENT_VARIABLES */
+    unsigned int known = 5;              /* u */
+    double seed = 1.0;
+
+    TEST_ASSERT_EQUAL_STRING("u", CURRENT_VARIABLES[known].name);
+    TEST_ASSERT_EQUAL(SIM_OK, evaluateDirectionalDerivative(m, false, unknowns, 2, &known, 1, &seed, results));
+}
+
+void test_ownDirectionalDerivative_getsThePartThroughTheAlgebraicVariablesAdded(void)
+{
+    /* d(current)/du = (1 - d(v_n)/du)/R1 = (1 - 1/3)/R1: the model's
+       partial 1/R1 and the part through v_n, -(1/3)/R1, which the core adds.
+       The node declares no dependency on u, so it gets exactly 0, from the
+       model and from the part through v_n, which would be 1/3. The finite
+       differences agree on both */
+    const modelDefinition* definitions[] = { &CURRENT, &CURRENT_WITH_OWN_DERIVATIVE };
+
+    for (size_t k = 0; k < ARRAY_LEN(definitions); k++) {
+        modelInstance* m = newModel(definitions[k]);
+        TEST_ASSERT_NOT_NULL(m);
+        setValues(m, 3.0, 0.6, 0.0);
+        double results[2] = { NAN, NAN };
+
+        currentDerivatives(m, results);
+
+        TEST_ASSERT_EQUAL_UINT64_MESSAGE(bitsOf(0.0), bitsOf(results[0]), definitions[k]->name);
+        TEST_ASSERT_DOUBLE_WITHIN_MESSAGE(DIVIDER_TOLERANCE / R, (2.0 / 3.0) / R, results[1], definitions[k]->name);
+        freeModel(m);
+    }
 }
 
 void test_ownDirectionalDerivative_passesAFailedSolutionOn_withoutBeingCalled(void)
@@ -899,7 +1221,7 @@ static double nodeTimeDerivative(void)
     return result;
 }
 
-void test_outputDerivative_followsTheCapacitor_throughTheSolution(void)
+void test_outputDerivative_followsTheCapacitor_alongTheAlgebraicEquation(void)
 {
     /* d(v_n)/dt = d(v_n)/d(v_C) * dv_C/dt, with dv_C/dt = (v_n - v_C)/(R2*C)
        and d(v_n)/d(v_C) = (1/R2)/(1/R1 + 1/R2 + g3): 1/3 for the linear
@@ -928,16 +1250,46 @@ void test_outputDerivative_followsTheCapacitor_throughTheSolution(void)
     }
 }
 
-void test_finiteDifferenceInTime_ofATimeIndependentNetwork_isRounding(void)
+void test_finiteDifferenceInTime_ofATimeIndependentNetwork_isExactlyZero(void)
 {
-    /* With algebraic equations the difference in time is not exactly 0: the
-       solution at t + delta differs from the one at t by rounding, divided by
-       delta (measured 1.2e-6 at t = 0, 3.7e-9 at t = 1) */
-    setValues(model, 1.0, 0.0, 0.0);
+    /* g does not read t, so the residuals at t + delta are those at t bit
+       for bit, v_n does not move, and f is the one at t: exactly 0, also at
+       t = 0 */
+    double times[] = { 0.0, 1.0 };
 
-    model->time = 1.0;
-    TEST_ASSERT_EQUAL(SIM_OK, evaluateTimeDerivative(model));
-    TEST_ASSERT_DOUBLE_WITHIN(1e-7, 0.0, model->timeDerivative[0]);
+    for (size_t k = 0; k < ARRAY_LEN(times); k++) {
+        setValues(model, 1.0, 0.0, 0.0);
+        model->time = times[k];
+
+        TEST_ASSERT_EQUAL(SIM_OK, evaluateTimeDerivative(model));
+        TEST_ASSERT_TRUE(model->timeDerivative[0] == 0.0);
+    }
+}
+
+/* d(cubic lag)/dt = 1 * dw/dt = 10*cos(10t)/(1 + 3w^2), from
+   w + w^3 = sin(10t) */
+void test_timeDerivative_throughTheCubic_byDifferenceAndFromTheOwnPartial(void)
+{
+    const modelDefinition* definitions[] = { &CUBIC_LAG_WITH_JACOBIAN, &CUBIC_LAG_WITH_OWN_TIME_DERIVATIVE };
+    double times[] = { 0.05, 0.3, 1.0 };
+
+    for (size_t k = 0; k < ARRAY_LEN(definitions); k++) {
+        modelInstance* m = newModel(definitions[k]);
+        TEST_ASSERT_NOT_NULL(m);
+        for (size_t i = 0; i < ARRAY_LEN(times); i++) {
+            m->time = times[i];
+            m->states[0] = 0.2;
+            m->algebraics[0] = 0.0;
+
+            TEST_ASSERT_EQUAL(SIM_OK, evaluateTimeDerivative(m));
+
+            double w = m->algebraics[0];
+            double expected = 10.0 * cos(10.0 * times[i]) / (1.0 + 3.0 * w * w);
+            TEST_ASSERT_DOUBLE_WITHIN_MESSAGE(CUBIC_TIME_DERIVATIVE_TOLERANCE * fmax(fabs(expected), 1.0), expected,
+                                              m->timeDerivative[0], definitions[k]->name);
+        }
+        freeModel(m);
+    }
 }
 
 /***************************************************
@@ -1039,11 +1391,11 @@ void test_initializeModel_reportsAFailedSolution_andKeepsTheGuess(void)
  * simulateTo
  ***************************************************/
 
-void test_simulateTo_withFiniteDifferencesThroughTheSolution_followsTheAnalyticSolution(void)
+void test_simulateTo_withFiniteDifferences_followsTheAnalyticSolution(void)
 {
-    /* ROS34PW2 without a Jacobian of its own differentiates f through the
-       solution of the algebraic equation in every step. The input steps from
-       1 to 3 V at t = 3 (between two calls). Measured errors at the model's
+    /* ROS34PW2 without a Jacobian of its own differentiates f at fixed v_n,
+       with its linear response, in every step. The input steps from 1 to
+       3 V at t = 3 (between two calls). Measured errors at the model's
        tolerance 1e-6: 1.4e-7 (t = 3) and 4.7e-7 (t = 6) */
     modelInstance* m = newModel(&NETWORK_ROS34PW2);
     double tau = 1.5 * R * CAPACITANCE;  /* (R2 + R1*R3/(R1 + R3))*C */
@@ -1196,14 +1548,23 @@ int main(void)
     RUN_TEST(test_dampedSolve_convergesWhereTheFullStepOvershoots);
 
     RUN_TEST(test_finiteDifferences_throughTheDiodeEquation_matchTheReducedJacobian);
+    RUN_TEST(test_ownPartialJacobian_getsThePartThroughTheDiodeEquationAdded);
+    RUN_TEST(test_jacobian_solvesNothing_andMovesTheAlgebraicVariablesLinearly);
+    RUN_TEST(test_timeDerivative_solvesNothing_andMovesTheAlgebraicVariablesLinearly);
+    RUN_TEST(test_derivatives_leaveTheModelData);
+    RUN_TEST(test_jacobian_dependsOnlyOnTheModelData_notOnWhatWasSolvedBefore);
     RUN_TEST(test_finiteDifferences_leaveTheAlgebraicVariablesOfTheUnperturbedPoint);
     RUN_TEST(test_directionalDerivative_ofTheLinearNetwork_isTheVoltageDivider);
     RUN_TEST(test_directionalDerivative_throughTheDiodeEquation_matchesTheReducedDerivative);
+    RUN_TEST(test_directionalDerivative_whereTheDiodeBeginsToConduct_hasNoTruncationErrorOfDgDw);
+    RUN_TEST(test_directionalDerivative_solvesOnlyTheUnperturbedPoint);
     RUN_TEST(test_directionalDerivative_leavesTheModelData_andRepeatsBitForBit);
     RUN_TEST(test_ownDirectionalDerivative_readsTheSolutionAtTheCurrentValues_andSetsItBack);
+    RUN_TEST(test_ownDirectionalDerivative_getsThePartThroughTheAlgebraicVariablesAdded);
     RUN_TEST(test_ownDirectionalDerivative_passesAFailedSolutionOn_withoutBeingCalled);
-    RUN_TEST(test_outputDerivative_followsTheCapacitor_throughTheSolution);
-    RUN_TEST(test_finiteDifferenceInTime_ofATimeIndependentNetwork_isRounding);
+    RUN_TEST(test_outputDerivative_followsTheCapacitor_alongTheAlgebraicEquation);
+    RUN_TEST(test_finiteDifferenceInTime_ofATimeIndependentNetwork_isExactlyZero);
+    RUN_TEST(test_timeDerivative_throughTheCubic_byDifferenceAndFromTheOwnPartial);
 
     RUN_TEST(test_initializeModel_solvesAfterInitialize);
     RUN_TEST(test_initializeModel_startsEveryRunFromTheSameGuess);
@@ -1212,7 +1573,7 @@ int main(void)
     RUN_TEST(test_initializeModel_convergesFromAGuessOnTheSteepSideOfTheDiode);
     RUN_TEST(test_initializeModel_reportsAFailedSolution_andKeepsTheGuess);
 
-    RUN_TEST(test_simulateTo_withFiniteDifferencesThroughTheSolution_followsTheAnalyticSolution);
+    RUN_TEST(test_simulateTo_withFiniteDifferences_followsTheAnalyticSolution);
     RUN_TEST(test_simulateTo_discardsAFailedSolution_andRollsBack);
     RUN_TEST(test_jumpOfTheInput_farAboveTheForwardVoltage_isSolvedForTheOutputs_andAtTheStartOfAStep);
     RUN_TEST(test_simulateTo_dormandPrince5_shortensAStepWhoseStageHasNoSolution);

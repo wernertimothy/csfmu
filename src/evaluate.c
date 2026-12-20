@@ -37,12 +37,15 @@
 /* The vectors of model->algebraicScratch (ALGEBRAIC_SCRATCH_VECTORS) */
 enum {
     ALGEBRAIC_BASE_RESIDUALS,  /* evaluateAlgebraics(): the residuals at the current iterate */
-    ALGEBRAIC_INCREMENT,       /* evaluateAlgebraics(): the Newton increment */
+    ALGEBRAIC_INCREMENT,       /* evaluateAlgebraics(): the Newton increment; centralDifferenceColumns(): the
+                                  residuals at w - delta */
     ALGEBRAIC_START,           /* evaluateAlgebraics(): the algebraic variables at its start */
-    ALGEBRAIC_UNPERTURBED,     /* finite differences of f, and evaluateOutputDerivatives(): the algebraic
-                                  variables at the unperturbed point */
+    ALGEBRAIC_UNPERTURBED,     /* the derivatives at fixed algebraic variables: the algebraic variables at the
+                                  unperturbed point (see prepareAlgebraicResponse()) */
     ALGEBRAIC_ITERATE,         /* evaluateAlgebraics(): the current iterate, from which a damped step starts */
-    ALGEBRAIC_CORRECTION       /* evaluateAlgebraics(): the simplified correction of a damped step */
+    ALGEBRAIC_CORRECTION,      /* evaluateAlgebraics(): the simplified correction of a damped step */
+    ALGEBRAIC_UNPERTURBED_RESIDUALS  /* the derivatives at fixed algebraic variables: the residuals at the
+                                        unperturbed point */
 };
 
 /* Vector k of model->algebraicScratch */
@@ -61,12 +64,15 @@ typedef simStatus (*perturbedEvaluation)(modelInstance* model);
  *   vector: column j of the m x n matrix (row by row) is
  *       (result(v + delta_j * e_j) - base) / delta_j
  *   with delta_j = finiteDifferenceIncrement(v_j, nominals[j]), the increment
- *   actually taken. base holds the result at the unperturbed vector
+ *   actually taken. base holds the result at the unperturbed vector; NULL
+ *   means that the evaluation writes the difference itself (the state
+ *   derivatives with a mass matrix, see derivativesAtLinearResponse()), and
+ *   the column is result / delta_j
  * - A perturbed entry is set back to the value it had, not by subtracting
  *   the increment, so the vector is unchanged bit for bit; also after an
  *   evaluation that failed
  * - Shared by the Jacobian df/dx of the states (evaluateJacobian()) and the
- *   Jacobian dg/dw of the algebraic equations (evaluateAlgebraics())
+ *   Jacobian dg/dw of Newton's method (evaluateAlgebraics())
  */
 static simStatus forwardDifferenceColumns(modelInstance* model, perturbedEvaluation evaluate, double* vector,
                                           const double* nominals, size_t n, const double* result,
@@ -84,7 +90,7 @@ static simStatus forwardDifferenceColumns(modelInstance* model, perturbedEvaluat
         }
 
         for (size_t i = 0; i < m; i++) {
-            matrix[i * n + j] = (result[i] - base[i]) / increment;
+            matrix[i * n + j] = (base ? result[i] - base[i] : result[i]) / increment;
         }
     }
     return SIM_OK;
@@ -137,6 +143,14 @@ static simStatus evaluateResiduals(modelInstance* model)
 static double algebraicScale(const modelInstance* model, size_t i, double rtol, double magnitude)
 {
     return ABSOLUTE_TOLERANCE_FRACTION * rtol * model->algebraicNominals[i] + rtol * magnitude;
+}
+
+/* The failure of a Jacobian dg/dw that cannot be decomposed: SIM_DISCARD */
+static simStatus singularAlgebraicJacobian(modelInstance* model)
+{
+    return modelDiscard(model, "The Jacobian dg/dw of the algebraic equations is singular or not finite at "
+                               "t = %.16g: the algebraic equations must determine every algebraic variable "
+                               "(index 1).", model->time);
 }
 
 /**
@@ -211,12 +225,17 @@ static simStatus dampedNewtonStep(modelInstance* model, const double* iterate, c
  *   differences (the full Newton method, like the implicit integrators):
  *   residuals g(w), the columns of dg/dw, LU, the increment dw = -J^-1 g(w),
  *   w += dw, damped where the full step does not reduce the correction
- *   (dampedNewtonStep()). The convergence test comes after the increment is applied, so
- *   every call takes at least one step: a test of the residual before the
- *   first step would accept the start of a call at a slightly perturbed
- *   point (a finite difference of f) as converged, and the difference would
- *   not see the algebraic variables move (an error of percent instead of
- *   about 1e-8 in a Jacobian, measured on a diode network)
+ *   (dampedNewtonStep()). The convergence test comes after the increment is
+ *   applied, so every call takes at least one step: a test of the residual
+ *   before the first step would accept the start of a call at a slightly
+ *   perturbed point as converged. The directional derivatives during the
+ *   initialization difference whole initialization runs (see
+ *   evaluateDirectionalDerivative()), and every run starts its solution from
+ *   the same guesses: where these already solve the unperturbed equations, a
+ *   perturbed run that took no step would not see the algebraic variables
+ *   move (an error of percent instead of about 1e-8 in a finite difference
+ *   through a solution, measured on a diode network). The other derivatives
+ *   do not solve at their perturbed points (see prepareAlgebraicResponse())
  * - The increment is measured in the scaled root mean square norm of the
  *   integrators: dw_i / (atol_i + rtol * |w_i|) at the new iterate, and the
  *   bound is ALGEBRAIC_NEWTON_TOLERANCE, or 10 * DBL_EPSILON / rtol where
@@ -278,9 +297,7 @@ simStatus evaluateAlgebraics(modelInstance* model)
             break;
         }
         if (luDecompose(nw, model->algebraicJacobian, model->algebraicPivots) < nw) {
-            status = modelDiscard(model, "The Jacobian dg/dw of the algebraic equations is singular or not finite "
-                                         "at t = %.16g: the algebraic equations must determine every algebraic "
-                                         "variable (index 1).", model->time);
+            status = singularAlgebraicJacobian(model);
             break;
         }
 
@@ -319,6 +336,14 @@ simStatus evaluateAlgebraics(modelInstance* model)
 /***************************************************
  * Mass matrix
  ***************************************************/
+
+/* The failure of a mass matrix that cannot be decomposed at finite states:
+   SIM_DISCARD, naming the pivot */
+static simStatus singularMassMatrix(modelInstance* model, size_t pivot)
+{
+    return modelDiscard(model, "The mass matrix is singular or not finite at t = %.16g (pivot %zu, counted from 0): "
+                               "it must be nonsingular wherever the model is simulated.", model->time, pivot);
+}
 
 /**
  * Implementation notes for solveMassMatrix():
@@ -365,8 +390,7 @@ static simStatus solveMassMatrix(modelInstance* model)
     def->getMassMatrix(model);
     size_t pivot = luDecompose(nx, model->massMatrix, model->massMatrixPivots);
     if (pivot < nx) {
-        return modelDiscard(model, "The mass matrix is singular or not finite at t = %.16g (pivot %zu, counted from "
-                                   "0): it must be nonsingular wherever the model is simulated.", model->time, pivot);
+        return singularMassMatrix(model, pivot);
     }
     luSolve(nx, model->massMatrix, model->massMatrixPivots, model->stateDerivatives);
     return SIM_OK;
@@ -381,9 +405,8 @@ void applyInputProvider(modelInstance* model)
 
 /**
  * Implementation notes for derivativesAtCurrentInputs():
- * - evaluateDerivatives() without the input provider: f at the inputs as
- *   they are, which the time derivative needs to evaluate f at the inputs of
- *   another time (see addInputTimeDerivative())
+ * - evaluateDerivatives() without the input provider: dx/dt at the inputs
+ *   as they are
  * - The steps in this order: the solution of the algebraic equations, the
  *   state equation, the solution with the mass matrix
  * - A model without algebraic variables calls the state equation only
@@ -436,6 +459,412 @@ simStatus evaluateOutputs(modelInstance* model)
     }
     model->getOutputs(model);
     return SIM_OK;
+}
+
+/***************************************************
+ * Derivatives at fixed algebraic variables
+ ***************************************************/
+
+/* Sets n values to NaN: a derivative at states that are not finite, where the
+   mass matrix is not evaluated (see solveMassMatrix()) */
+static void setNotANumber(double* values, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        values[i] = NAN;
+    }
+}
+
+/* Whether the differences of the state derivatives need what
+   prepareLinearResponse() keeps: with algebraic variables or a mass matrix */
+static bool needsLinearResponse(const modelDefinition* def)
+{
+    return def->numberOfAlgebraics > 0 || def->getMassMatrix;
+}
+
+/* Sets the algebraic variables back to those of the unperturbed point, kept
+   by prepareAlgebraicResponse() (nothing to set without algebraic variables) */
+static void restoreUnperturbedAlgebraics(modelInstance* model)
+{
+    size_t nw = model->def->numberOfAlgebraics;
+    if (nw > 0) {
+        memcpy(model->algebraics, algebraicVector(model, ALGEBRAIC_UNPERTURBED), nw * sizeof(double));
+    }
+}
+
+/* The increment of a central difference: cbrt(eps) * max(|x|, nominal), the
+   balance of its truncation error (of order delta^2) and its rounding error
+   (of order eps / delta) */
+static double centralDifferenceIncrement(double x, double nominal)
+{
+    return cbrt(DBL_EPSILON) * fmax(fabs(x), nominal);
+}
+
+/**
+ * Implementation notes for centralDifferenceColumns():
+ * - Central differences of the residuals with respect to the algebraic
+ *   variables: column j of dg/dw is
+ *       (g(w + delta_j * e_j) - g(w - delta_j * e_j)) / (w_j+ - w_j-)
+ *   with the values w_j+ and w_j- the entry actually takes, and delta_j from
+ *   centralDifferenceIncrement() with the nominal of w_j
+ * - The residuals at w - delta wait in the vector ALGEBRAIC_INCREMENT, free
+ *   while no solution runs
+ * - A perturbed entry is set back to the value it had, also after an
+ *   evaluation that failed
+ */
+static simStatus centralDifferenceColumns(modelInstance* model)
+{
+    size_t nw = model->def->numberOfAlgebraics;
+    double* w = model->algebraics;
+    double* below = algebraicVector(model, ALGEBRAIC_INCREMENT);
+    const double* residuals = model->algebraicResiduals;
+
+    for (size_t j = 0; j < nw; j++) {
+        double value = w[j];
+        double delta = centralDifferenceIncrement(value, model->algebraicNominals[j]);
+        double upper = value + delta;
+        double lower = value - delta;
+
+        w[j] = lower;
+        simStatus status = evaluateResiduals(model);
+        if (status == SIM_OK) {
+            memcpy(below, residuals, nw * sizeof(double));
+            w[j] = upper;
+            status = evaluateResiduals(model);
+        }
+        w[j] = value;
+        if (status != SIM_OK) {
+            return status;
+        }
+
+        for (size_t i = 0; i < nw; i++) {
+            model->algebraicJacobian[i * nw + j] = (residuals[i] - below[i]) / (upper - lower);
+        }
+    }
+    return SIM_OK;
+}
+
+/**
+ * Implementation notes for prepareAlgebraicResponse():
+ * - The derivatives of a model with algebraic variables (the Jacobian, the
+ *   time derivative, the directional derivative and the time derivatives of
+ *   the outputs) are computed at fixed algebraic variables and made total by
+ *   the linear response of the algebraic variables (moveAlgebraicsLinearly()):
+ *       dw = -(dg/dw)^-1 * dg
+ *   for a change dg of the residuals at fixed w. No perturbed point solves
+ *   g = 0, so no difference depends on how far a solution converged
+ * - At the unperturbed point, whose algebraic variables w_b solve g = 0: keeps
+ *   w_b and the residuals g_b there (not exactly 0, the solution stops at its
+ *   tolerance), and decomposes dg/dw at w_b by central differences
+ *   (centralDifferenceColumns()): 1 + 2 * nw evaluations of g, no Newton
+ *   iteration
+ * - Central, not forward differences: the error of dg/dw goes into the
+ *   derivatives in full, as no Newton iteration absorbs it. A forward
+ *   difference errs by about delta * |g_ww| / (2 * |g_w|), up to 1.7e-7
+ *   relative on a diode, where Newton's method only needs a dg/dw good
+ *   enough to converge. Measured on a diode network, the derivative of the
+ *   node voltage by the input: 1.9e-7 ... 3.8e-7 relative with forward
+ *   differences, 8.9e-9 ... 1.2e-7 with central ones
+ * - dg/dw is computed here for every derivative, at w_b: the LU of the last
+ *   solution belongs to its last iterate, one increment before w_b, and it is
+ *   work memory, not part of the model data, so a derivative that read it
+ *   would depend on what was solved before (and differ after a snapshot is
+ *   restored)
+ * - The LU is kept in model->algebraicJacobian, which no solution overwrites
+ *   before the derivative is done
+ * - On failure the algebraic variables are as they were (the differences set
+ *   them back), so the caller has nothing to set back
+ * - A model without algebraic variables has nothing to prepare
+ */
+static simStatus prepareAlgebraicResponse(modelInstance* model)
+{
+    size_t nw = model->def->numberOfAlgebraics;
+    if (nw == 0) {
+        return SIM_OK;
+    }
+
+    simStatus status = checkAlgebraicSetup(model);
+    if (status != SIM_OK) {
+        return status;
+    }
+
+    memcpy(algebraicVector(model, ALGEBRAIC_UNPERTURBED), model->algebraics, nw * sizeof(double));
+    if ((status = evaluateResiduals(model)) != SIM_OK) {
+        return status;
+    }
+    memcpy(algebraicVector(model, ALGEBRAIC_UNPERTURBED_RESIDUALS), model->algebraicResiduals, nw * sizeof(double));
+
+    if ((status = centralDifferenceColumns(model)) != SIM_OK) {
+        return status;
+    }
+    if (luDecompose(nw, model->algebraicJacobian, model->algebraicPivots) < nw) {
+        return singularAlgebraicJacobian(model);
+    }
+    return SIM_OK;
+}
+
+/**
+ * Implementation notes for moveAlgebraicsLinearly():
+ * - At a perturbed point (the time, the states or the inputs moved from the
+ *   unperturbed point of prepareAlgebraicResponse()), sets the algebraic
+ *   variables to their linear response
+ *       w = w_b - (dg/dw)^-1 * (g(perturbed, w_b) - g_b)
+ *   One evaluation of g, no Newton iteration
+ * - g_b is subtracted, so the residual that the solution left at the
+ *   unperturbed point does not enter: divided by the increment it would be
+ *   an error of the order of the tolerance over sqrt(eps)
+ * - A g that does not read what was moved gives the same residuals bit for
+ *   bit, so the algebraic variables stay w_b exactly
+ */
+static simStatus moveAlgebraicsLinearly(modelInstance* model)
+{
+    size_t nw = model->def->numberOfAlgebraics;
+    if (nw == 0) {
+        return SIM_OK;
+    }
+
+    const double* unperturbed = algebraicVector(model, ALGEBRAIC_UNPERTURBED);
+    const double* base = algebraicVector(model, ALGEBRAIC_UNPERTURBED_RESIDUALS);
+    double* w = model->algebraics;
+    double* change = model->algebraicResiduals;
+
+    memcpy(w, unperturbed, nw * sizeof(double));
+    simStatus status = evaluateResiduals(model);
+    if (status != SIM_OK) {
+        return status;
+    }
+    for (size_t i = 0; i < nw; i++) {
+        change[i] = base[i] - change[i];
+    }
+    luSolve(nw, model->algebraicJacobian, model->algebraicPivots, change);
+    for (size_t i = 0; i < nw; i++) {
+        w[i] = unperturbed[i] + change[i];
+    }
+    return SIM_OK;
+}
+
+/* The state equation at the current algebraic variables and inputs, without a
+   solution and without the mass matrix: the right-hand side f in
+   model->stateDerivatives, counted as an evaluation */
+static void rightHandSide(modelInstance* model)
+{
+    model->statistics.total.derivatives++;
+    model->getStateDerivatives(model);
+}
+
+/* The outputs at a perturbed point: the inputs of the provider at the current
+   time, the algebraic variables at their linear response, the output
+   equation (evaluateOutputs() without a solution) */
+static simStatus outputsAtLinearResponse(modelInstance* model)
+{
+    applyInputProvider(model);
+    simStatus status = moveAlgebraicsLinearly(model);
+    if (status != SIM_OK) {
+        return status;
+    }
+    model->getOutputs(model);
+    return SIM_OK;
+}
+
+/* Row i of M times a (M n x n, row by row). Every product M * a goes through
+   this function, so the same M gives the same bits at every point */
+static double massMatrixRowTimes(size_t n, const double* matrix, size_t i, const double* a)
+{
+    double sum = 0.0;
+    for (size_t j = 0; j < n; j++) {
+        sum += matrix[i * n + j] * a[j];
+    }
+    return sum;
+}
+
+/**
+ * Implementation notes for prepareMassMatrixResponse():
+ * - The derivatives of a model with a mass matrix are those of the solved
+ *   dx/dt = M^-1 * f. To first order a change of f and M changes dx/dt by
+ *       M_b^-1 * ((f - f_b) - (M - M_b) * a)
+ *   with a = dx/dt at the unperturbed point, so one LU of M serves every
+ *   perturbed point of a derivative instead of one per point
+ * - At the unperturbed point, with a in model->jacobianScratch and the states
+ *   finite: f_b and M_b * a in model->massMatrixScratch, and the LU of M_b in
+ *   model->massMatrixDecomposition (the pivots in model->massMatrixPivots).
+ *   One evaluation of f and of M
+ */
+static simStatus prepareMassMatrixResponse(modelInstance* model)
+{
+    size_t nx = model->def->numberOfStates;
+    double* rhs = model->massMatrixScratch;
+
+    rightHandSide(model);
+    memcpy(rhs, model->stateDerivatives, nx * sizeof(double));
+    model->def->getMassMatrix(model);
+    for (size_t i = 0; i < nx; i++) {
+        rhs[nx + i] = massMatrixRowTimes(nx, model->massMatrix, i, model->jacobianScratch);
+    }
+    memcpy(model->massMatrixDecomposition, model->massMatrix, nx * nx * sizeof(double));
+    size_t pivot = luDecompose(nx, model->massMatrixDecomposition, model->massMatrixPivots);
+    if (pivot < nx) {
+        return singularMassMatrix(model, pivot);
+    }
+    return SIM_OK;
+}
+
+/**
+ * Implementation notes for subtractMassMatrixChange():
+ * - Subtracts the change of M times a, (M - M_b) * a, from d at a perturbed
+ *   point: the difference of the two products, so an M that does not depend
+ *   on what was moved gives exactly 0
+ * - At states that are not finite M is not evaluated, and d is NaN (see
+ *   solveMassMatrix())
+ * - M is not decomposed at a perturbed point, so only an entry that is not
+ *   finite is a failure of M there: SIM_DISCARD, as solveMassMatrix() gives
+ *   at the same point
+ */
+static simStatus subtractMassMatrixChange(modelInstance* model, double* d)
+{
+    size_t nx = model->def->numberOfStates;
+    const double* a = model->jacobianScratch;
+    const double* unperturbedProduct = model->massMatrixScratch + nx;
+
+    if (modelFirstNonFiniteState(model) < nx) {
+        setNotANumber(d, nx);
+        return SIM_OK;
+    }
+
+    model->def->getMassMatrix(model);
+    for (size_t k = 0; k < nx * nx; k++) {
+        if (!isfinite(model->massMatrix[k])) {
+            return modelDiscard(model, "The mass matrix is not finite at t = %.16g (row %zu, column %zu, counted "
+                                       "from 0): it must be finite and nonsingular wherever the model is "
+                                       "simulated.",
+                                model->time, k / nx, k % nx);
+        }
+    }
+    for (size_t i = 0; i < nx; i++) {
+        d[i] -= massMatrixRowTimes(nx, model->massMatrix, i, a) - unperturbedProduct[i];
+    }
+    return SIM_OK;
+}
+
+/**
+ * Implementation notes for derivativesAtLinearResponse():
+ * - The state derivatives at a perturbed point whose inputs are set: the
+ *   algebraic variables at their linear response, then the right-hand side f
+ * - Without a mass matrix that is dx/dt there, and a column of a finite
+ *   difference is (dx/dt - a) / delta. Without algebraic variables either,
+ *   it is the evaluation of evaluateDerivatives() without the input provider,
+ *   call for call
+ * - With a mass matrix, model->stateDerivatives holds the change of dx/dt
+ *   instead, M_b^-1 * ((f - f_b) - (M - M_b) * a) (see
+ *   prepareMassMatrixResponse()), which a column divides by delta as it is.
+ *   The differences come before the solution, so a part of f or M that does
+ *   not depend on what was moved gives exactly 0
+ */
+static simStatus derivativesAtLinearResponse(modelInstance* model)
+{
+    simStatus status = moveAlgebraicsLinearly(model);
+    if (status != SIM_OK) {
+        return status;
+    }
+    rightHandSide(model);
+
+    if (model->def->getMassMatrix) {
+        size_t nx = model->def->numberOfStates;
+        double* d = model->stateDerivatives;
+        const double* rhs = model->massMatrixScratch;
+        for (size_t i = 0; i < nx; i++) {
+            d[i] -= rhs[i];
+        }
+        if ((status = subtractMassMatrixChange(model, d)) != SIM_OK) {
+            return status;
+        }
+        luSolve(nx, model->massMatrixDecomposition, model->massMatrixPivots, d);
+    }
+    return SIM_OK;
+}
+
+/* derivativesAtLinearResponse() with the inputs of the provider at the current
+   time: a perturbed point of the differences in the states or in time */
+static simStatus perturbedDerivatives(modelInstance* model)
+{
+    applyInputProvider(model);
+    return derivativesAtLinearResponse(model);
+}
+
+/**
+ * Implementation notes for prepareLinearResponse():
+ * - What the differences of the state derivatives of a model with algebraic
+ *   variables or a mass matrix need at the unperturbed point, with
+ *   a = dx/dt in model->jacobianScratch: the inputs of the provider at the
+ *   current time (the perturbed points read them too), then
+ *   prepareAlgebraicResponse() and, with a mass matrix,
+ *   prepareMassMatrixResponse()
+ * - With a mass matrix at states that are not finite, M is not evaluated and
+ *   *finite is false: the derivative is NaN there, as the state derivatives
+ *   are (see solveMassMatrix())
+ * - On failure the algebraic variables are as they were
+ */
+static simStatus prepareLinearResponse(modelInstance* model, bool* finite)
+{
+    *finite = true;
+    applyInputProvider(model);
+    simStatus status = prepareAlgebraicResponse(model);
+    if (status != SIM_OK || !model->def->getMassMatrix) {
+        return status;
+    }
+    if (modelFirstNonFiniteState(model) < model->def->numberOfStates) {
+        *finite = false;
+        return SIM_OK;
+    }
+    return prepareMassMatrixResponse(model);
+}
+
+/**
+ * Implementation notes for partialCorrection():
+ * - The part of a total derivative that the model's own partial derivative
+ *   (at fixed algebraic variables, of the right-hand side) leaves out, along
+ *   one value (a state or the time) moved by its increment:
+ *       d = (f(unperturbed, w_b + dw) - f_b) - (M(perturbed, w_b + dw) - M_b) * a
+ *   with the linear response dw of the algebraic variables to the move. f is
+ *   evaluated at the unperturbed value, whose part the partial covers; M at
+ *   the perturbed one, whose part no partial covers
+ * - Written to model->stateDerivatives; the caller divides it by the
+ *   increment, adds the partial and solves with M_b. Only the parts that
+ *   exist are evaluated: without algebraic variables f does not change, so
+ *   d starts at 0, and without a mass matrix there is no M
+ * - The inputs are held: the partial in time is the one at fixed inputs
+ * - The value and the algebraic variables are set back exactly
+ */
+static simStatus partialCorrection(modelInstance* model, double* value, double increment)
+{
+    const modelDefinition* def = model->def;
+    size_t nx = def->numberOfStates;
+    double unperturbed = *value;
+    double* d = model->stateDerivatives;
+    const double* rhs = def->getMassMatrix ? model->massMatrixScratch : model->jacobianScratch;
+
+    *value = unperturbed + increment;
+    simStatus status = moveAlgebraicsLinearly(model);
+    *value = unperturbed;
+    if (status != SIM_OK) {
+        return status;
+    }
+
+    if (def->numberOfAlgebraics > 0) {
+        rightHandSide(model);
+        for (size_t i = 0; i < nx; i++) {
+            d[i] -= rhs[i];
+        }
+    } else {
+        for (size_t i = 0; i < nx; i++) {
+            d[i] = 0.0;
+        }
+    }
+    if (def->getMassMatrix) {
+        *value = unperturbed + increment;
+        status = subtractMassMatrixChange(model, d);
+        *value = unperturbed;
+    }
+    restoreUnperturbedAlgebraics(model);
+    return status;
 }
 
 /***************************************************
@@ -532,6 +961,13 @@ static simStatus evaluateDirectionalPoint(modelInstance* model, bool initializat
     return evaluateOutputs(model);
 }
 
+/* The unknowns at a perturbed point: during the initialization a whole run,
+   after it the outputs at the linear response of the algebraic variables */
+static simStatus perturbedDirectionalPoint(modelInstance* model, bool initialization)
+{
+    return initialization ? evaluateDirectionalPoint(model, true) : outputsAtLinearResponse(model);
+}
+
 /* The value of an unknown at the unperturbed point, kept in
    model->derivativeBase (the parameter block, then the output block). Read
    with memcpy: the output block starts at sizeOfParams, which need not be a
@@ -546,12 +982,66 @@ static double unperturbedValue(const modelInstance* model, unsigned int unknown)
     return value;
 }
 
+/**
+ * Implementation notes for addAlgebraicDirectionalPart():
+ * - The part of the directional derivative that the model's own derivative,
+ *   the partial at fixed algebraic variables, leaves out: per needed known
+ *   j, the outputs at the unperturbed inputs and at the linear response of
+ *   the algebraic variables to the move of known j, differenced against the
+ *   outputs at the solution, divided by the increment and times the seed
+ * - An output gets the part of known j only if it depends on it
+ *   (modelOutputDependsOn()): the dependencies the modelDescription.xml
+ *   publishes hold exactly, as for the model's partial
+ * - Runs at the solution of the unperturbed point; the caller sets back the
+ *   model data. As the model's function, it does not apply the input
+ *   provider
+ */
+static simStatus addAlgebraicDirectionalPart(modelInstance* model, const unsigned int unknowns[],
+                                             size_t numberOfUnknowns, const unsigned int knowns[],
+                                             size_t numberOfKnowns, const double seeds[], double results[])
+{
+    const modelDefinition* def = model->def;
+
+    simStatus status = prepareAlgebraicResponse(model);
+    if (status != SIM_OK) {
+        return status;
+    }
+    model->getOutputs(model);
+    memcpy((char*)model->derivativeBase + def->sizeOfParams, model->outputs, def->sizeOfOutputs);
+
+    for (size_t j = 0; j < numberOfKnowns; j++) {
+        if (!needsDirectionalColumn(def, false, unknowns, numberOfUnknowns, knowns[j], seeds[j])) {
+            continue;
+        }
+
+        double* known = (double*)modelVariableAddress(model, knowns[j]);
+        double value = *known;
+        double increment = finiteDifferenceIncrement(value, modelVariableNominal(def, knowns[j]));
+        *known = value + increment;
+        status = moveAlgebraicsLinearly(model);
+        *known = value;
+        if (status != SIM_OK) {
+            return status;
+        }
+
+        model->getOutputs(model);
+        for (size_t i = 0; i < numberOfUnknowns; i++) {
+            if (modelOutputDependsOn(def, unknowns[i], knowns[j])) {
+                double perturbed = *(const double*)modelVariableAddress(model, unknowns[i]);
+                results[i] += (perturbed - unperturbedValue(model, unknowns[i])) / increment * seeds[j];
+            }
+        }
+    }
+    return SIM_OK;
+}
+
 /* After the initialization, the directional derivative of a model that
    computes it itself (see outputDirectionalDerivativeFn): the seeds go into
    the direction, the model's function is called once, and the unknowns are
    read from the derivative it writes. The algebraic variables are solved at
-   the current values first, from the model data the call started with,
-   which are set back afterwards */
+   the current values first, from the model data the call started with, and
+   their part is added (addAlgebraicDirectionalPart()); the model data are
+   set back afterwards */
 static simStatus directionalDerivativeOfModel(modelInstance* model, const unsigned int unknowns[],
                                               size_t numberOfUnknowns, const unsigned int knowns[],
                                               size_t numberOfKnowns, const double seeds[], double results[])
@@ -583,6 +1073,10 @@ static simStatus directionalDerivativeOfModel(modelInstance* model, const unsign
                                           def->variables[unknowns[i]].offset);
         }
     }
+    if (status == SIM_OK && def->numberOfAlgebraics > 0) {
+        status = addAlgebraicDirectionalPart(model, unknowns, numberOfUnknowns, knowns, numberOfKnowns, seeds,
+                                             results);
+    }
     restoreModelData(model, model->stepStart);
     return status;
 }
@@ -595,10 +1089,14 @@ static simStatus directionalDerivativeOfModel(modelInstance* model, const unsign
  *   knowns) nothing is evaluated, not even the unperturbed point
  * - The model data are kept in model->stepStart, the rollback buffer of
  *   simulateTo(), which is not in use between steps. Every evaluation, the
- *   unperturbed point included, starts from them: the algebraic variables
- *   start every solution from the same values (each takes at least one
- *   Newton step, see evaluateAlgebraics()), and during the initialization
- *   every run starts from the same guesses and the same hasInitialGuess
+ *   unperturbed point included, starts from them: during the initialization
+ *   every run starts from the same guesses and the same hasInitialGuess, and
+ *   solves the algebraic equations from them (each solution takes at least
+ *   one Newton step, see evaluateAlgebraics())
+ * - After the initialization the algebraic equations are solved at the
+ *   unperturbed point only: at a perturbed one the algebraic variables move
+ *   by their linear response (see prepareAlgebraicResponse()), one
+ *   evaluation of g and no Newton iteration per column
  * - The parameter block (the calculated parameters) and the output block of
  *   the unperturbed point are copied to model->derivativeBase, allocated by
  *   newModel(), so the function allocates nothing
@@ -616,7 +1114,8 @@ static simStatus directionalDerivativeOfModel(modelInstance* model, const unsign
  *   model->getOutputs, and only after the initialization. Its direction holds
  *   the seeds of the knowns a finite difference would take a column for, so
  *   both ways leave out the same knowns; the model's function gives exactly
- *   0 for an input an output does not depend on by its contract
+ *   0 for an input an output does not depend on by its contract, and so does
+ *   the part of the algebraic variables added to it
  */
 simStatus evaluateDirectionalDerivative(modelInstance* model, bool initialization, const unsigned int unknowns[],
                                         size_t numberOfUnknowns, const unsigned int knowns[], size_t numberOfKnowns,
@@ -660,6 +1159,9 @@ simStatus evaluateDirectionalDerivative(modelInstance* model, bool initializatio
             memcpy((char*)model->derivativeBase + def->sizeOfParams, model->outputs, def->sizeOfOutputs);
         }
     }
+    if (status == SIM_OK && !initialization) {
+        status = prepareAlgebraicResponse(model);
+    }
 
     for (size_t j = 0; j < numberOfKnowns && status == SIM_OK; j++) {
         if (!needsDirectionalColumn(def, initialization, unknowns, numberOfUnknowns, knowns[j], seeds[j])) {
@@ -672,7 +1174,7 @@ simStatus evaluateDirectionalDerivative(modelInstance* model, bool initializatio
         double increment = finiteDifferenceIncrement(value, modelVariableNominal(def, knowns[j]));
         *known = value + increment;
 
-        status = evaluateDirectionalPoint(model, initialization);
+        status = perturbedDirectionalPoint(model, initialization);
         if (status != SIM_OK) {
             break;
         }
@@ -689,56 +1191,32 @@ simStatus evaluateDirectionalDerivative(modelInstance* model, bool initializatio
     return status;
 }
 
-/* Keeps the algebraic variables of the unperturbed point for the finite
-   differences of f (nothing to keep without algebraic variables) */
-static void keepUnperturbedAlgebraics(modelInstance* model)
-{
-    size_t nw = model->def->numberOfAlgebraics;
-    if (nw > 0) {
-        memcpy(algebraicVector(model, ALGEBRAIC_UNPERTURBED), model->algebraics, nw * sizeof(double));
-    }
-}
-
-/* Sets the algebraic variables back to those of the unperturbed point */
-static void restoreUnperturbedAlgebraics(modelInstance* model)
-{
-    size_t nw = model->def->numberOfAlgebraics;
-    if (nw > 0) {
-        memcpy(model->algebraics, algebraicVector(model, ALGEBRAIC_UNPERTURBED), nw * sizeof(double));
-    }
-}
-
-/* f at a perturbed point, solved from the algebraic variables of the
-   unperturbed point, so that every column of a finite difference starts the
-   same way and does not depend on the columns before */
-static simStatus derivativesFromUnperturbedAlgebraics(modelInstance* model)
-{
-    restoreUnperturbedAlgebraics(model);
-    return evaluateDerivatives(model);
-}
-
 /**
  * Implementation notes for evaluateJacobian():
- * - f is evaluated through evaluateDerivatives(), so the finite differences
- *   see everything that later steps add to f (input provider, algebraic
- *   equations, mass matrix): with a mass matrix they give the Jacobian of the
- *   solved dx/dt = M^-1 * f
+ * - The columns by finite differences are those of the solved dx/dt: a
+ *   perturbed point applies the input provider, moves the algebraic
+ *   variables by their linear response (see prepareAlgebraicResponse()) and,
+ *   with a mass matrix, differences f and M against the unperturbed point
+ *   (see prepareMassMatrixResponse()). Without algebraic variables and a
+ *   mass matrix a perturbed point is evaluateDerivatives(), call for call
  * - The model's Jacobian is called through model->getJacobian, like f
  *   through model->getStateDerivatives: a caller that replaces the state
  *   equation of an instance can replace or clear the Jacobian with it, so
- *   the two never disagree
- * - f at the unperturbed states is kept in model->jacobianScratch and copied
- *   back at the end, so model->stateDerivatives holds f(t, x, u) on return
+ *   the two never disagree. With algebraic variables or a mass matrix it is
+ *   the partial at fixed w (see jacobianFn), and jacobianFromPartials()
+ *   adds the rest
+ * - dx/dt at the unperturbed states is kept in model->jacobianScratch and
+ *   copied back at the end, so model->stateDerivatives holds it on return
  * - A perturbed state is set back to the value it had, not by subtracting
  *   the increment, so the states are unchanged bit for bit; also after an
  *   evaluation that failed
  * - Column j divides by the increment x_j + delta_j actually takes (see
  *   finiteDifferenceIncrement()), scaled by the nominal of state j that
  *   newModel() took from the definition (model->stateNominals)
- * - The algebraic variables of the unperturbed point are kept, every column
- *   starts its solution from them, and they are set back at the end, also
- *   after a failure; without algebraic variables the columns are computed
- *   as before they existed
+ * - The algebraic variables are set back to those of the unperturbed point
+ *   at the end, also after a failure
+ * - With a mass matrix at states that are not finite, the Jacobian is NaN,
+ *   as the state derivatives are there (see solveMassMatrix())
  */
 /**
  * Refuses an instance without the work memory of the Jacobian: newModel()
@@ -746,8 +1224,10 @@ static simStatus derivativesFromUnperturbedAlgebraics(modelInstance* model)
  */
 static simStatus checkJacobianMemory(modelInstance* model, const char* function)
 {
+    bool massMatrixMemory = !model->def->getMassMatrix || (model->massMatrix && model->massMatrixPivots &&
+                                                           model->massMatrixDecomposition && model->massMatrixScratch);
     if (!model->jacobian || !model->iterationMatrix || !model->pivots || !model->jacobianScratch ||
-        !model->timeDerivative) {
+        !model->timeDerivative || !massMatrixMemory) {
         const integratorDef* integrator = model->def->integrator;
         return modelError(model, "%s() needs the work memory of the Jacobian, but the integrator '%s' of the "
                                  "model does not ask for it: set .needsJacobian = true in its descriptor.",
@@ -757,18 +1237,61 @@ static simStatus checkJacobianMemory(modelInstance* model, const char* function)
 }
 
 /**
- * The Jacobian from f(t, x, u) in model->stateDerivatives, shared by
+ * Implementation notes for jacobianFromPartials():
+ * - The model's own Jacobian J is the partial of its right-hand side at
+ *   fixed algebraic variables (see jacobianFn). Column j of the Jacobian of
+ *   the solved dx/dt is
+ *       M_b^-1 * (J * e_j + d_j / delta_j)
+ *   with the correction d_j of partialCorrection() along state j: the part
+ *   through the algebraic variables and, with a mass matrix, that of M.
+ *   Without a mass matrix M_b^-1 is left out
+ * - The model's function sees dx/dt in model->stateDerivatives, as without
+ *   algebraic variables and a mass matrix; that vector then holds d_j and
+ *   the column while it is solved
+ */
+static simStatus jacobianFromPartials(modelInstance* model)
+{
+    const modelDefinition* def = model->def;
+    size_t nx = def->numberOfStates;
+    double* column = model->stateDerivatives;
+
+    memcpy(column, model->jacobianScratch, nx * sizeof(double));
+    model->getJacobian(model);
+    for (size_t j = 0; j < nx; j++) {
+        double increment = finiteDifferenceIncrement(model->states[j], model->stateNominals[j]);
+        simStatus status = partialCorrection(model, &model->states[j], increment);
+        if (status != SIM_OK) {
+            return status;
+        }
+        for (size_t i = 0; i < nx; i++) {
+            column[i] = model->jacobian[i * nx + j] + column[i] / increment;
+        }
+        if (def->getMassMatrix) {
+            luSolve(nx, model->massMatrixDecomposition, model->massMatrixPivots, column);
+        }
+        for (size_t i = 0; i < nx; i++) {
+            model->jacobian[i * nx + j] = column[i];
+        }
+    }
+    return SIM_OK;
+}
+
+/**
+ * The Jacobian from dx/dt in model->stateDerivatives, shared by
  * evaluateJacobian() and evaluateJacobianWithCurrentDerivatives(), so both
- * compute it the same way: the model's own, or the columns by finite
+ * compute it the same way: the model's own (with the rest added with
+ * algebraic variables or a mass matrix), or the columns by finite
  * differences against the derivatives the caller holds. The work memory is
  * checked by the caller
  */
 static simStatus jacobianFromCurrentDerivatives(modelInstance* model)
 {
-    size_t nx = model->def->numberOfStates;
+    const modelDefinition* def = model->def;
+    size_t nx = def->numberOfStates;
+    bool response = needsLinearResponse(def);
 
     model->statistics.total.jacobians++;
-    if (model->getJacobian) {
+    if (model->getJacobian && !response) {
         model->getJacobian(model);
         return SIM_OK;
     }
@@ -776,10 +1299,20 @@ static simStatus jacobianFromCurrentDerivatives(modelInstance* model)
     double* unperturbed = model->jacobianScratch;
     memcpy(unperturbed, model->stateDerivatives, nx * sizeof(double));
 
-    keepUnperturbedAlgebraics(model);
-    simStatus status = forwardDifferenceColumns(model, derivativesFromUnperturbedAlgebraics, model->states,
-                                                model->stateNominals, nx, model->stateDerivatives, unperturbed, nx,
-                                                model->jacobian);
+    bool finite = true;
+    simStatus status = response ? prepareLinearResponse(model, &finite) : SIM_OK;
+    if (status != SIM_OK) {
+        return status;
+    }
+    if (!finite) {
+        setNotANumber(model->jacobian, nx * nx);
+    } else if (model->getJacobian) {
+        status = jacobianFromPartials(model);
+    } else {
+        status = forwardDifferenceColumns(model, perturbedDerivatives, model->states, model->stateNominals, nx,
+                                          model->stateDerivatives, def->getMassMatrix ? NULL : unperturbed, nx,
+                                          model->jacobian);
+    }
     restoreUnperturbedAlgebraics(model);
     if (status != SIM_OK) {
         return status;
@@ -830,72 +1363,134 @@ simStatus evaluateJacobianWithCurrentDerivatives(modelInstance* model)
  *   return (model->stateDerivatives = f(t, x, u), states and time unchanged)
  * - The finite difference moves the time only, so everything that is
  *   time-dependent inside evaluateDerivatives() (the inputs that an input
- *   provider moves over the step) is part of the derivative
+ *   provider moves over the step) is part of the derivative. Its perturbed
+ *   point is that of a column of the Jacobian (see evaluateJacobian()), at
+ *   t + delta
  * - The model's own time derivative is the partial derivative at fixed
- *   inputs. With an input provider installed, addInputTimeDerivative() adds
- *   the part of the moving inputs, df/du * du/dt, as the difference of f at
- *   the inputs of t + delta and of t, both at the time t, with the increment
- *   of the difference in time. So a model that does not read the time gets
- *   the same bits with its own derivative as with the difference in time.
- *   It costs one evaluation of f, only while a provider is installed
+ *   inputs, with algebraic variables or a mass matrix also at fixed w (see
+ *   timeDerivativeFn): partialCorrection() adds the part through w and M as
+ *   for the Jacobian. With an input provider installed,
+ *   addInputTimeDerivative() adds the part of the moving inputs,
+ *   df/du * du/dt, as the difference of f at the inputs of t + delta and of
+ *   t, both at the time t, with the increment of the difference in time. So
+ *   a model that does not read the time gets the same bits with its own
+ *   derivative as with the difference in time. It costs one evaluation of f,
+ *   only while a provider is installed
  * - The time is set back to the value it had, not by subtracting the
  *   increment, so it is unchanged bit for bit; also after an evaluation that
- *   failed. So are the algebraic variables, whose solution at the perturbed
- *   time starts from those of the unperturbed point, and the inputs, which
- *   the provider writes for the time t again (the same time gives the same
- *   inputs, see inputProviderFn)
+ *   failed. So are the algebraic variables, and, after the part of the
+ *   moving inputs, the inputs, which the provider writes for the time t
+ *   again (the same time gives the same inputs, see inputProviderFn)
+ * - A model that does not read the time, with algebraic equations that do
+ *   not either and a mass matrix that does not, gets exactly 0: the
+ *   residuals and f at t + delta are those at t bit for bit, so the
+ *   algebraic variables do not move
  */
 static simStatus addInputTimeDerivative(modelInstance* model)
 {
-    size_t nx = model->def->numberOfStates;
-
-    double* unperturbed = model->jacobianScratch;
-    memcpy(unperturbed, model->stateDerivatives, nx * sizeof(double));
+    const modelDefinition* def = model->def;
+    size_t nx = def->numberOfStates;
+    const double* unperturbed = model->jacobianScratch;
 
     double time = model->time;
     double increment = timeDifferenceIncrement(time);
-    keepUnperturbedAlgebraics(model);
     model->inputProvider(model, time + increment, model->inputProviderContext);
-    simStatus status = derivativesAtCurrentInputs(model);
+    simStatus status = derivativesAtLinearResponse(model);
     model->inputProvider(model, time, model->inputProviderContext);
-    restoreUnperturbedAlgebraics(model);
     if (status != SIM_OK) {
         return status;
     }
 
     for (size_t i = 0; i < nx; i++) {
-        model->timeDerivative[i] += (model->stateDerivatives[i] - unperturbed[i]) / increment;
+        double change = def->getMassMatrix ? model->stateDerivatives[i] : model->stateDerivatives[i] - unperturbed[i];
+        model->timeDerivative[i] += change / increment;
     }
-
-    memcpy(model->stateDerivatives, unperturbed, nx * sizeof(double));
     return SIM_OK;
 }
 
-static simStatus timeDerivativeFromCurrentDerivatives(modelInstance* model)
+/* The model's own time derivative, with the part through the algebraic
+   variables and the mass matrix added as for the Jacobian (see
+   jacobianFromPartials()), and the part of the moving inputs */
+static simStatus timeDerivativeFromPartial(modelInstance* model)
 {
-    size_t nx = model->def->numberOfStates;
+    const modelDefinition* def = model->def;
+    size_t nx = def->numberOfStates;
+    double* column = model->stateDerivatives;
 
-    if (model->getTimeDerivative) {
-        model->getTimeDerivative(model);
-        return model->inputProvider ? addInputTimeDerivative(model) : SIM_OK;
+    memcpy(column, model->jacobianScratch, nx * sizeof(double));
+    model->getTimeDerivative(model);
+    if (needsLinearResponse(def)) {
+        double increment = timeDifferenceIncrement(model->time);
+        simStatus status = partialCorrection(model, &model->time, increment);
+        if (status != SIM_OK) {
+            return status;
+        }
+        for (size_t i = 0; i < nx; i++) {
+            column[i] = model->timeDerivative[i] + column[i] / increment;
+        }
+        if (def->getMassMatrix) {
+            luSolve(nx, model->massMatrixDecomposition, model->massMatrixPivots, column);
+        }
+        memcpy(model->timeDerivative, column, nx * sizeof(double));
     }
+    return model->inputProvider ? addInputTimeDerivative(model) : SIM_OK;
+}
 
-    double* unperturbed = model->jacobianScratch;
-    memcpy(unperturbed, model->stateDerivatives, nx * sizeof(double));
+/* The time derivative by a forward difference in time */
+static simStatus timeDerivativeByDifference(modelInstance* model)
+{
+    const modelDefinition* def = model->def;
+    size_t nx = def->numberOfStates;
+    const double* unperturbed = model->jacobianScratch;
 
     double time = model->time;
     double increment = timeDifferenceIncrement(time);
-    keepUnperturbedAlgebraics(model);
     model->time = time + increment;
-    simStatus status = evaluateDerivatives(model);
+    simStatus status = perturbedDerivatives(model);
     model->time = time;
-    restoreUnperturbedAlgebraics(model);
     if (status != SIM_OK) {
         return status;
     }
 
     for (size_t i = 0; i < nx; i++) {
-        model->timeDerivative[i] = (model->stateDerivatives[i] - unperturbed[i]) / increment;
+        double change = def->getMassMatrix ? model->stateDerivatives[i] : model->stateDerivatives[i] - unperturbed[i];
+        model->timeDerivative[i] = change / increment;
+    }
+    return SIM_OK;
+}
+
+/* The time derivative from dx/dt in model->stateDerivatives, shared by
+   evaluateTimeDerivative() and evaluateTimeDerivativeWithCurrentDerivatives()
+   as jacobianFromCurrentDerivatives() is by the Jacobians */
+static simStatus timeDerivativeFromCurrentDerivatives(modelInstance* model)
+{
+    const modelDefinition* def = model->def;
+    size_t nx = def->numberOfStates;
+    bool response = needsLinearResponse(def);
+
+    if (model->getTimeDerivative && !response && !model->inputProvider) {
+        model->getTimeDerivative(model);
+        return SIM_OK;
+    }
+
+    double* unperturbed = model->jacobianScratch;
+    memcpy(unperturbed, model->stateDerivatives, nx * sizeof(double));
+
+    bool finite = true;
+    simStatus status = response ? prepareLinearResponse(model, &finite) : SIM_OK;
+    if (status != SIM_OK) {
+        return status;
+    }
+    if (!finite) {
+        setNotANumber(model->timeDerivative, nx);
+    } else if (model->getTimeDerivative) {
+        status = timeDerivativeFromPartial(model);
+    } else {
+        status = timeDerivativeByDifference(model);
+    }
+    restoreUnperturbedAlgebraics(model);
+    if (status != SIM_OK) {
+        return status;
     }
 
     memcpy(model->stateDerivatives, unperturbed, nx * sizeof(double));
@@ -999,11 +1594,12 @@ static simStatus checkOutputDerivativeVariables(modelInstance* model, const unsi
  * - The difference along f comes first, while f is in model->stateDerivatives:
  *   that vector is part of the model data, which every other evaluation
  *   restores, and the function allocates no vector to keep f elsewhere
- * - The algebraic variables are kept in the vector ALGEBRAIC_UNPERTURBED of
- *   model->algebraicScratch while f is evaluated and set back after it, so
- *   every evaluation of the outputs starts from the model data of the call.
- *   The one along f differs from them in model->stateDerivatives only, which
- *   the output equation does not read
+ * - The algebraic equations are solved once, with f at the unperturbed
+ *   point. The perturbed points move the algebraic variables by their
+ *   linear response (see prepareAlgebraicResponse()), and the unperturbed
+ *   outputs are evaluated at the solution; restoring the model data between
+ *   the points does not touch the algebraic variables these use. Without
+ *   algebraic variables every point is evaluateOutputs(), call for call
  * - The outputs of the difference along f wait in results until the
  *   unperturbed outputs are known
  * - The outputs at the unperturbed point are copied to model->derivativeBase,
@@ -1033,21 +1629,27 @@ simStatus evaluateOutputDerivatives(modelInstance* model, const unsigned int out
 
     saveModelData(model, model->stepStart);
 
-    /* Along the state derivatives f */
+    /* The solution at the unperturbed point, with f */
     if (nx > 0) {
-        keepUnperturbedAlgebraics(model);
         status = evaluateDerivatives(model);
-        restoreUnperturbedAlgebraics(model);
         if (status == SIM_OK) {
             stateIncrement = directionDifferenceIncrement(nx, model->states, model->stateNominals,
                                                           model->stateDerivatives);
         }
+    } else if (def->numberOfAlgebraics > 0) {
+        applyInputProvider(model);
+        status = evaluateAlgebraics(model);
     }
+    if (status == SIM_OK) {
+        status = prepareAlgebraicResponse(model);
+    }
+
+    /* Along the state derivatives f */
     if (status == SIM_OK && stateIncrement > 0.0) {
         for (size_t i = 0; i < nx; i++) {
             model->states[i] += stateIncrement * model->stateDerivatives[i];
         }
-        status = evaluateOutputs(model);
+        status = outputsAtLinearResponse(model);
         for (size_t k = 0; k < numberOfOutputs && status == SIM_OK; k++) {
             results[k] = *(const double*)modelVariableAddress(model, outputs[k]);
         }
@@ -1056,7 +1658,9 @@ simStatus evaluateOutputDerivatives(modelInstance* model, const unsigned int out
     /* The unperturbed point */
     if (status == SIM_OK) {
         restoreModelData(model, model->stepStart);
-        status = evaluateOutputs(model);
+        applyInputProvider(model);
+        restoreUnperturbedAlgebraics(model);
+        model->getOutputs(model);
     }
     if (status == SIM_OK && def->sizeOfOutputs > 0) {
         memcpy((char*)model->derivativeBase + def->sizeOfParams, model->outputs, def->sizeOfOutputs);
@@ -1066,7 +1670,7 @@ simStatus evaluateOutputDerivatives(modelInstance* model, const unsigned int out
     if (status == SIM_OK) {
         restoreModelData(model, model->stepStart);
         model->time = time + timeIncrement;
-        status = evaluateOutputs(model);
+        status = outputsAtLinearResponse(model);
     }
     for (size_t k = 0; k < numberOfOutputs && status == SIM_OK; k++) {
         double unperturbed = unperturbedValue(model, outputs[k]);

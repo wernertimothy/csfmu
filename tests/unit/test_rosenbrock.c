@@ -266,13 +266,16 @@ static void nanTimeDerivative(modelInstance* m)
 /* The forced decay with a mass matrix, for evaluations that fail with a
    status (as in test_embeddedRungeKutta.c). M = 1 leaves f as it is, bit for
    bit. M is NaN at the evaluation discardAtCall (counted from 1 with
-   massMatrixCalls) and for t >= discardFrom, so the evaluation returns
-   SIM_DISCARD. At the evaluation errorAtCall (counted with evaluations) the
-   state equation takes the work memory of M away, so the evaluation returns
-   SIM_ERROR; tearDown() gives it back */
+   massMatrixCalls) and for x < discardBelow, so the evaluation returns
+   SIM_DISCARD. A bound in x, not in t: the forward differences of the
+   Jacobian and of df/dt move x and t upwards, so they never reach a region
+   below the states, while a stage of a falling x does. At the evaluation
+   errorAtCall (counted with evaluations) the state equation takes the work
+   memory of M away, so the evaluation returns SIM_ERROR; tearDown() gives it
+   back */
 static int massMatrixCalls;
-static int discardAtCall;   /* 0: never */
-static double discardFrom;  /* INFINITY: never */
+static int discardAtCall;    /* 0: never */
+static double discardBelow;  /* -INFINITY: never */
 static int errorAtCall;     /* 0: never */
 static size_t* takenPivots;
 
@@ -288,7 +291,7 @@ static void forcedDecayWithMassMatrix(modelInstance* m)
 static void unitMassMatrix(modelInstance* m)
 {
     massMatrixCalls++;
-    m->massMatrix[0] = (massMatrixCalls == discardAtCall || m->time >= discardFrom) ? NAN : 1.0;
+    m->massMatrix[0] = (massMatrixCalls == discardAtCall || m->states[0] < discardBelow) ? NAN : 1.0;
 }
 
 static const modelVariable ONE_STATE[] = {
@@ -360,8 +363,10 @@ static modelInstance* instantiate(stateDerivativesFn equation, jacobianFn jacobi
 }
 
 /* The forced decay with a mass matrix and ROS34PW2. Its own Jacobian and
-   df/dt evaluate no f, so evaluation 2 is the second stage of the first
-   attempt */
+   df/dt are those of the right-hand side, and each adds the part of M^-1:
+   one evaluation of f and of M at the start, and M at x + delta (the
+   Jacobian) or at t + delta (df/dt). So evaluation 4 of f, and call 6 of M,
+   is the second stage of the first attempt */
 static modelInstance* instantiateWithMassMatrix(void)
 {
     instantiate(forcedDecayWithMassMatrix, forcedDecayJacobian, forcedDecayTimeDerivative, &ROS34PW2, 1.0);
@@ -383,7 +388,7 @@ void setUp(void)
     PR_C = 1.0;
     massMatrixCalls = 0;
     discardAtCall = 0;
-    discardFrom = INFINITY;
+    discardBelow = -INFINITY;
     errorAtCall = 0;
     takenPivots = NULL;
 }
@@ -780,10 +785,10 @@ void test_timeDerivativeThatIsNotFinite_isDiscardedAtOnce(void)
 
 void test_discardedStage_isARejectionWithTheSmallestFactor(void)
 {
-    /* The attempt of 0.1 fails at its second stage (evaluation 2,
-       after f at the start): it is repeated with 0.2 * 0.1, the smallest
-       factor, as one whose error is not finite. The repetition is the step a
-       fresh start with that guess takes, bit for bit */
+    /* The attempt of 0.1 fails at its second stage (call 6 of M, see
+       instantiateWithMassMatrix()): it is repeated with 0.2 * 0.1, the
+       smallest factor, as one whose error is not finite. The repetition is
+       the step a fresh start with that guess takes, bit for bit */
     instantiateWithMassMatrix();
     model->relTol = 1e-3;
     *stepSizeGuess() = 0.1 * 0.2;
@@ -797,7 +802,7 @@ void test_discardedStage_isARejectionWithTheSmallestFactor(void)
     model->relTol = 1e-3;
     *stepSizeGuess() = 0.1;
     massMatrixCalls = 0;
-    discardAtCall = 2;
+    discardAtCall = 6;
     evaluateDerivatives(model);
     double taken = 0.0;
     TEST_ASSERT_EQUAL_INT_MESSAGE(SIM_OK, ROS34PW2.step(model, 1.0, &taken), model->message);
@@ -811,12 +816,15 @@ void test_discardedStage_isARejectionWithTheSmallestFactor(void)
 
 void test_stageDiscardedFromAPointOn_endsInStepSizeUnderflow_namingTheStage(void)
 {
-    /* The last stage is at t + h, so no step gets past 0.55: the steps
-       shrink until they are below what the time resolves */
+    /* From x(0) = 2 the forced decay falls, x(t) = (cos t + sin t)/2 +
+       1.5 exp(-t), through x = 1.5 at t = 0.63. A step that gets close
+       has a stage below 1.5, so no step gets past it: the steps shrink until
+       they are below what the time resolves */
     instantiateWithMassMatrix();
     void* before = malloc(modelDataSize(model->def));
     void* after = malloc(modelDataSize(model->def));
-    discardFrom = 0.55;
+    model->states[0] = 2.0;
+    discardBelow = 1.5;
     saveModelData(model, before);
 
     TEST_ASSERT_EQUAL_INT(SIM_DISCARD, simulateTo(model, 1.0));
@@ -833,17 +841,17 @@ void test_stageDiscardedFromAPointOn_endsInStepSizeUnderflow_namingTheStage(void
 
 void test_stageError_isPassedOnAtOnce(void)
 {
-    /* SIM_ERROR is no numerical failure: no repetition (evaluation 2 is the
-       last one) */
+    /* SIM_ERROR is no numerical failure: no repetition (evaluation 4, the
+       second stage, is the last one) */
     instantiateWithMassMatrix();
     *stepSizeGuess() = 0.1;
     evaluateDerivatives(model);
-    errorAtCall = 2;
+    errorAtCall = 4;
     double taken = -1.0;
 
     TEST_ASSERT_EQUAL_INT(SIM_ERROR, ROS34PW2.step(model, 1.0, &taken));
     TEST_ASSERT_NOT_NULL_MESSAGE(strstr(model->message, "no memory for the mass matrix"), model->message);
-    TEST_ASSERT_EQUAL_INT(2, evaluations);
+    TEST_ASSERT_EQUAL_INT(4, evaluations);
 }
 
 static void assertRefused(const rosenbrockMethod* method, const char* reason)

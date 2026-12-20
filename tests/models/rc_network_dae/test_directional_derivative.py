@@ -14,12 +14,15 @@ are knowns too. For the linear network
 v_n = (u/R1 + v_C/R2)/G with G = 1/R1 + 1/R2 + 1/R3, so d(v_n)/dv_C = 1/3 and
 d(v_n)/dR1 = -(u - v_n)/(R1^2*G).
 
-The FMU computes them by forward differences, every one through a solution of
-the algebraic equation. Measured: at most 5.7e-9 for the linear network
-(2.5e-9 for d(v_n)/du and 1.2e-9 for d(v_n)/dv_C in Initialization Mode,
-9.3e-9 relative for d(v_n)/dR1), and up to 4.8e-7 relative through the diode:
-it holds the node near its forward voltage, so the slope is small (0.0056 at
-5 V), and the rounding of v_n divided by the increment of u, about
+The FMU computes them by forward differences. After the initialization the
+algebraic equation is solved once, at the unperturbed point, and a perturbed
+input moves v_n by its linear response; in Initialization Mode every
+difference goes through a whole initialization, and with it through a
+solution of the algebraic equation. Measured: at most 5.7e-9 for the linear
+network (2.5e-9 for d(v_n)/du and 1.2e-9 for d(v_n)/dv_C in Initialization
+Mode, 9.3e-9 relative for d(v_n)/dR1), and up to 1.4e-7 relative through the
+diode: it holds the node near its forward voltage, so the slope is small
+(0.0056 at 5 V), and the rounding of v_n divided by the increment of u, about
 sqrt(eps)*|v_n|/|u|, is a larger part of it.
 """
 
