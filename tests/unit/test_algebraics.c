@@ -1,6 +1,7 @@
 /**
  * Test of the algebraic equations 0 = g(t, x, w, u) (evaluateAlgebraics(),
- * see include/evaluate.h): Newton's method, its damping and its failures, the entry
+ * see include/evaluate.h): Newton's method, its damping and its failures, the
+ * reuse of the LU of dg/dw within simulateTo(), the entry
  * points that solve them first (evaluateDerivatives, evaluateOutputs,
  * evaluateEventIndicators), the derivatives at fixed algebraic variables
  * with their linear response (the Jacobian, the time derivative, the
@@ -19,6 +20,8 @@
  * with i3 = v_n/R3 (linear) or I_s*(exp(v_n/V_T) - 1) (a diode). The linear
  * network has v_n = (u/R1 + v_C/R2)/(1/R1 + 1/R2 + 1/R3); for the diode,
  * dv_n/dv_C = (1/R2)/(1/R1 + 1/R2 + g_d), g_d = I_s/V_T*exp(v_n/V_T).
+ * A ladder of eight such diode nodes compares the cost of the solutions
+ * with eight algebraic variables to that with one.
  */
 
 #include <math.h>
@@ -234,6 +237,15 @@ static const modelDefinition NETWORK_ROS34PW2 = {
     NETWORK_FIELDS,
     .integrator  = &ROS34PW2,
     .maxStepSize = 1.0,
+};
+
+/* Stepped by RUNGE_KUTTA_4: every stage solves the algebraic equation,
+   reusing the LU of dg/dw that the solution before it kept */
+static const modelDefinition NETWORK_RK4 = {
+    .name        = "network_rk4",
+    NETWORK_FIELDS,
+    .integrator  = &RUNGE_KUTTA_4,
+    .maxStepSize = 0.1,
 };
 
 /* With its own directional derivative of the output */
@@ -482,6 +494,59 @@ static const modelDefinition CUBIC_LAG_WITH_OWN_TIME_DERIVATIVE = {
     .getTimeDerivative = zeroTimeDerivative,
 };
 
+/* A ladder of eight diode nodes: the source u feeds v_1 through R, every
+   node the next one through R, the last one the capacitor through R (v_C),
+   and a diode connects every node to ground. dg/dw is tridiagonal; a new
+   dg/dw by finite differences costs nw = 8 residuals */
+#define LADDER_NODES 8
+
+static void ladderResidual(modelInstance* m)
+{
+    double u = ((const Inputs*)m->inputs)->u;
+    const double* v = m->algebraics;
+    for (int i = 0; i < LADDER_NODES; i++) {
+        double left = i == 0 ? u : v[i - 1];
+        double right = i == LADDER_NODES - 1 ? m->states[0] : v[i + 1];
+        m->algebraicResiduals[i] = (left - v[i]) / R - (v[i] - right) / R
+                                   - SATURATION_CURRENT * (exp(v[i] / THERMAL_VOLTAGE) - 1.0);
+    }
+}
+
+static void ladderSystem(modelInstance* m)
+{
+    m->stateDerivatives[0] = (m->algebraics[LADDER_NODES - 1] - m->states[0]) / (R * CAPACITANCE);
+}
+
+#define LADDER_NODE(k, label) \
+    { .name = (label), .type = VAR_REAL, .role = VAR_ALGEBRAIC, .offset = (k) * sizeof(double), .size = sizeof(double) }
+
+static const modelVariable LADDER_VARIABLES[] = {
+    { INPUT(u), .start = 1.0 },
+    { .name = "v_C", .type = VAR_REAL, .role = VAR_STATE, .offset = 0, .size = sizeof(double), .start = 0.0 },
+    LADDER_NODE(0, "v_1"),
+    LADDER_NODE(1, "v_2"),
+    LADDER_NODE(2, "v_3"),
+    LADDER_NODE(3, "v_4"),
+    LADDER_NODE(4, "v_5"),
+    LADDER_NODE(5, "v_6"),
+    LADDER_NODE(6, "v_7"),
+    LADDER_NODE(7, "v_8"),
+};
+
+static const modelDefinition LADDER = {
+    .name                 = "ladder",
+    .variables            = LADDER_VARIABLES,
+    .numberOfVariables    = ARRAY_LEN(LADDER_VARIABLES),
+    .sizeOfInputs         = sizeof(Inputs),
+    .numberOfStates       = 1,
+    .numberOfAlgebraics   = LADDER_NODES,
+    .getStateDerivatives  = ladderSystem,
+    .getOutputs           = nothing,
+    .getAlgebraicResidual = ladderResidual,
+    .integrator           = &RUNGE_KUTTA_4,
+    .maxStepSize          = 0.1,
+};
+
 /***************************************************
  * Oracles
  ***************************************************/
@@ -589,10 +654,12 @@ void test_solve_findsTheNodeVoltage_fromAnyGuess(void)
         TEST_ASSERT_DOUBLE_WITHIN(1e-15, linearNodeVoltage(1.0, 0.0), model->algebraics[0]);
         TEST_ASSERT_EQUAL_INT(3 * 2, residualCalls);
 
-        /* The core counts the same residuals, the three iterations, and no
-           damped trial: on a linear equation every full step reduces */
+        /* The core counts the same residuals, the three iterations, each with
+           a new dg/dw (outside simulateTo() no LU is reused), and no damped
+           trial: on a linear equation every full step reduces */
         TEST_ASSERT_EQUAL_UINT64((uint64_t)residualCalls, model->statistics.total.residuals - before.residuals);
         TEST_ASSERT_EQUAL_UINT64(3, model->statistics.total.algebraicIterations - before.algebraicIterations);
+        TEST_ASSERT_EQUAL_UINT64(3, model->statistics.total.algebraicJacobians - before.algebraicJacobians);
         TEST_ASSERT_EQUAL_UINT64(0, model->statistics.total.dampedTrials - before.dampedTrials);
     }
 }
@@ -731,12 +798,13 @@ void test_dampedSolve_convergesWhereTheFullStepOvershoots(void)
            iteration one for the finite difference (one algebraic variable)
            and, but in the last, one for the full step, and every damped
            trial. Damped trials where the full step overshoots (measured: 14,
-           3 and 5; and 1 downwards) */
+           3 and 5; and 1 downwards). Every iteration takes a new dg/dw */
         uint64_t residuals = model->statistics.total.residuals - before.residuals;
         uint64_t iterations = model->statistics.total.algebraicIterations - before.algebraicIterations;
         uint64_t dampedTrials = model->statistics.total.dampedTrials - before.dampedTrials;
         TEST_ASSERT_EQUAL_UINT64((uint64_t)residualCalls, residuals);
         TEST_ASSERT_EQUAL_UINT64(2 * iterations + dampedTrials, residuals);
+        TEST_ASSERT_EQUAL_UINT64(iterations, model->statistics.total.algebraicJacobians - before.algebraicJacobians);
         if (cases[k].overshoots) {
             TEST_ASSERT_TRUE(dampedTrials > 0);
         }
@@ -773,6 +841,206 @@ void test_evaluateDerivatives_passesAFailedSolutionOn_withoutCallingF(void)
     TEST_ASSERT_TRUE(isnan(seenByDerivatives));
     TEST_ASSERT_EQUAL(SIM_DISCARD, evaluateOutputs(model));
     TEST_ASSERT_TRUE(isnan(seenByOutputs));
+}
+
+/***************************************************
+ * Reuse of the LU of dg/dw
+ ***************************************************/
+
+/* The linear network at u = v_C = 0, solved at v_n = 0 with the reuse
+   allowed (as within simulateTo()), keeps the LU of dg/dw = -3/R. With
+   R3 = R/(3*ratio - 2) the slope becomes ratio * (-3/R): a step with the
+   kept LU then leaves 1 - ratio times the error before it, a contraction
+   theta = |1 - ratio| in every step (to rounding). The bound of the
+   iteration near v_n = 0 is 1e-3 * 0.01 * rtol * nominal = 1e-11 V */
+static void keepTheLUOfTheLinearNetwork_thenScaleItsSlope(modelInstance* m, double ratio)
+{
+    ((Params*)m->params)->R3 = R;
+    setAlgebraicJacobianReuse(m, true);
+    setValues(m, 0.0, 0.0, 0.0);
+    TEST_ASSERT_EQUAL(SIM_OK, evaluateAlgebraics(m));
+    ((Params*)m->params)->R3 = R / (3.0 * ratio - 2.0);
+}
+
+void test_simplifiedIteration_stopsWhenTheEstimatedErrorIsBelowTheBound(void)
+{
+    /* theta = 0.4: from the error e0 the steps are 0.6 * 0.4^(k-1) * e0, and
+       the estimate theta/(1 - theta) * |dw_k| = 0.4^k * e0 is the error
+       left. From e0 = 8e-10 V it is 2.0e-11 V after step 4 and 8.2e-12 V
+       after step 5, where the step itself (1.2e-11 V) is still above the
+       bound. From e0 = 1e-12 V the first step already leaves less than the
+       bound, but nothing has measured the contraction then: two steps. One
+       residual at the start and one per step that does not converge; no
+       new dg/dw */
+    struct { double start; uint64_t steps; } cases[] = { { 8e-10, 5 }, { 1e-12, 2 } };
+
+    for (size_t k = 0; k < ARRAY_LEN(cases); k++) {
+        keepTheLUOfTheLinearNetwork_thenScaleItsSlope(model, 0.6);
+        setValues(model, 0.0, 0.0, cases[k].start);
+        modelCounts before = model->statistics.total;
+
+        TEST_ASSERT_EQUAL(SIM_OK, evaluateAlgebraics(model));
+
+        const modelCounts* after = &model->statistics.total;
+        TEST_ASSERT_EQUAL_UINT64(cases[k].steps, after->algebraicIterations - before.algebraicIterations);
+        TEST_ASSERT_EQUAL_UINT64(cases[k].steps, after->residuals - before.residuals);
+        TEST_ASSERT_EQUAL_UINT64(0, after->algebraicJacobians - before.algebraicJacobians);
+        double left = pow(0.4, (double)cases[k].steps) * cases[k].start;
+        TEST_ASSERT_DOUBLE_WITHIN(1e-9 * left, left, model->algebraics[0]);
+    }
+}
+
+void test_simplifiedIteration_keepsTheLU_onlyAfterAFastContraction(void)
+{
+    /* theta = 0.05 converges in two steps (estimate 0.05^2 * 8e-10 V =
+       2e-12 V) and keeps the LU: the next solution reuses it again.
+       theta = 0.4 converges too, in five steps (see above), but keeps
+       none: the next solution takes a new dg/dw */
+    struct { double ratio; uint64_t steps; uint64_t nextJacobians; } cases[] = { { 0.95, 2, 0 }, { 0.6, 5, 1 } };
+
+    for (size_t k = 0; k < ARRAY_LEN(cases); k++) {
+        keepTheLUOfTheLinearNetwork_thenScaleItsSlope(model, cases[k].ratio);
+        setValues(model, 0.0, 0.0, 8e-10);
+        modelCounts before = model->statistics.total;
+        TEST_ASSERT_EQUAL(SIM_OK, evaluateAlgebraics(model));
+        const modelCounts* after = &model->statistics.total;
+        TEST_ASSERT_EQUAL_UINT64(cases[k].steps, after->algebraicIterations - before.algebraicIterations);
+        TEST_ASSERT_EQUAL_UINT64(0, after->algebraicJacobians - before.algebraicJacobians);
+
+        before = model->statistics.total;
+        TEST_ASSERT_EQUAL(SIM_OK, evaluateAlgebraics(model));
+        TEST_ASSERT_EQUAL_UINT64(cases[k].nextJacobians, after->algebraicJacobians - before.algebraicJacobians);
+    }
+}
+
+void test_simplifiedIteration_thatDoesNotConverge_solvesAnewFromItsStart(void)
+{
+    /* theta = 0.6 exceeds 1/2: given up after the second step. theta = 0.4
+       from e0 = 1e-6 V would need 13 steps (0.4^13 * 1e-6 V = 6.7e-12 V):
+       given up after 10. Either way the call starts again from its start
+       with a new dg/dw in every iteration: two iterations, the second
+       exact on the linear network, after one residual at the start and
+       one per step that was given up without converging (but the last of
+       theta = 0.6) */
+    struct { double ratio; double start; uint64_t simplifiedSteps; uint64_t residuals; } cases[] = {
+        { 0.4, 8e-10, 2, 1 + 1 + 3 },
+        { 0.6, 1e-6, 10, 1 + 10 + 3 },
+    };
+
+    for (size_t k = 0; k < ARRAY_LEN(cases); k++) {
+        keepTheLUOfTheLinearNetwork_thenScaleItsSlope(model, cases[k].ratio);
+        setValues(model, 0.0, 0.0, cases[k].start);
+        model->message[0] = '\0';
+        modelCounts before = model->statistics.total;
+
+        TEST_ASSERT_EQUAL(SIM_OK, evaluateAlgebraics(model));
+
+        const modelCounts* after = &model->statistics.total;
+        TEST_ASSERT_EQUAL_UINT64(cases[k].simplifiedSteps + 2, after->algebraicIterations - before.algebraicIterations);
+        TEST_ASSERT_EQUAL_UINT64(2, after->algebraicJacobians - before.algebraicJacobians);
+        TEST_ASSERT_EQUAL_UINT64(cases[k].residuals, after->residuals - before.residuals);
+        TEST_ASSERT_DOUBLE_WITHIN(1e-20, 0.0, model->algebraics[0]);
+        TEST_ASSERT_EQUAL_STRING("", model->message);  /* a step given up leaves no message */
+    }
+}
+
+void test_fallback_solvesAsWithoutReuse_bitForBit(void)
+{
+    /* The LU kept at v_n = 0.2 V (u = 0.4 V), where the diode does not
+       conduct; then the source steps to 5 V. The first step with that LU
+       throws v_n to 2.5 V, far beyond the forward voltage, and the second
+       is larger still (theta > 1/2). The call starts again from 0.2 V with
+       a new dg/dw: the node voltage of the same call without the reuse,
+       bit for bit, at the two steps and the one residual given up more */
+    double nodeVoltage[2];
+    modelCounts cost[2];
+
+    for (int reuse = 0; reuse < 2; reuse++) {
+        modelInstance* m = newModel(&NETWORK);
+        TEST_ASSERT_NOT_NULL(m);
+        ((Params*)m->params)->diode = true;
+        setAlgebraicJacobianReuse(m, true);
+        setValues(m, 0.4, 0.0, 0.0);
+        TEST_ASSERT_EQUAL(SIM_OK, evaluateAlgebraics(m));
+        if (!reuse) {
+            setAlgebraicJacobianReuse(m, false);
+        }
+
+        ((Inputs*)m->inputs)->u = 5.0;
+        modelCounts before = m->statistics.total;
+        TEST_ASSERT_EQUAL(SIM_OK, evaluateAlgebraics(m));
+        TEST_ASSERT_EQUAL_STRING("", m->message);
+
+        nodeVoltage[reuse] = m->algebraics[0];
+        cost[reuse].residuals = m->statistics.total.residuals - before.residuals;
+        cost[reuse].algebraicIterations = m->statistics.total.algebraicIterations - before.algebraicIterations;
+        cost[reuse].algebraicJacobians = m->statistics.total.algebraicJacobians - before.algebraicJacobians;
+        cost[reuse].dampedTrials = m->statistics.total.dampedTrials - before.dampedTrials;
+        freeModel(m);
+    }
+
+    TEST_ASSERT_DOUBLE_WITHIN(1e-12, diodeNodeVoltage(5.0, 0.0), nodeVoltage[1]);
+    TEST_ASSERT_EQUAL_UINT64(bitsOf(nodeVoltage[0]), bitsOf(nodeVoltage[1]));
+    TEST_ASSERT_EQUAL_UINT64(cost[0].algebraicIterations + 2, cost[1].algebraicIterations);
+    TEST_ASSERT_EQUAL_UINT64(cost[0].residuals + 1, cost[1].residuals);
+    TEST_ASSERT_EQUAL_UINT64(cost[0].algebraicJacobians, cost[1].algebraicJacobians);
+    TEST_ASSERT_EQUAL_UINT64(cost[0].dampedTrials, cost[1].dampedTrials);
+}
+
+void test_failedSolution_keepsNoLU(void)
+{
+    /* A failure may leave dg/dw half computed (a difference or a
+       decomposition that failed), and the LU of its last iterate belongs to
+       no solution: whatever failed, the next solution takes a new dg/dw.
+       Here the residual at the start is not finite, before the matrix is
+       touched. The solution after it, from 8e-10 V, takes two iterations
+       with a new dg/dw each; with the LU kept it would take none */
+    keepTheLUOfTheLinearNetwork_thenScaleItsSlope(model, 1.0);
+    setValues(model, NAN, 0.0, 0.2);
+    TEST_ASSERT_EQUAL(SIM_DISCARD, evaluateAlgebraics(model));
+
+    setValues(model, 0.0, 0.0, 8e-10);
+    modelCounts before = model->statistics.total;
+    TEST_ASSERT_EQUAL(SIM_OK, evaluateAlgebraics(model));
+
+    const modelCounts* after = &model->statistics.total;
+    TEST_ASSERT_EQUAL_UINT64(2, after->algebraicIterations - before.algebraicIterations);
+    TEST_ASSERT_EQUAL_UINT64(2, after->algebraicJacobians - before.algebraicJacobians);
+}
+
+void test_derivative_leavesItsLUOfDgDw_toTheNextSolution(void)
+{
+    /* Within simulateTo() the Jacobian and the time derivative keep the LU
+       of their dg/dw at the solution, which the solutions of the stages
+       after them (as in ROS34PW2) start from. The diode network solved at
+       u = 1 V, v_C = 0.3 V without the reuse; the reuse allowed (nothing
+       kept), the derivative, then v_C moved by 1 mV: the solution takes
+       no new dg/dw and solves the equation to within the bound of the
+       iteration, 1e-3 * (atol + rtol * |v_n|). Measured: two iterations
+       and two residuals, 0.37 of the bound; with a new dg/dw in every
+       iteration three iterations and six residuals */
+    simStatus (*const derivatives[])(modelInstance*) = { evaluateJacobianWithCurrentDerivatives,
+                                                        evaluateTimeDerivativeWithCurrentDerivatives };
+
+    for (size_t k = 0; k < ARRAY_LEN(derivatives); k++) {
+        modelInstance* m = newModel(&NETWORK);
+        TEST_ASSERT_NOT_NULL(m);
+        ((Params*)m->params)->diode = true;
+        setValues(m, 1.0, 0.3, 0.0);
+        TEST_ASSERT_EQUAL(SIM_OK, evaluateDerivatives(m));
+        setAlgebraicJacobianReuse(m, true);
+        TEST_ASSERT_EQUAL(SIM_OK, derivatives[k](m));
+
+        m->states[0] = 0.301;
+        modelCounts before = m->statistics.total;
+        TEST_ASSERT_EQUAL(SIM_OK, evaluateAlgebraics(m));
+
+        TEST_ASSERT_EQUAL_UINT64(0, m->statistics.total.algebraicJacobians - before.algebraicJacobians);
+        double nodeVoltage = m->algebraics[0];
+        double bound = 1e-3 * (0.01 * m->relTol + m->relTol * fabs(nodeVoltage));  /* nominal 1 V */
+        TEST_ASSERT_DOUBLE_WITHIN(bound, diodeNodeVoltage(1.0, 0.301), nodeVoltage);
+        freeModel(m);
+    }
 }
 
 /***************************************************
@@ -886,6 +1154,8 @@ void test_jacobian_solvesNothing_andMovesTheAlgebraicVariablesLinearly(void)
         TEST_ASSERT_EQUAL_UINT64_MESSAGE(1, after->derivatives - before.derivatives, definitions[k]->name);
         TEST_ASSERT_EQUAL_UINT64_MESSAGE(0, after->algebraicIterations - before.algebraicIterations,
                                          definitions[k]->name);
+        TEST_ASSERT_EQUAL_UINT64_MESSAGE(1, after->algebraicJacobians - before.algebraicJacobians,
+                                         definitions[k]->name);
         freeModel(m);
     }
 }
@@ -911,6 +1181,8 @@ void test_timeDerivative_solvesNothing_andMovesTheAlgebraicVariablesLinearly(voi
         TEST_ASSERT_EQUAL_UINT64_MESSAGE(1 + 2 + 1, after->residuals - before.residuals, definitions[k]->name);
         TEST_ASSERT_EQUAL_UINT64_MESSAGE(1, after->derivatives - before.derivatives, definitions[k]->name);
         TEST_ASSERT_EQUAL_UINT64_MESSAGE(0, after->algebraicIterations - before.algebraicIterations,
+                                         definitions[k]->name);
+        TEST_ASSERT_EQUAL_UINT64_MESSAGE(1, after->algebraicJacobians - before.algebraicJacobians,
                                          definitions[k]->name);
         freeModel(m);
     }
@@ -1091,13 +1363,14 @@ void test_directionalDerivative_solvesOnlyTheUnperturbedPoint(void)
     /* The solution at the unperturbed point costs what evaluateOutputs()
        costs from the same values. Then g and dg/dw there (g at both sides of
        the central difference) and one g for the column of u: no further
-       Newton iteration */
+       Newton iteration, and one dg/dw more than the solution */
     ((Params*)model->params)->diode = true;
     setValues(model, 5.0, 0.3, diodeNodeVoltage(5.0, 0.3) + 1e-6);
     modelCounts start = model->statistics.total;
     TEST_ASSERT_EQUAL(SIM_OK, evaluateOutputs(model));
     uint64_t solutionResiduals = model->statistics.total.residuals - start.residuals;
     uint64_t solutionIterations = model->statistics.total.algebraicIterations - start.algebraicIterations;
+    uint64_t solutionJacobians = model->statistics.total.algebraicJacobians - start.algebraicJacobians;
 
     setValues(model, 5.0, 0.3, diodeNodeVoltage(5.0, 0.3) + 1e-6);
     start = model->statistics.total;
@@ -1106,6 +1379,8 @@ void test_directionalDerivative_solvesOnlyTheUnperturbedPoint(void)
     TEST_ASSERT_EQUAL_UINT64(solutionResiduals + 1 + 2 + 1, model->statistics.total.residuals - start.residuals);
     TEST_ASSERT_EQUAL_UINT64(solutionIterations,
                              model->statistics.total.algebraicIterations - start.algebraicIterations);
+    TEST_ASSERT_EQUAL_UINT64(solutionJacobians + 1,
+                             model->statistics.total.algebraicJacobians - start.algebraicJacobians);
 }
 
 void test_directionalDerivative_leavesTheModelData_andRepeatsBitForBit(void)
@@ -1524,6 +1799,118 @@ void test_simulateTo_atTolerancesBelowTheRoundingOfTheNewtonBound_solvesTheAlgeb
     TEST_ASSERT_DOUBLE_WITHIN(1e-10, reference, cubicLagAt2(1e-16));
 }
 
+void test_simulateTo_reusesTheLUOfDgDw_withinACall(void)
+{
+    /* Within a call a solution first reuses the LU that the one before it
+       kept; a new dg/dw only where that iteration contracted slower than
+       0.1, or not at all. Measured over [0, 2] at u = 1 V in four calls
+       (the capacitor charges, the node voltage moves along the diode
+       curve): 26 new dg/dw in 368 iterations, 4.9 residuals per evaluation
+       of f (6.2 with a new dg/dw in every iteration). At every
+       communication point the node voltage solves the equation to within
+       the bound of the iteration, 1e-3 * (atol + rtol * |v_n|) (measured:
+       at most 0.53 of it) */
+    modelInstance* m = newModel(&NETWORK_RK4);
+    TEST_ASSERT_NOT_NULL(m);
+    ((Params*)m->params)->diode = true;
+    TEST_ASSERT_EQUAL(SIM_OK, initializeModel(m));
+    modelCounts before = m->statistics.total;
+
+    for (int k = 1; k <= 4; k++) {
+        TEST_ASSERT_EQUAL(SIM_OK, simulateTo(m, 0.5 * k));
+        double nodeVoltage = m->algebraics[0];
+        double bound = 1e-3 * (0.01 * m->relTol + m->relTol * fabs(nodeVoltage));  /* nominal 1 V */
+        TEST_ASSERT_DOUBLE_WITHIN(bound, diodeNodeVoltage(1.0, m->states[0]), nodeVoltage);
+    }
+
+    uint64_t iterations = m->statistics.total.algebraicIterations - before.algebraicIterations;
+    uint64_t jacobians = m->statistics.total.algebraicJacobians - before.algebraicJacobians;
+    TEST_ASSERT_TRUE(8 * jacobians < iterations);
+    freeModel(m);
+}
+
+/* Residuals per evaluation of f in one call over [0, 2] at u = 1 V */
+static double residualsPerDerivative(modelInstance* m)
+{
+    TEST_ASSERT_EQUAL(SIM_OK, initializeModel(m));
+    modelCounts before = m->statistics.total;
+    TEST_ASSERT_EQUAL(SIM_OK, simulateTo(m, 2.0));
+    double residuals = (double)(m->statistics.total.residuals - before.residuals);
+    return residuals / (double)(m->statistics.total.derivatives - before.derivatives);
+}
+
+void test_reuse_costsTheSameWhateverTheNumberOfAlgebraicVariables(void)
+{
+    /* A new dg/dw costs nw residuals more, a step that reuses the LU one.
+       Measured over the same interval: the ladder of eight nodes 3.8
+       residuals per evaluation of f (3 new dg/dw in 283 iterations), the
+       network of one 4.9; with a new dg/dw in every iteration 22.6 and
+       6.1 */
+    modelInstance* ladder = newModel(&LADDER);
+    modelInstance* network = newModel(&NETWORK_RK4);
+    TEST_ASSERT_NOT_NULL(ladder);
+    TEST_ASSERT_NOT_NULL(network);
+    ((Params*)network->params)->diode = true;
+
+    double ofTheLadder = residualsPerDerivative(ladder);
+    double ofTheNetwork = residualsPerDerivative(network);
+
+    TEST_ASSERT_TRUE(ofTheLadder <= 1.25 * ofTheNetwork);
+    freeModel(ladder);
+    freeModel(network);
+}
+
+void test_solveOutsideASimulation_takesAFreshJacobianInEveryIteration(void)
+{
+    /* simulateTo() allows the reuse for its duration only: a solution after
+       it, such as the outputs read after a set input, takes a new dg/dw in
+       every iteration */
+    modelInstance* m = newModel(&NETWORK_RK4);
+    TEST_ASSERT_NOT_NULL(m);
+    ((Params*)m->params)->diode = true;
+    TEST_ASSERT_EQUAL(SIM_OK, initializeModel(m));
+    TEST_ASSERT_EQUAL(SIM_OK, simulateTo(m, 0.5));
+
+    ((Inputs*)m->inputs)->u = 1.2;
+    modelCounts before = m->statistics.total;
+    TEST_ASSERT_EQUAL(SIM_OK, evaluateOutputs(m));
+
+    uint64_t iterations = m->statistics.total.algebraicIterations - before.algebraicIterations;
+    TEST_ASSERT_TRUE(iterations > 1);
+    TEST_ASSERT_EQUAL_UINT64(iterations, m->statistics.total.algebraicJacobians - before.algebraicJacobians);
+    freeModel(m);
+}
+
+void test_simulateTo_repeatsItsBits_afterAnotherCallInBetween(void)
+{
+    /* A call starts without a kept LU, whatever ran before it: from the
+       same model data it computes the same bits, also after a call from
+       other values in between */
+    modelInstance* m = newModel(&NETWORK_RK4);
+    TEST_ASSERT_NOT_NULL(m);
+    void* snapshot = malloc(modelDataSize(&NETWORK_RK4));
+    TEST_ASSERT_NOT_NULL(snapshot);
+    ((Params*)m->params)->diode = true;
+    TEST_ASSERT_EQUAL(SIM_OK, initializeModel(m));
+    TEST_ASSERT_EQUAL(SIM_OK, simulateTo(m, 0.5));
+    saveModelData(m, snapshot);
+
+    TEST_ASSERT_EQUAL(SIM_OK, simulateTo(m, 1.0));
+    double capacitorVoltage = m->states[0];
+    double nodeVoltage = m->algebraics[0];
+
+    restoreModelData(m, snapshot);
+    ((Inputs*)m->inputs)->u = 5.0;
+    TEST_ASSERT_EQUAL(SIM_OK, simulateTo(m, 1.0));
+    restoreModelData(m, snapshot);
+    TEST_ASSERT_EQUAL(SIM_OK, simulateTo(m, 1.0));
+
+    TEST_ASSERT_EQUAL_UINT64(bitsOf(capacitorVoltage), bitsOf(m->states[0]));
+    TEST_ASSERT_EQUAL_UINT64(bitsOf(nodeVoltage), bitsOf(m->algebraics[0]));
+    free(snapshot);
+    freeModel(m);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -1540,6 +1927,13 @@ int main(void)
     RUN_TEST(test_solve_refusesAModelWithoutResidual);
     RUN_TEST(test_solve_refusesAnInstanceWithoutItsMemory);
     RUN_TEST(test_evaluateDerivatives_passesAFailedSolutionOn_withoutCallingF);
+
+    RUN_TEST(test_simplifiedIteration_stopsWhenTheEstimatedErrorIsBelowTheBound);
+    RUN_TEST(test_simplifiedIteration_keepsTheLU_onlyAfterAFastContraction);
+    RUN_TEST(test_simplifiedIteration_thatDoesNotConverge_solvesAnewFromItsStart);
+    RUN_TEST(test_fallback_solvesAsWithoutReuse_bitForBit);
+    RUN_TEST(test_failedSolution_keepsNoLU);
+    RUN_TEST(test_derivative_leavesItsLUOfDgDw_toTheNextSolution);
 
     RUN_TEST(test_evaluateDerivatives_seesTheSolvedAlgebraicVariables);
     RUN_TEST(test_evaluateOutputs_seesTheSolvedAlgebraicVariables);
@@ -1579,6 +1973,10 @@ int main(void)
     RUN_TEST(test_simulateTo_dormandPrince5_shortensAStepWhoseStageHasNoSolution);
     RUN_TEST(test_simulateTo_ros34pw2_shortensAStepWhoseStageHasNoSolution);
     RUN_TEST(test_simulateTo_atTolerancesBelowTheRoundingOfTheNewtonBound_solvesTheAlgebraicEquations);
+    RUN_TEST(test_simulateTo_reusesTheLUOfDgDw_withinACall);
+    RUN_TEST(test_reuse_costsTheSameWhateverTheNumberOfAlgebraicVariables);
+    RUN_TEST(test_solveOutsideASimulation_takesAFreshJacobianInEveryIteration);
+    RUN_TEST(test_simulateTo_repeatsItsBits_afterAnotherCallInBetween);
 
     return UNITY_END();
 }

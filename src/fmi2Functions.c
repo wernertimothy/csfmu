@@ -326,7 +326,7 @@ static void logCounts(const myFMU2* fmu, const char* what, const modelCounts* co
     logStatisticsMessage(fmu,
                          "%s: derivatives=%llu jacobians=%llu decompositions=%llu steps=%llu rejectedSteps=%llu "
                          "newtonIterations=%llu locationTrials=%llu residuals=%llu algebraicIterations=%llu "
-                         "dampedTrials=%llu",
+                         "algebraicJacobians=%llu dampedTrials=%llu",
                          what,
                          (unsigned long long)counts->derivatives,
                          (unsigned long long)counts->jacobians,
@@ -337,6 +337,7 @@ static void logCounts(const myFMU2* fmu, const char* what, const modelCounts* co
                          (unsigned long long)counts->locationTrials,
                          (unsigned long long)counts->residuals,
                          (unsigned long long)counts->algebraicIterations,
+                         (unsigned long long)counts->algebraicJacobians,
                          (unsigned long long)counts->dampedTrials);
 }
 

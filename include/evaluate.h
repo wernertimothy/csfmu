@@ -90,7 +90,31 @@ void applyInputProvider(modelInstance* model);
  * - The Jacobian dg/dw is computed by forward differences in every
  *   iteration, with the increment finiteDifferenceIncrement(w_j, nominal_j)
  *   (linalg.h), scaled by the nominal of the algebraic variable
- *   (model->algebraicNominals).
+ *   (model->algebraicNominals), unless the LU of the solution before is
+ *   reused (next item).
+ * - While model->reuseAlgebraicJacobian is set (within a call of
+ *   simulateTo(), see setAlgebraicJacobianReuse()) and
+ *   model->algebraicJacobianKept, the call first reuses the LU in
+ *   model->algebraicJacobian (simplified Newton): full steps
+ *   dw_k = -J^-1 * g(w_k), one evaluation of g each. From the second step
+ *   on, theta = |dw_k| / |dw_(k-1)| (in the norm below) measures how the
+ *   iteration contracts: it has converged when
+ *   theta / (1 - theta) * |dw_k|, its estimate of the error left, is within
+ *   the bound below, so a contraction measured in the same call verifies
+ *   every acceptance; a step that is exactly 0 (a residual exactly 0)
+ *   converges too. Where theta exceeds 1/2, a residual or a step is not
+ *   finite, or 10 steps do not converge, the call starts again from where
+ *   it started and solves as without reuse (the items below), with a new
+ *   dg/dw in every iteration: the same iterates, bit for bit, as a call
+ *   that never reused the LU. A solution or a derivative within simulateTo()
+ *   keeps its LU for the next solution (model->algebraicJacobianKept): the
+ *   full method and a derivative always, an iteration that reused it only
+ *   if every theta was at most 0.1 (else the next solution takes a new
+ *   dg/dw); a failure keeps none. Within a step a solution so costs two to
+ *   three evaluations of g, whatever the number of algebraic variables
+ *   (a new dg/dw nw more). Outside simulateTo() (the initialization, the
+ *   outputs read between steps, the derivatives of the outputs) every
+ *   iteration takes a new dg/dw.
  * - Every call takes at least one Newton step, also from values that already
  *   solve the equations, so that a call at a slightly perturbed point moves
  *   the algebraic variables with it, also from a start that solves the
@@ -99,8 +123,9 @@ void applyInputProvider(modelInstance* model);
  *   solves from the same guesses (see evaluateDirectionalDerivative()). The
  *   other derivatives solve at their unperturbed point only (see
  *   evaluateJacobian()).
- * - The iteration has converged when the root mean square of the Newton
- *   increments, each divided by atol_i + rtol * |w_i|, is at most 1e-3, with
+ * - With a new dg/dw in every iteration, the iteration has converged when
+ *   the root mean square of the Newton increments, each divided by
+ *   atol_i + rtol * |w_i|, is at most 1e-3, with
  *   rtol = model->relTol and atol_i = 0.01 * rtol * nominal_i (the
  *   tolerances of the integrators). Below rtol = 2.2e-12 the bound is
  *   10 * DBL_EPSILON / rtol instead, so that it stays above the rounding of
@@ -131,6 +156,23 @@ void applyInputProvider(modelInstance* model);
  *         getAlgebraicResidual or the instance has no work memory for them
  */
 simStatus evaluateAlgebraics(modelInstance* model);
+
+/**
+ * @brief Allows or forbids the reuse of the LU of dg/dw, and forgets the one kept.
+ *
+ * Sets model->reuseAlgebraicJacobian to allowed and clears
+ * model->algebraicJacobianKept in either case, so that the next solution of
+ * the algebraic equations computes dg/dw anew (see evaluateAlgebraics()).
+ * simulateTo() allows the reuse for the duration of a call, and forgets the
+ * LU kept wherever it saves or restores the model data: a computation from
+ * a saved point (a replay of the event location, a rollback) never depends
+ * on what was computed after it, and a snapshot needs no LU. It only sets
+ * the two flags, which have no effect without algebraic variables.
+ *
+ * @param model Pointer to the model instance
+ * @param allowed Whether the solutions may reuse the LU from now on
+ */
+void setAlgebraicJacobianReuse(modelInstance* model, bool allowed);
 
 /**
  * @brief Computes the state derivatives at the current time, states and inputs.

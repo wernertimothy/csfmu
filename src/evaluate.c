@@ -28,6 +28,21 @@
    times (1, 1/2, ..., 1/1024) */
 #define ALGEBRAIC_MIN_DAMPING (1.0 / 1024.0)
 
+/* The iteration that reuses the LU of dg/dw within simulateTo()
+   (simplifiedNewton()): at most as many steps as a stage of an implicit
+   integrator takes, and only while every step is at most half the one
+   before (it converges linearly with that rate). A solution keeps the LU
+   for the next one only if no step was more than 0.1 times the one before
+   (RADAU5's THET at the value Hairer and Wanner give for costly Jacobians):
+   a solution stops only on a contraction it measured itself, so it needs a
+   fast one to finish in two steps. Measured with the bound 1/2 alone: the
+   LU went stale along the trajectory, at up to 4.7 iterations per
+   evaluation of f, as dear as a new dg/dw in every solution with one
+   algebraic variable */
+#define ALGEBRAIC_SIMPLIFIED_MAX_ITERATIONS 10
+#define ALGEBRAIC_MAX_CONTRACTION           0.5
+#define ALGEBRAIC_KEEP_CONTRACTION          0.1
+
 /* atol_i = ABSOLUTE_TOLERANCE_FRACTION * rtol * nominal_i (FMI 2.0.5,
    nominal, "absoluteTolerance = nominal*tolerance*0.01"), with rtol not
    below MIN_RELATIVE_TOLERANCE, as in integrator.c */
@@ -218,11 +233,92 @@ static simStatus dampedNewtonStep(modelInstance* model, const double* iterate, c
 }
 
 /**
+ * Implementation notes for simplifiedNewton():
+ * - The iteration of evaluateAlgebraics() that reuses the LU kept in
+ *   model->algebraicJacobian (simplified Newton): from w_0, whose residuals
+ *   are in model->algebraicResiduals, full steps dw_k = -J^-1 * g(w_k),
+ *   w_(k+1) = w_k + dw_k, one evaluation of g per step after the first. The
+ *   steps are measured in the norm of the full iteration (at the new
+ *   iterate), and the bound is the same
+ * - theta_k = |dw_k| / |dw_(k-1)| from the second step on: the iteration
+ *   contracts like a fixed-point iteration with this rate, so the error left
+ *   at w_(k+1) is about theta_k / (1 - theta_k) * |dw_k| (Hairer's estimate),
+ *   which must be within the bound. The first step alone never converges:
+ *   nothing has measured the contraction yet, and the LU may be far from
+ *   dg/dw here. Only a step that is exactly 0 needs no measure: its
+ *   residual is exactly 0
+ * - Gives up (returns false) where theta_k exceeds ALGEBRAIC_MAX_CONTRACTION,
+ *   a residual or a step is not finite, or
+ *   ALGEBRAIC_SIMPLIFIED_MAX_ITERATIONS steps do not converge. No message is
+ *   written, so that a solution that succeeds leaves none behind (as
+ *   dampedNewtonStep())
+ * - A solution that converges keeps the LU for the next one only if every
+ *   theta_k was at most ALGEBRAIC_KEEP_CONTRACTION; otherwise the next
+ *   solution takes the full method with a new dg/dw at its own start
+ * - Not damped: the natural monotonicity test needs the Jacobian of the
+ *   current iterate, so the caller solves anew with it instead
+ * - Writes only the algebraic variables, model->algebraicResiduals and the
+ *   increment; on true the algebraic variables hold the solution
+ */
+static bool simplifiedNewton(modelInstance* model, double rtol, double tolerance)
+{
+    const modelDefinition* def = model->def;
+    size_t nw = def->numberOfAlgebraics;
+    double* w = model->algebraics;
+    double* residual = model->algebraicResiduals;
+    double* increment = algebraicVector(model, ALGEBRAIC_INCREMENT);
+    double previousNorm = 0.0;
+    double largestContraction = 0.0;
+
+    for (int iteration = 1; iteration <= ALGEBRAIC_SIMPLIFIED_MAX_ITERATIONS; iteration++) {
+        model->statistics.total.algebraicIterations++;
+        for (size_t i = 0; i < nw; i++) {
+            increment[i] = -residual[i];
+        }
+        luSolve(nw, model->algebraicJacobian, model->algebraicPivots, increment);
+
+        double sum = 0.0;
+        for (size_t i = 0; i < nw; i++) {
+            w[i] += increment[i];
+            double scaled = increment[i] / algebraicScale(model, i, rtol, fabs(w[i]));
+            sum += scaled * scaled;
+        }
+        double norm = sqrt(sum / (double)nw);
+        if (!isfinite(norm)) {
+            return false;
+        }
+        double theta = 0.0;
+        if (iteration > 1) {
+            theta = norm / previousNorm;  /* previousNorm > 0: a step of 0 has converged */
+            if (theta > ALGEBRAIC_MAX_CONTRACTION) {
+                return false;
+            }
+            largestContraction = fmax(largestContraction, theta);
+        }
+        if (norm == 0.0 || (iteration > 1 && theta / (1.0 - theta) * norm <= tolerance)) {
+            model->algebraicJacobianKept = largestContraction <= ALGEBRAIC_KEEP_CONTRACTION;
+            return true;
+        }
+        previousNorm = norm;
+
+        model->statistics.total.residuals++;
+        def->getAlgebraicResidual(model);
+        for (size_t i = 0; i < nw; i++) {
+            if (!isfinite(residual[i])) {
+                return false;
+            }
+        }
+    }
+    return false;
+}
+
+/**
  * Implementation notes for evaluateAlgebraics():
  * - Calls def->getAlgebraicResidual: the algebraic equations belong to the
  *   definition, like the event indicators, and are not bound on the instance
- * - Newton's method, every iteration with a new Jacobian dg/dw by forward
- *   differences (the full Newton method, like the implicit integrators):
+ * - Where no LU is reused (see below): Newton's method, every iteration
+ *   with a new Jacobian dg/dw by forward differences (the full Newton
+ *   method, like the implicit integrators):
  *   residuals g(w), the columns of dg/dw, LU, the increment dw = -J^-1 g(w),
  *   w += dw, damped where the full step does not reduce the correction
  *   (dampedNewtonStep()). The convergence test comes after the increment is
@@ -259,6 +355,26 @@ static simStatus dampedNewtonStep(modelInstance* model, const double* iterate, c
  * - On failure the algebraic variables are set back to the values they had
  *   at the start of the call, so a failure changes nothing a caller could
  *   later read or start from
+ * - Within simulateTo() (model->reuseAlgebraicJacobian) a call first reuses
+ *   the LU that the solution or derivative before it kept
+ *   (simplifiedNewton()): within a step the next solution starts close to
+ *   the last one, so dg/dw changes little and the iteration contracts fast,
+ *   for two to three evaluations of g instead of 2 + 2 * nw (measured with
+ *   RUNGE_KUTTA_4 and DORMAND_PRINCE_5 on a diode network, nw = 1, and a
+ *   ladder of eight diode nodes, nw = 8: 2.7 to 4.2 per evaluation of f,
+ *   new Jacobians included, against 4.7 to 5.3 and 22 to 25). Where it does not
+ *   converge, the call starts again from w_0 with g(w_0) from base (not
+ *   from the last iterate, which a step with an old LU may have thrown far
+ *   off): the full method then computes what it computes without reuse, bit
+ *   for bit, so the reuse never makes a solution fail that would succeed
+ *   without it. The full method keeps its last LU for the next call
+ * - Outside simulateTo() every call takes the full method: the
+ *   initialization (whose directional derivatives difference whole runs and
+ *   need the full accuracy of a solution, see above), the outputs read
+ *   between steps and the derivatives of the outputs give what they gave
+ *   before the reuse existed
+ * - A failure keeps no LU: model->algebraicJacobianKept is cleared, and the
+ *   next solution computes dg/dw anew
  */
 simStatus evaluateAlgebraics(modelInstance* model)
 {
@@ -283,13 +399,22 @@ simStatus evaluateAlgebraics(modelInstance* model)
     memcpy(start, w, nw * sizeof(double));
 
     /* The residuals at the start; later iterations start from those of the
-       accepted step */
+       accepted step. Within simulateTo() the LU kept from the solution
+       before is tried first; where it does not converge, the full method
+       starts again from w_0 */
     if ((status = evaluateResiduals(model)) == SIM_OK) {
         memcpy(base, model->algebraicResiduals, nw * sizeof(double));
+        if (model->reuseAlgebraicJacobian && model->algebraicJacobianKept) {
+            if (simplifiedNewton(model, rtol, tolerance)) {
+                return SIM_OK;
+            }
+            memcpy(w, start, nw * sizeof(double));
+        }
     }
 
     for (int iteration = 1; status == SIM_OK && iteration <= ALGEBRAIC_NEWTON_MAX_ITERATIONS; iteration++) {
         model->statistics.total.algebraicIterations++;
+        model->statistics.total.algebraicJacobians++;
         memcpy(iterate, w, nw * sizeof(double));
         status = forwardDifferenceColumns(model, evaluateResiduals, w, model->algebraicNominals, nw,
                                           model->algebraicResiduals, base, nw, model->algebraicJacobian);
@@ -319,6 +444,7 @@ simStatus evaluateAlgebraics(modelInstance* model)
             break;
         }
         if (norm <= tolerance) {
+            model->algebraicJacobianKept = model->reuseAlgebraicJacobian;
             return SIM_OK;
         }
         if (iteration == ALGEBRAIC_NEWTON_MAX_ITERATIONS) {
@@ -329,8 +455,15 @@ simStatus evaluateAlgebraics(modelInstance* model)
         status = dampedNewtonStep(model, iterate, increment, norm, rtol, base);
     }
 
+    model->algebraicJacobianKept = false;
     memcpy(w, start, nw * sizeof(double));
     return status;
+}
+
+void setAlgebraicJacobianReuse(modelInstance* model, bool allowed)
+{
+    model->reuseAlgebraicJacobian = allowed;
+    model->algebraicJacobianKept = false;
 }
 
 /***************************************************
@@ -573,6 +706,10 @@ static simStatus centralDifferenceColumns(modelInstance* model)
  *   before the derivative is done
  * - On failure the algebraic variables are as they were (the differences set
  *   them back), so the caller has nothing to set back
+ * - Within simulateTo() the LU is kept for the next solution (see
+ *   simplifiedNewton()): dg/dw at a solution, the best start the stages of
+ *   the step can have. A failure keeps none, since the differences may have
+ *   overwritten part of the matrix
  * - A model without algebraic variables has nothing to prepare
  */
 static simStatus prepareAlgebraicResponse(modelInstance* model)
@@ -587,18 +724,21 @@ static simStatus prepareAlgebraicResponse(modelInstance* model)
         return status;
     }
 
+    model->algebraicJacobianKept = false;
     memcpy(algebraicVector(model, ALGEBRAIC_UNPERTURBED), model->algebraics, nw * sizeof(double));
     if ((status = evaluateResiduals(model)) != SIM_OK) {
         return status;
     }
     memcpy(algebraicVector(model, ALGEBRAIC_UNPERTURBED_RESIDUALS), model->algebraicResiduals, nw * sizeof(double));
 
+    model->statistics.total.algebraicJacobians++;
     if ((status = centralDifferenceColumns(model)) != SIM_OK) {
         return status;
     }
     if (luDecompose(nw, model->algebraicJacobian, model->algebraicPivots) < nw) {
         return singularAlgebraicJacobian(model);
     }
+    model->algebraicJacobianKept = model->reuseAlgebraicJacobian;
     return SIM_OK;
 }
 

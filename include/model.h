@@ -384,16 +384,21 @@ typedef void (*eventIndicatorsFn)(modelInstance* model);
  * algebraic variables; it must be nonsingular wherever the model is
  * simulated (index 1: the algebraic equations determine every algebraic
  * variable, given t, x and u). A model of higher index is reduced to index 1
- * before it is written down.
+ * before it is written down. Within a call of simulateTo() a solution first
+ * reuses the LU of dg/dw that the solution before it left (simplified Newton,
+ * see evaluateAlgebraics()), so dg/dw is computed again only where that
+ * iteration contracts slowly or not at all.
  *
  * The function reads the time, the states, the algebraic variables, the
  * inputs, the parameters, the discrete states and the internals, never the
  * outputs or the local variables, and changes nothing but
- * model->algebraicResiduals. It is called many times per integration step
- * (numberOfAlgebraics + 1 times per Newton iteration, also at values of w the
- * iteration only tries, and per derivative 2 * numberOfAlgebraics + 1 times
- * and once per point of its finite differences). The residuals may have any
- * unit: the iteration measures its convergence in the algebraic variables.
+ * model->algebraicResiduals. It is called many times per integration step:
+ * once per iteration that reuses the LU of dg/dw (within a step two to three
+ * times per solution), numberOfAlgebraics + 1 times per iteration with a
+ * new dg/dw, also at values of w the iteration only tries, and per
+ * derivative 2 * numberOfAlgebraics + 1 times and once per point of its
+ * finite differences. The residuals may have any unit: the iteration
+ * measures its convergence in the algebraic variables.
  *
  * @param model Pointer to the model instance
  */
@@ -811,8 +816,11 @@ typedef void (*inputProviderFn)(modelInstance* model, double time, void* context
  *   those of the finite differences of dg/dw and those of the derivatives
  *   (see evaluateJacobian() in evaluate.h) included
  * - algebraicIterations: iterations of Newton's method of the algebraic
- *   equations, each with dg/dw by finite differences and its LU
- *   decomposition
+ *   equations, those that reuse the LU of dg/dw and those with a new one
+ * - algebraicJacobians: Jacobians dg/dw of the algebraic equations by finite
+ *   differences, each with its LU decomposition: those of Newton's method and
+ *   those of the derivatives at fixed algebraic variables (see
+ *   evaluateJacobian() in evaluate.h)
  * - dampedTrials: trials of a Newton step of the algebraic equations with a
  *   damping factor below 1 (the full step is not damped)
  */
@@ -826,6 +834,7 @@ typedef struct {
     uint64_t locationTrials;
     uint64_t residuals;
     uint64_t algebraicIterations;
+    uint64_t algebraicJacobians;
     uint64_t dampedTrials;
 } modelCounts;
 
@@ -1048,12 +1057,26 @@ struct modelInstance {
                                                   algebraic variables, neither reset by resetModel() nor part of
                                                   the model data */
     double* algebraicJacobian;               /**< The Jacobian dg/dw [nw*nw], row by row, decomposed in place by
-                                                  the Newton iteration. Work memory like algebraicResiduals */
+                                                  the Newton iteration and by the derivatives at fixed algebraic
+                                                  variables. Within a call of simulateTo() its LU is kept from one
+                                                  solution to the next (see algebraicJacobianKept). Work memory
+                                                  like algebraicResiduals */
     size_t* algebraicPivots;                 /**< Row interchanges of the LU decomposition of algebraicJacobian
                                                   [nw]. Work memory like algebraicResiduals */
-    double* algebraicScratch;                /**< Work memory of evaluateAlgebraics() and of the finite
-                                                  differences through it [ALGEBRAIC_SCRATCH_VECTORS * nw, see
+    double* algebraicScratch;                /**< Work memory of evaluateAlgebraics() and of the derivatives at
+                                                  fixed algebraic variables [ALGEBRAIC_SCRATCH_VECTORS * nw, see
                                                   evaluate.h]. Work memory like algebraicResiduals */
+    bool reuseAlgebraicJacobian;             /**< Whether a solution of the algebraic equations may reuse the LU
+                                                  in algebraicJacobian: set by setAlgebraicJacobianReuse() for
+                                                  the duration of a call of simulateTo() (see
+                                                  evaluateAlgebraics()). Work state: not part of the model data;
+                                                  cleared by resetModel() */
+    bool algebraicJacobianKept;              /**< Whether algebraicJacobian holds an LU of dg/dw that the next
+                                                  solution may reuse: set by a solution and by a derivative while
+                                                  reuseAlgebraicJacobian is set, cleared by
+                                                  setAlgebraicJacobianReuse(), by a failed solution and by one
+                                                  whose reuse contracted slowly (see evaluateAlgebraics()). Work
+                                                  state like reuseAlgebraicJacobian */
     double* massMatrix;                      /**< Mass matrix M [nx*nx], row by row (massMatrix[i*nx + j] = M_ij),
                                                   written by getMassMatrix (see massMatrixFn) and decomposed in
                                                   place by evaluateDerivatives(). Work memory like scratch: NULL

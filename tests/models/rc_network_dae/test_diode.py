@@ -13,9 +13,9 @@ a start at 0 V with 5 V applied 84 (measured in Python). Damped, the jump
 takes 5 or 6 (measured in C).
 
 There is no closed-form solution. The oracles: the node voltage solves the
-algebraic equation (a bisection in Python, and the residual), and the
-capacitor voltage converges with the order of RUNGE_KUTTA_4 as the step
-shrinks (self-convergence).
+algebraic equation to within the bound of the solver (a bisection in Python,
+and the residual), and the capacitor voltage converges with the order of
+RUNGE_KUTTA_4 as the step shrinks (self-convergence).
 """
 
 import itertools
@@ -36,9 +36,15 @@ U_START = 1.0
 # The source steps from U_START to U_JUMP at T_JUMP (a communication point)
 T_JUMP, U_JUMP, STOP, STEP = 1.0, 5.0, 3.0, 0.1
 
+# The model's tolerance (its default experiment): within a step the solver of
+# the algebraic equation stops where its estimate of the error left in v_n is
+# within 1e-3 * (0.01 * RTOL * nominal + RTOL * |v_n|), nominal 1 V
+RTOL = 1e-6
+
 # Self-convergence of v_C(2 s) at u = 1 V: differences of successive halvings
-# of the step, measured 1.0e-7, 6.1e-9, 3.7e-10 (slopes 4.05 and 4.03; the
-# next halving gives 2.3e-11, slope 4.01)
+# of the step, measured 1.0e-7, 6.0e-9, 3.8e-10 (slopes 4.07 and 3.98; the
+# next halving gives 3.6e-11, slope 3.42: there the error of the algebraic
+# solutions, within 1e-3 of the tolerance, begins to show)
 CONVERGENCE_STEPS = (0.1, 0.05, 0.025, 0.0125)
 CONVERGENCE_TIME = 2.0
 
@@ -46,6 +52,12 @@ CONVERGENCE_TIME = 2.0
 def residual(u: float, v_n: float, v_c: float) -> float:
     """The current balance at the node (A): 0 for a solution."""
     return (u - v_n) / R1 - (v_n - v_c) / R2 - I_S * (math.exp(v_n / V_T) - 1.0)
+
+
+def solver_bound(v_n: float) -> float:
+    """The error of v_n (V) within which a step leaves it: the bound of the
+    algebraic solver at the model's tolerance."""
+    return 1e-3 * (0.01 * RTOL + RTOL * abs(v_n))
 
 
 def node_voltage(u: float, v_c: float) -> float:
@@ -100,8 +112,9 @@ def test_the_node_voltage_solves_the_equation_also_after_an_input_jump(
 ) -> None:
     """The source jumps from 1 to 5 V at a communication point (get, set,
     step): the step succeeds, and at every communication point the node
-    voltage is the solution for the published capacitor voltage and input
-    (measured: 1.1e-16 V from the bisection, residual 2.0e-17 A)."""
+    voltage is the solution for the published capacitor voltage and input,
+    to within the bound of the solver (measured: at most 3.4e-10 V from the
+    bisection, 0.67 of the bound; residual at most 4.5e-12 A)."""
     fmu = initialize(diode_fmu(new_fmu, vr))
 
     steps = round(STOP / STEP)
@@ -109,7 +122,7 @@ def test_the_node_voltage_solves_the_equation_also_after_an_input_jump(
         t = k * STEP
         u, v_c, v_n = fmu.getReal([vr("u"), vr("v_C"), vr("v_n")])
         assert abs(residual(u, v_n, v_c)) <= 1e-10, t
-        assert v_n == pytest.approx(node_voltage(u, v_c), abs=1e-10), t
+        assert v_n == pytest.approx(node_voltage(u, v_c), abs=solver_bound(v_n)), t
         if k == steps:
             break
         if k == round(T_JUMP / STEP):

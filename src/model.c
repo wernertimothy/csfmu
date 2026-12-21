@@ -277,6 +277,10 @@ void resetModel(modelInstance* model)
     /* The counts of the work start again, like a new instance */
     memset(&model->statistics, 0, sizeof(model->statistics));
 
+    /* No LU of dg/dw is kept for reuse (see evaluateAlgebraics()) */
+    model->reuseAlgebraicJacobian = false;
+    model->algebraicJacobianKept = false;
+
     /* Write the start value of every published variable */
     for (size_t k = 0; k < def->numberOfVariables; k++) {
         const modelVariable* variable = &def->variables[k];

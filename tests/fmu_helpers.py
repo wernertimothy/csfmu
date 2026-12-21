@@ -283,6 +283,7 @@ COUNT_NAMES = (
     "locationTrials",
     "residuals",
     "algebraicIterations",
+    "algebraicJacobians",
     "dampedTrials",
 )
 

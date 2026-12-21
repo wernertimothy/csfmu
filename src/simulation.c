@@ -51,6 +51,25 @@ double timeRoundingTolerance(double time)
     return 8.0 * DBL_EPSILON * fmax(1.0, fabs(time));
 }
 
+/* saveModelData() and restoreModelData() within a call: the LU of dg/dw kept
+   for the next solution of the algebraic equations is forgotten at every
+   point the call can return to, so that a computation from such a point (a
+   trial of the event location, the retry of a rejected attempt, a rollback)
+   starts as the first pass from it started, and never depends on what was
+   computed after it (see setAlgebraicJacobianReuse()). Whether the reuse is
+   allowed stays as simulateTo() set it */
+static void saveCallData(modelInstance* model, void* buffer)
+{
+    saveModelData(model, buffer);
+    setAlgebraicJacobianReuse(model, model->reuseAlgebraicJacobian);
+}
+
+static void restoreCallData(modelInstance* model, const void* buffer)
+{
+    restoreModelData(model, buffer);
+    setAlgebraicJacobianReuse(model, model->reuseAlgebraicJacobian);
+}
+
 /**
  * Ends a simulation that failed with the given status: a numerical failure
  * (SIM_DISCARD) restores the model data of the start, an error keeps the
@@ -59,7 +78,7 @@ double timeRoundingTolerance(double time)
 static simStatus endFailed(modelInstance* model, simStatus status)
 {
     if (status == SIM_DISCARD) {
-        restoreModelData(model, model->stepStart);
+        restoreCallData(model, model->stepStart);
     }
     return status;
 }
@@ -113,7 +132,7 @@ static simStatus checkStepEnd(modelInstance* model, const integratorDef* integra
     size_t failed = modelFirstNonFiniteState(model);
     if (failed < def->numberOfStates) {
         double failureTime = model->time;
-        restoreModelData(model, model->stepStart);
+        restoreCallData(model, model->stepStart);
         return modelDiscard(model, "State '%s' is not finite at t = %.16g.", modelStateName(def, failed),
                             failureTime);
     }
@@ -203,7 +222,7 @@ static simStatus takeEventIndicatorReference(modelInstance* model)
  */
 static simStatus integrateTrial(modelInstance* model, double stepStart, double trialTime)
 {
-    restoreModelData(model, model->eventStepStart);
+    restoreCallData(model, model->eventStepStart);
 
     double reached = trialTime;
     bool due = false;
@@ -333,7 +352,7 @@ static simStatus locateStateEvent(modelInstance* model, double stepStart, double
         if (domainsDiffer(model, model->eventIndicators)) {
             right = trial;
             memcpy(zRight, model->eventIndicators, nz * sizeof(double));
-            saveModelData(model, model->eventBracketEnd);
+            saveCallData(model, model->eventBracketEnd);
             rightData = model->eventBracketEnd;
             side = 1;
         } else {
@@ -343,7 +362,7 @@ static simStatus locateStateEvent(modelInstance* model, double stepStart, double
         }
     }
 
-    restoreModelData(model, rightData);
+    restoreCallData(model, rightData);
     model->time = right;
     *eventTime = right;
     return SIM_OK;
@@ -379,7 +398,7 @@ static simStatus checkStateEvent(modelInstance* model, double stepStart, double 
         return SIM_OK;
     }
 
-    saveModelData(model, model->eventStepEnd);
+    saveCallData(model, model->eventStepEnd);
     memcpy(model->eventIndicatorsRight, model->eventIndicators, nz * sizeof(double));
 
     double located = stepEnd;
@@ -387,7 +406,7 @@ static simStatus checkStateEvent(modelInstance* model, double stepStart, double 
         return status;
     }
     if (located >= end - timeEventTolerance(end)) {
-        restoreModelData(model, model->eventStepEnd);
+        restoreCallData(model, model->eventStepEnd);
         model->time = stepEnd;
         *result = STATE_EVENT_AT_END;
         return SIM_OK;
@@ -429,7 +448,7 @@ static simStatus integrateFixed(modelInstance* model, double start, double end, 
         double subStepStart = start + (double)k * stepSize;
         model->time = subStepStart;
         if (checkEvents) {
-            saveModelData(model, model->eventStepStart);
+            saveCallData(model, model->eventStepStart);
         }
 
         simStatus status = evaluateDerivatives(model);
@@ -507,7 +526,7 @@ static simStatus integrateAdaptive(modelInstance* model, double start, double tE
 
     while (t < tEnd) {
         if (numberOfSteps >= MAX_NUMBER_OF_SUBSTEPS) {
-            restoreModelData(model, model->stepStart);
+            restoreCallData(model, model->stepStart);
             return modelDiscard(model, "The integrator '%s' took %.0f steps from t = %.16g and did not reach "
                                        "t = %.16g.", integratorName(integrator), MAX_NUMBER_OF_SUBSTEPS, start,
                                 tEnd);
@@ -520,7 +539,7 @@ static simStatus integrateAdaptive(modelInstance* model, double start, double tE
         double maxStep = (remaining <= def->maxStepSize * (1.0 + SUBSTEP_TOLERANCE)) ? remaining : def->maxStepSize;
         model->time = t;
         if (checkEvents) {
-            saveModelData(model, model->eventStepStart);
+            saveCallData(model, model->eventStepStart);
         }
 
         simStatus status = SIM_OK;
@@ -691,7 +710,7 @@ static simStatus runUpdate(modelInstance* model, updateFn update, const char* ki
     if (mayChangeStates) {
         size_t failedState = modelFirstNonFiniteState(model);
         if (failedState < def->numberOfStates) {
-            restoreModelData(model, model->stepStart);
+            restoreCallData(model, model->stepStart);
             return modelDiscard(model, "State '%s' is not finite after the %s at t = %.16g.",
                                 modelStateName(def, failedState), kind, updateTime);
         }
@@ -699,7 +718,7 @@ static simStatus runUpdate(modelInstance* model, updateFn update, const char* ki
 
     size_t failed = modelFirstNonFiniteDiscreteState(model);
     if (failed < def->numberOfVariables) {
-        restoreModelData(model, model->stepStart);
+        restoreCallData(model, model->stepStart);
         return modelDiscard(model, "Discrete state '%s' is not finite at t = %.16g.", def->variables[failed].name,
                             updateTime);
     }
@@ -860,6 +879,12 @@ static simStatus checkSampling(modelInstance* model, double start, double tEnd)
  *   that fails is a numerical failure like a state that is not finite
  *   (SIM_DISCARD, rolled back to the start). Without algebraic variables
  *   nothing changes
+ * - simulateTo() allows the solutions to reuse the LU of dg/dw for the
+ *   duration of the call (setAlgebraicJacobianReuse()), and every save and
+ *   restore of the model data within it forgets the LU kept
+ *   (saveCallData(), restoreCallData()): a trial of the event location from
+ *   the start of a step starts as the first pass started, and a call
+ *   computes the same whatever ran before it
  */
 static simStatus advance(modelInstance* model, double tEnd)
 {
@@ -966,7 +991,7 @@ static simStatus advance(modelInstance* model, double tEnd)
     }
 
     /* Remember the start to roll back a failed step */
-    saveModelData(model, model->stepStart);
+    saveCallData(model, model->stepStart);
 
     /* The sample hits, time events and state events before tEnd, each at the
        end of an integration interval (or at the start of the call) */
@@ -1042,7 +1067,7 @@ static simStatus advance(modelInstance* model, double tEnd)
     size_t failedResult = modelFirstNonFiniteResult(model);
     if (failedResult < def->numberOfVariables) {
         const modelVariable* failed = &def->variables[failedResult];
-        restoreModelData(model, model->stepStart);
+        restoreCallData(model, model->stepStart);
         return modelDiscard(model, "%s '%s' is not finite at t = %.16g.", modelResultKind(failed), failed->name,
                             tEnd);
     }
@@ -1071,6 +1096,7 @@ static void countCall(modelStatistics* statistics, const modelCounts* before)
     COUNT_CALL(locationTrials);
     COUNT_CALL(residuals);
     COUNT_CALL(algebraicIterations);
+    COUNT_CALL(algebraicJacobians);
     COUNT_CALL(dampedTrials);
 }
 
@@ -1088,7 +1114,9 @@ static void countCall(modelStatistics* statistics, const modelCounts* before)
 simStatus simulateTo(modelInstance* model, double tEnd)
 {
     modelCounts before = model->statistics.total;
+    setAlgebraicJacobianReuse(model, true);
     simStatus status = advance(model, tEnd);
+    setAlgebraicJacobianReuse(model, false);
     countCall(&model->statistics, &before);
     return status;
 }

@@ -141,7 +141,11 @@ extern "C" {
  * - A model with algebraic equations (see algebraicResidualFn in model.h)
  *   has them solved before every evaluation of the state equation, the
  *   event indicators and the outputs (evaluate.h), so every stage of the
- *   integrator sees algebraic variables that solve them.
+ *   integrator sees algebraic variables that solve them. Within the call a
+ *   solution reuses the LU of dg/dw that the one before it kept, where that
+ *   iteration converges fast (see evaluateAlgebraics()); the call starts and ends
+ *   without a kept LU, so its result does not depend on what was computed
+ *   before it.
  *
  * The model data at the start are saved to model->stepStart, which was
  * allocated with the instance, so nothing is allocated here.
