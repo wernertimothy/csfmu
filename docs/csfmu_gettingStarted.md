@@ -706,7 +706,7 @@ M(t, x) * dx/dt = f(t, x, u)
 
 Your state equation computes the **right-hand side** `f` into `model->stateDerivatives`, a second function computes the **mass matrix** `M`, and the FMU solves for `dx/dt` before anything else sees it. Every integrator works on such a model. The `double_pendulum_on_cart` model (`src/models/double_pendulum_on_cart/`) is the worked example: a cart that carries two point masses on massless rods, with the positions `q = (x, theta1, theta2)`. Its [example](../examples/double_pendulum_on_cart/) shows it.
 
-Order the states as the positions first and their velocities after them. The first-order system then has the mass matrix `blockdiag(I, M(q))`: a position changes with its velocity (a unit row of the mass matrix), and the velocities follow `M(q)·q'' = f`.
+Order the states as the positions first and their velocities after them. The first-order system then has the mass matrix `blockdiag(I, M(q))`: a position changes with its velocity (a unit row of the mass matrix), and the velocities follow `M(q)·q'' = f`. The unit rows need not be written: `.massMatrixFirstState` names the first state after them, and the mass matrix function writes only the block `M(q)` from there on. That needs the zeros on both sides of the block: no row of `M(q)` has an entry in the columns of the positions, as in every mechanism written this way.
 
 ```c
 /* variables.h */
@@ -720,7 +720,7 @@ typedef struct {
 } States;
 ```
 
-The state equation writes the right-hand side, the mass matrix function writes `M` into `model->massMatrix`, row by row: `model->massMatrix[i*nx + j]` is **M_ij**, where `nx` is the number of states. Every force goes into the right-hand side, also the friction in the pivots (`b1`, `b2`, 0 by default): the mass matrix only holds the inertia.
+The state equation writes the right-hand side, the mass matrix function writes `M` into `model->massMatrix`, row by row: `model->massMatrix[i*nx + j]` is **M_ij**, where `nx` is the number of states. `double_pendulum_on_cart` sets `.massMatrixFirstState = 3`, so it writes only the entries with `i, j ≥ 3`, the block of the velocities `v`, `omega1`, `omega2`, at the same indices. Every force goes into the right-hand side, also the friction in the pivots (`b1`, `b2`, 0 by default): the mass matrix only holds the inertia.
 
 ```c
 /* equations.c */
@@ -758,15 +758,6 @@ void doublePendulumOnCartMassMatrix(modelInstance* model)
     double c12 = cos(x->theta1 - x->theta2);
     double m12 = p->m1 + p->m2;
 
-    for (int k = 0; k < N * N; k++) {
-        M[k] = 0.0;
-    }
-
-    /* positions: dq/dt = q' */
-    M[0 * N + 0] = 1.0;
-    M[1 * N + 1] = 1.0;
-    M[2 * N + 2] = 1.0;
-
     /* velocities: M(q) * q'' = f */
     M[3 * N + 3] = p->M + m12;
     M[3 * N + 4] = m12 * p->l1 * c1;
@@ -780,23 +771,26 @@ void doublePendulumOnCartMassMatrix(modelInstance* model)
 }
 ```
 
-The model definition names the mass matrix function:
+The model definition names the mass matrix function and the first state of its block:
 
 ```c
-    .getStateDerivatives = doublePendulumOnCartSystem,
-    .getMassMatrix       = doublePendulumOnCartMassMatrix,
+    .getStateDerivatives  = doublePendulumOnCartSystem,
+    .getMassMatrix        = doublePendulumOnCartMassMatrix,
+    .massMatrixFirstState = 3,  /* x, theta1, theta2 have unit rows: M writes the block from v on */
 ```
+
+Without `.massMatrixFirstState` (0, the default), the mass matrix function writes all `nx·nx` entries, the unit rows and the zeros included.
 
 **What the model must provide:**
 
 - **`M` is nonsingular wherever the model runs.** The mass matrix of a mechanism is, as long as every mass and length is positive: its kinetic energy `½·q'ᵀ·M(q)·q'` is positive for every motion. The `min` bounds of the masses and lengths of `double_pendulum_on_cart` keep them positive.
-- **Every entry is written.** The FMU decomposes `model->massMatrix` in place, so it holds no matrix from the call before: write all `nx·nx` entries, zeros included.
+- **Every entry of the block is written.** The FMU decomposes the block in place in `model->massMatrix`, so it holds no matrix from the call before: write every entry `M_ij` with `i, j ≥ massMatrixFirstState`, zeros included. The entries outside the block are not read.
 - **The mass matrix reads only what the state equation reads**: the time, the states, the algebraic variables, the inputs, the parameters, the discrete states and the internals. It is called right after every evaluation of the state equation and at the perturbed points of the Jacobian and the time derivative, and must change nothing but the matrix.
 - **A Jacobian or time derivative of your own is that of the right-hand side `f`** at fixed `M`. The FMU adds the part of `M⁻¹`, so the result is the derivative of the solved `dx/dt = M⁻¹·f`. Without one, the finite differences give the whole of it.
 
 **How the FMU solves the equations:**
 
-- After every evaluation of the state equation, the FMU decomposes `M` by LU with partial pivoting and solves `M·dx/dt = f`. The integrators, the [Jacobian](#jacobian-optional), the [time derivative](#time-derivative-optional) and the location of [state events](#state-events) all see the solved derivatives. That costs one decomposition of an `nx × nx` matrix per evaluation, little for the few states of a mechanism. The Jacobian and the time derivative decompose `M` once, at the current states, and only evaluate it at their perturbed points: the change of `dx/dt` there is `M⁻¹·(Δf - ΔM·dx/dt)`, so a mass matrix that does not depend on a state adds exactly nothing to its column.
+- After every evaluation of the state equation, the FMU decomposes `M` by LU with partial pivoting and solves `M·dx/dt = f`. The integrators, the [Jacobian](#jacobian-optional), the [time derivative](#time-derivative-optional) and the location of [state events](#state-events) all see the solved derivatives. That costs one decomposition of the block per evaluation, `(nx − k)³/3` operations with `k = massMatrixFirstState`, little for the few states of a mechanism; the states with unit rows cost nothing. With 45 states, of which 31 have unit rows, an evaluation of the derivatives took 1.0 µs with `k = 31` instead of 9.4 µs with the whole matrix. The Jacobian and the time derivative decompose `M` once, at the current states, and only evaluate it at their perturbed points: the change of `dx/dt` there is `M⁻¹·(Δf - ΔM·dx/dt)`, so a mass matrix that does not depend on a state adds exactly nothing to its column.
 - If `M` is singular or not finite there, the communication step is discarded and the FMU rolls back, as for any numerical failure. The methods with step-size control (`DORMAND_PRINCE_5`, `ROS34PW2`) first try a shorter step when it happens at a stage of a step.
 - Your mass matrix is only called at finite states. A trial step that overshoots can give a stage NaN states. There the derivatives are NaN without calling `M`, and the integrator handles them as it would without a mass matrix: the methods with step-size control try a shorter step.
 - A model with [algebraic equations](#algebraic-equations) has them solved first, so its mass matrix may read the algebraic variables.
@@ -1028,6 +1022,7 @@ const modelDefinition MODEL_DEFINITION = {
 | `getJacobian` | Optional: the Jacobian of the state equation (see [Jacobian](#jacobian-optional)). Without it, it is computed by finite differences |
 | `getTimeDerivative` | Optional: the time derivative of the state equation (see [Time derivative](#time-derivative-optional)). Without it, it is computed by a finite difference in time. `zeroTimeDerivative` if your equations do not depend on the time |
 | `getMassMatrix` | Optional: the function that computes the mass matrix `M` of `M*dx/dt = f` (see [Mass matrix](#mass-matrix)). The state equation then computes the right-hand side `f`, and the FMU solves for `dx/dt` |
+| `massMatrixFirstState` | Optional, with `getMassMatrix`: the first state after the states with unit rows, which come first, for a mass matrix `blockdiag(I, B)`. The mass matrix function then writes only the block `B` from this state on (see [Mass matrix](#mass-matrix)). 0, the default: the whole matrix |
 | `getOutputDirectionalDerivative` | Optional: the derivatives of the outputs with respect to the inputs along a direction (see [Directional derivative of the outputs](#directional-derivative-of-the-outputs-optional)). Without it, they are computed by finite differences of the output equation |
 | `integrator` | Numerical integration method: `&FORWARD_EULER` or `&RUNGE_KUTTA_4` with a fixed step, `&DORMAND_PRINCE_5`, which chooses its step size from the tolerance, and for stiff models `&ROS34PW2` (step size from the tolerance), or `&ROS34PW2_FIXED`, `&LINEARLY_IMPLICIT_EULER` or `&BACKWARD_EULER` (fixed step); see `include/integrator.h` and [Choosing the integrator](#choosing-the-integrator). Or one of your own (see [How to add your own Integrator](#how-to-add-your-own-integrator)) |
 | `maxStepSize` | Maximum internal step size: the step of a fixed-step method, the upper bound of the steps of `DORMAND_PRINCE_5` and `ROS34PW2` |
@@ -1247,7 +1242,7 @@ Before building your FMU, verify:
 - [ ] A model with time events sets `.getNextTimeEvent` and `.eventUpdate`
 - [ ] A model with state events sets `.numberOfEventIndicators`, `.getEventIndicators` and `.eventUpdate`
 - [ ] A model with algebraic equations lists every field of `Algebraics` with `ALGEBRAIC()` and sets `.numberOfAlgebraics` and `.getAlgebraicResidual`
-- [ ] A model with a mass matrix sets `.getMassMatrix`, its state equation computes the right-hand side, and its mass matrix function writes every entry
+- [ ] A model with a mass matrix sets `.getMassMatrix`, its state equation computes the right-hand side, and its mass matrix function writes every entry (of the block from `.massMatrixFirstState` on, if the model sets it)
 - [ ] A model with its own directional derivative of the outputs sets `.getOutputDirectionalDerivative`, and the function writes every real output, 0 for an input the output does not declare in `.dependsOn`
 - [ ] All `.start` values make sense for your model
 

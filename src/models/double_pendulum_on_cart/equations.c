@@ -70,7 +70,9 @@ void doublePendulumOnCartSystem(modelInstance* model)
 }
 
 /**
- * Mass matrix: blockdiag(I, M(q)), row by row (6 x 6)
+ * Mass matrix: blockdiag(I, M(q)), row by row (6 x 6). The positions have
+ * unit rows, dq/dt = q' (.massMatrixFirstState = 3 in variables.c), so only
+ * the block of the velocities is written
  */
 void doublePendulumOnCartMassMatrix(modelInstance* model)
 {
@@ -83,15 +85,6 @@ void doublePendulumOnCartMassMatrix(modelInstance* model)
     double c2 = cos(x->theta2);
     double c12 = cos(x->theta1 - x->theta2);
     double m12 = p->m1 + p->m2;
-
-    for (int k = 0; k < N * N; k++) {
-        M[k] = 0.0;
-    }
-
-    /* positions: dq/dt = q' */
-    M[0 * N + 0] = 1.0;
-    M[1 * N + 1] = 1.0;
-    M[2 * N + 2] = 1.0;
 
     /* velocities: M(q) * q'' = f */
     M[3 * N + 3] = p->M + m12;

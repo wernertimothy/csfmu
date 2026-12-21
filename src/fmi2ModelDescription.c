@@ -518,6 +518,8 @@ static int validateString(const modelVariable* variable)
  *   States is published once), and so do the algebraic variables their
  *   vector (the struct Algebraics); their nominal values are not negative
  * - numberOfAlgebraics and getAlgebraicResidual come together
+ * - massMatrixFirstState is set only with getMassMatrix, and names a state
+ *   of the model (it is less than numberOfStates)
  * - Start values lie within [min, max] (for variables that have one)
  * - The published numbers of Real variables (start, min, max, nominal) are
  *   finite, those of Integer variables whole numbers in the range of int
@@ -624,6 +626,15 @@ static int validateDefinition(const modelDefinition* def, const char* modelIdent
         fprintf(stderr, "error: the model sets %s, but not %s: a model with algebraic equations sets both\n",
                 def->getAlgebraicResidual ? "getAlgebraicResidual" : "numberOfAlgebraics",
                 def->getAlgebraicResidual ? "numberOfAlgebraics" : "getAlgebraicResidual");
+        problems++;
+    }
+    if (def->massMatrixFirstState > 0 && !def->getMassMatrix) {
+        fprintf(stderr, "error: the model sets massMatrixFirstState, but has no getMassMatrix whose block it "
+                        "would start\n");
+        problems++;
+    } else if (def->massMatrixFirstState > 0 && def->massMatrixFirstState >= def->numberOfStates) {
+        fprintf(stderr, "error: massMatrixFirstState must be less than the number of states (%zu), not %zu\n",
+                def->numberOfStates, def->massMatrixFirstState);
         problems++;
     }
     for (size_t k = 0; k < def->numberOfUnits; k++) {

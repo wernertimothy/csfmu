@@ -636,8 +636,10 @@ const modelDefinition MODEL_DEFINITION = {
 
     /* mass matrix M(t, x)*dx/dt = f(t, x, u) (optional): a model whose state equation
      * computes the right-hand side f writes the function that computes M and sets it
-     * here; dx/dt is then solved from them */
-    .getMassMatrix = NULL,
+     * here; dx/dt is then solved from them. States with unit rows may come first:
+     * massMatrixFirstState is the first state after them, whose block M then writes */
+    .getMassMatrix        = NULL,
+    .massMatrixFirstState = 0,
 
     /* derivatives of the outputs with respect to the inputs along a direction,
      * dy = dh/du * du (optional): NULL = finite differences of the output

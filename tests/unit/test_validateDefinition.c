@@ -39,6 +39,7 @@ static double nextTimeEvent(modelInstance* m) { (void)m; return INFINITY; }
 static simStatus eventUpdate(modelInstance* m) { (void)m; return SIM_OK; }
 static void eventIndicators(modelInstance* m) { (void)m; }
 static void algebraicResidual(modelInstance* m) { (void)m; }
+static void massMatrix(modelInstance* m) { (void)m; }
 
 /* Enumeration type of the parameter choice (items with a gap) */
 static const modelEnumerationItem CHOICE_ITEMS[] = {
@@ -688,6 +689,30 @@ void test_rejectsAlgebraicStartValueOutsideItsBounds(void)
 }
 
 /***************************************************
+ * Mass matrix (the valid definition has none, and 2 states)
+ ***************************************************/
+
+void test_rejectsAMassMatrixFirstStateWithoutAMassMatrix(void)
+{
+    def.massMatrixFirstState = 1;
+    TEST_ASSERT_EQUAL_INT(1, problems());
+}
+
+void test_rejectsAMassMatrixFirstStateThatIsNoState(void)
+{
+    def.getMassMatrix = massMatrix;
+    def.massMatrixFirstState = 2;
+    TEST_ASSERT_EQUAL_INT(1, problems());
+}
+
+void test_acceptsTheLastStateAsMassMatrixFirstState(void)
+{
+    def.getMassMatrix = massMatrix;
+    def.massMatrixFirstState = 1;
+    TEST_ASSERT_EQUAL_INT(0, problems());
+}
+
+/***************************************************
  * Enumerations
  ***************************************************/
 
@@ -1027,6 +1052,10 @@ int main(void)
     RUN_TEST(test_acceptsPositiveOrNoNominalOfAnAlgebraic);
     RUN_TEST(test_acceptsAlgebraicsWithoutInitialize_whateverTheirInitial);
     RUN_TEST(test_rejectsAlgebraicStartValueOutsideItsBounds);
+
+    RUN_TEST(test_rejectsAMassMatrixFirstStateWithoutAMassMatrix);
+    RUN_TEST(test_rejectsAMassMatrixFirstStateThatIsNoState);
+    RUN_TEST(test_acceptsTheLastStateAsMassMatrixFirstState);
 
     RUN_TEST(test_rejectsDeclaredTypeOnAVariableThatIsNoInteger);
     RUN_TEST(test_rejectsEnumerationWithoutName);

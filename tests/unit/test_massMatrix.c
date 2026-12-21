@@ -23,7 +23,9 @@
  *
  * with the states (x, th, v, w) and the unit rows dx/dt = v, dth/dt = w. The
  * parameter scale multiplies the 2x2 block, so a test can make the mass matrix
- * singular (0) or not finite (NaN).
+ * singular (0) or not finite (NaN). The mass-matrix model is written a second
+ * time with massMatrixFirstState = 2: it writes only the 2x2 block and NaN
+ * everywhere else, and must give what the whole matrix gives.
  *
  * A decay whose trial stages overshoot into NaN, written once without and once
  * with a mass matrix, checks that a NaN that comes in with the states is
@@ -253,6 +255,75 @@ static const modelDefinition MASS_MATRIX_ROS34PW2 = {
 };
 
 /***************************************************
+ * The same mass matrix from the first state of its block on
+ * (massMatrixFirstState = 2): x and th have unit rows, and only the block
+ * of v and w is written, at its indices in the whole matrix. The other 12
+ * entries are NaN, so a read of any of them shows in the results
+ ***************************************************/
+
+static void blockMassMatrix(modelInstance* m)
+{
+    const Params* p = m->params;
+    const States* x = (const States*)m->states;
+    double* M = m->massMatrix;
+    double coupling = p->m * p->l * cos(x->theta);
+
+    massMatrixCalls++;
+    for (size_t k = 0; k < 16; k++) {
+        M[k] = NAN;
+    }
+    M[2 * 4 + 2] = p->scale * (p->M + p->m);
+    M[2 * 4 + 3] = p->scale * coupling;
+    M[3 * 4 + 2] = p->scale * coupling;
+    M[3 * 4 + 3] = p->scale * p->m * p->l * p->l;
+}
+
+#define BLOCK_FIELDS(first)                   \
+    PENDULUM_FIELDS,                          \
+    .getStateDerivatives  = rightHandSide,    \
+    .getMassMatrix        = blockMassMatrix,  \
+    .massMatrixFirstState = (first)
+
+static const modelDefinition BLOCK = {
+    .name        = "block",
+    BLOCK_FIELDS(2),
+    .integrator  = &RUNGE_KUTTA_4,
+    .maxStepSize = 1e-3,
+};
+
+static const modelDefinition BLOCK_WITH_JACOBIAN = {
+    .name        = "block_with_jacobian",
+    BLOCK_FIELDS(2),
+    .integrator  = &WITH_JACOBIAN,
+    .maxStepSize = 1e-3,
+};
+
+static const modelDefinition BLOCK_WITH_OWN_JACOBIAN = {
+    .name              = "block_with_own_jacobian",
+    BLOCK_FIELDS(2),
+    .getJacobian       = rightHandSideJacobian,
+    .getTimeDerivative = zeroTimeDerivative,
+    .integrator        = &WITH_JACOBIAN,
+    .maxStepSize       = 1e-3,
+};
+
+static const modelDefinition BLOCK_ROS34PW2 = {
+    .name        = "block_ros34pw2",
+    BLOCK_FIELDS(2),
+    .integrator  = &ROS34PW2,
+    .maxStepSize = 0.1,
+};
+
+/* A block that starts after the last state: a definition that the checks of
+   the build would refuse */
+static const modelDefinition BLOCK_OUTSIDE = {
+    .name        = "block_outside",
+    BLOCK_FIELDS(4),
+    .integrator  = &WITH_JACOBIAN,
+    .maxStepSize = 1e-3,
+};
+
+/***************************************************
  * A mass matrix that reads an algebraic variable:
  *     w*dx/dt = 4,  0 = w - 2  =>  dx/dt = 2
  * from the guess w = 0, where the mass matrix is singular
@@ -434,6 +505,15 @@ static double largestMagnitude(const double* a, size_t n)
         largest = fmax(largest, fabs(a[i]));
     }
     return largest;
+}
+
+/* The same values entry by entry: equal as doubles, so up to the sign of a
+   zero */
+static void assertSameValues(const double* expected, const double* actual, size_t n, const char* what)
+{
+    for (size_t i = 0; i < n; i++) {
+        TEST_ASSERT_TRUE_MESSAGE(expected[i] == actual[i], what);
+    }
 }
 
 static modelInstance* model;
@@ -665,6 +745,97 @@ void test_outputDerivatives_throughTheSolution_areTheExplicitAccelerations(void)
 }
 
 /***************************************************
+ * The block from a first state on
+ ***************************************************/
+
+void test_block_evaluateDerivatives_equalsTheWholeMatrix(void)
+{
+    /* The LU of the whole matrix has pivots 1 and multipliers 0 in the
+       columns of the unit rows, so it computes what the LU of the block
+       computes; the block's NaN entries are never read */
+    modelInstance* block = newModel(&BLOCK);
+    const double angles[] = { 0.0, 0.1, 1.5707963267948966, 2.5, 3.0, -1.2 };
+
+    for (size_t k = 0; k < ARRAY_LEN(angles); k++) {
+        setState(model, 0.3, angles[k], -0.7, 1.9, 2.0);
+        setState(block, 0.3, angles[k], -0.7, 1.9, 2.0);
+
+        TEST_ASSERT_EQUAL(SIM_OK, evaluateDerivatives(model));
+        TEST_ASSERT_EQUAL_MESSAGE(SIM_OK, evaluateDerivatives(block), block->message);
+
+        assertSameValues(model->stateDerivatives, block->stateDerivatives, 4, "dx/dt");
+    }
+    freeModel(block);
+}
+
+void test_block_jacobianAndTimeDerivative_equalTheWholeMatrix(void)
+{
+    /* By finite differences and with the model's own partial: the products
+       with M, its finiteness check and the solutions with the LU of M at the
+       unperturbed point read only the block */
+    const modelDefinition* whole[] = { &MASS_MATRIX_WITH_JACOBIAN, &MASS_MATRIX_WITH_OWN_JACOBIAN };
+    const modelDefinition* blocks[] = { &BLOCK_WITH_JACOBIAN, &BLOCK_WITH_OWN_JACOBIAN };
+    const double angles[] = { 0.0, 0.1, 1.5707963267948966, 2.5, 3.0 };
+
+    for (size_t k = 0; k < ARRAY_LEN(whole); k++) {
+        modelInstance* reference = newModel(whole[k]);
+        modelInstance* block = newModel(blocks[k]);
+        for (size_t i = 0; i < ARRAY_LEN(angles); i++) {
+            setState(reference, 0.3, angles[i], -0.7, 1.9, 2.0);
+            setState(block, 0.3, angles[i], -0.7, 1.9, 2.0);
+
+            TEST_ASSERT_EQUAL(SIM_OK, evaluateJacobian(reference));
+            TEST_ASSERT_EQUAL_MESSAGE(SIM_OK, evaluateJacobian(block), block->message);
+            TEST_ASSERT_EQUAL(SIM_OK, evaluateTimeDerivative(reference));
+            TEST_ASSERT_EQUAL_MESSAGE(SIM_OK, evaluateTimeDerivative(block), block->message);
+
+            assertSameValues(reference->jacobian, block->jacobian, 16, blocks[k]->name);
+            assertSameValues(reference->timeDerivative, block->timeDerivative, 4, blocks[k]->name);
+        }
+        freeModel(block);
+        freeModel(reference);
+    }
+}
+
+void test_block_simulateTo_rungeKutta4_followsTheWholeMatrix(void)
+{
+    /* The large swing of test_simulateTo_reproducesTheExplicitTrajectory */
+    modelInstance* block = newModel(&BLOCK);
+    ((Inputs*)model->inputs)->F = 0.5;
+    ((Inputs*)block->inputs)->F = 0.5;
+    TEST_ASSERT_EQUAL(SIM_OK, initializeModel(model));
+    TEST_ASSERT_EQUAL(SIM_OK, initializeModel(block));
+
+    for (int k = 1; k <= 1000; k++) {
+        double t = 0.01 * k;
+        TEST_ASSERT_EQUAL(SIM_OK, simulateTo(model, t));
+        TEST_ASSERT_EQUAL_MESSAGE(SIM_OK, simulateTo(block, t), block->message);
+        assertSameValues(model->states, block->states, 4, "states");
+    }
+    freeModel(block);
+}
+
+void test_block_simulateTo_ros34pw2_followsTheWholeMatrix(void)
+{
+    /* ROS34PW2 takes the Jacobian and the time derivative through the
+       solution in every step */
+    modelInstance* reference = newModel(&MASS_MATRIX_ROS34PW2);
+    modelInstance* block = newModel(&BLOCK_ROS34PW2);
+    TEST_ASSERT_EQUAL(SIM_OK, initializeModel(reference));
+    TEST_ASSERT_EQUAL(SIM_OK, initializeModel(block));
+
+    for (int k = 1; k <= 20; k++) {
+        double t = 0.1 * k;
+        TEST_ASSERT_EQUAL(SIM_OK, simulateTo(reference, t));
+        TEST_ASSERT_EQUAL_MESSAGE(SIM_OK, simulateTo(block, t), block->message);
+        assertSameValues(reference->states, block->states, 4, "states");
+    }
+    TEST_ASSERT_EQUAL_UINT64(reference->statistics.total.steps, block->statistics.total.steps);
+    freeModel(block);
+    freeModel(reference);
+}
+
+/***************************************************
  * Failures
  ***************************************************/
 
@@ -679,6 +850,50 @@ void test_evaluateDerivatives_discardsASingularMassMatrix_andLeavesTheRightHandS
     TEST_ASSERT_NOT_NULL(strstr(model->message, "pivot 2"));
     TEST_ASSERT_EQUAL_DOUBLE(0.0, model->stateDerivatives[0]);  /* f = (v, w, ...), not solved */
     TEST_ASSERT_EQUAL_DOUBLE(2.0, model->stateDerivatives[1]);
+}
+
+void test_block_singularBlock_isDiscarded_namingItsPivotAmongTheStates(void)
+{
+    /* The first pivot of the block is pivot 2 of the states, as the whole
+       matrix names it: from the state derivatives, and from a derivative
+       with the current ones, which decomposes M itself */
+    simStatus (*const evaluations[])(modelInstance*) = { evaluateDerivatives,
+                                                        evaluateJacobianWithCurrentDerivatives };
+
+    for (size_t k = 0; k < ARRAY_LEN(evaluations); k++) {
+        modelInstance* block = newModel(&BLOCK_WITH_JACOBIAN);
+        setState(block, 0.0, 0.5, 0.0, 2.0, 1.0);
+        ((Params*)block->params)->scale = 0.0;
+
+        TEST_ASSERT_EQUAL(SIM_DISCARD, evaluations[k](block));
+
+        TEST_ASSERT_NOT_NULL(strstr(block->message, "mass matrix is singular or not finite"));
+        TEST_ASSERT_NOT_NULL_MESSAGE(strstr(block->message, "pivot 2,"), block->message);
+        TEST_ASSERT_EQUAL_DOUBLE(0.0, block->stateDerivatives[0]);  /* f = (v, w, ...), not solved */
+        TEST_ASSERT_EQUAL_DOUBLE(2.0, block->stateDerivatives[1]);
+        freeModel(block);
+    }
+}
+
+void test_block_outsideTheModel_isAnError_beforeTheMassMatrix(void)
+{
+    /* massMatrixFirstState = 4 in a model of 4 states, for a definition
+       that bypasses the checks of the build: from the state derivatives and
+       from a derivative with the current ones, before M is evaluated */
+    simStatus (*const evaluations[])(modelInstance*) = { evaluateDerivatives,
+                                                        evaluateJacobianWithCurrentDerivatives };
+
+    for (size_t k = 0; k < ARRAY_LEN(evaluations); k++) {
+        modelInstance* m = newModel(&BLOCK_OUTSIDE);
+        massMatrixCalls = 0;
+
+        TEST_ASSERT_EQUAL(SIM_ERROR, evaluations[k](m));
+
+        TEST_ASSERT_NOT_NULL_MESSAGE(strstr(m->message, "massMatrixFirstState"), m->message);
+        TEST_ASSERT_NOT_NULL_MESSAGE(strstr(m->message, "has 4 states"), m->message);
+        TEST_ASSERT_EQUAL(0, massMatrixCalls);
+        freeModel(m);
+    }
 }
 
 void test_evaluateDerivatives_discardsAMassMatrixThatIsNotFinite(void)
@@ -872,7 +1087,13 @@ int main(void)
     RUN_TEST(test_ros34pw2_throughTheSolution_followsTheExplicitTrajectory);
     RUN_TEST(test_outputDerivatives_throughTheSolution_areTheExplicitAccelerations);
 
+    RUN_TEST(test_block_evaluateDerivatives_equalsTheWholeMatrix);
+    RUN_TEST(test_block_jacobianAndTimeDerivative_equalTheWholeMatrix);
+    RUN_TEST(test_block_simulateTo_rungeKutta4_followsTheWholeMatrix);
+    RUN_TEST(test_block_simulateTo_ros34pw2_followsTheWholeMatrix);
+
     RUN_TEST(test_evaluateDerivatives_discardsASingularMassMatrix_andLeavesTheRightHandSide);
+    RUN_TEST(test_block_singularBlock_isDiscarded_namingItsPivotAmongTheStates);
     RUN_TEST(test_evaluateDerivatives_discardsAMassMatrixThatIsNotFinite);
     RUN_TEST(test_simulateTo_discardsASingularMassMatrix_andRollsBack);
     RUN_TEST(test_evaluateDerivatives_atStatesThatAreNotFinite_givesNaN_withoutTheMassMatrix);
@@ -880,6 +1101,7 @@ int main(void)
     RUN_TEST(test_simulateTo_rungeKutta4_stageThatOvershoots_discardsAsWithoutAMassMatrix);
     RUN_TEST(test_timeDerivative_discardsAMassMatrixThatIsNotFiniteAtTheLaterTime);
     RUN_TEST(test_evaluateDerivatives_refusesAnInstanceWithoutItsMemory);
+    RUN_TEST(test_block_outsideTheModel_isAnError_beforeTheMassMatrix);
 
     RUN_TEST(test_massMatrix_seesTheSolvedAlgebraicVariables);
     RUN_TEST(test_newModel_allocatesTheMassMatrix_onlyForAModelWithOne);

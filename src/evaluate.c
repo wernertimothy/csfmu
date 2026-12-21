@@ -471,11 +471,58 @@ void setAlgebraicJacobianReuse(modelInstance* model, bool allowed)
  ***************************************************/
 
 /* The failure of a mass matrix that cannot be decomposed at finite states:
-   SIM_DISCARD, naming the pivot */
+   SIM_DISCARD, naming the pivot, counted among the states */
 static simStatus singularMassMatrix(modelInstance* model, size_t pivot)
 {
     return modelDiscard(model, "The mass matrix is singular or not finite at t = %.16g (pivot %zu, counted from 0): "
                                "it must be nonsingular wherever the model is simulated.", model->time, pivot);
+}
+
+/* The work memory of the mass matrix and the first state of its block (see
+   massMatrixFn), for an instance whose definition did not pass the checks of
+   the build: SIM_ERROR instead of a write through NULL or past the matrix */
+static simStatus checkMassMatrixSetup(modelInstance* model)
+{
+    const modelDefinition* def = model->def;
+    size_t nx = def->numberOfStates;
+
+    if (nx > 0 && (!model->massMatrix || !model->massMatrixPivots)) {
+        return modelError(model, "The instance has no memory for the mass matrix: create it with newModel() from "
+                                 "the definition it simulates.");
+    }
+    if (def->massMatrixFirstState > 0 && def->massMatrixFirstState >= nx) {
+        return modelError(model, "The block of the mass matrix starts at state %zu (massMatrixFirstState, counted "
+                                 "from 0), but the model has %zu states.", def->massMatrixFirstState, nx);
+    }
+    return SIM_OK;
+}
+
+/**
+ * Implementation notes for gatherMassMatrixBlock():
+ * - Copies the block of M from the state first on, M_ij with i, j >= first,
+ *   row by row to block[(i - first) * nb + (j - first)], nb = nx - first:
+ *   the contiguous nb x nb matrix that luDecompose() takes. The entries
+ *   outside the block are never read, so a model with unit rows need not
+ *   write them (see massMatrixFn)
+ * - block may be model->massMatrix itself: every entry moves to an index at
+ *   or before its own, and the entries are taken in increasing order, so
+ *   none is overwritten before it is read. With first = 0 nothing moves
+ *   there, and into another array it is a copy of the whole matrix
+ */
+static void gatherMassMatrixBlock(const modelInstance* model, size_t first, double* block)
+{
+    size_t nx = model->def->numberOfStates;
+    size_t nb = nx - first;
+    const double* matrix = model->massMatrix;
+
+    if (first == 0 && block == matrix) {
+        return;
+    }
+    for (size_t i = 0; i < nb; i++) {
+        for (size_t j = 0; j < nb; j++) {
+            block[i * nb + j] = matrix[(first + i) * nx + first + j];
+        }
+    }
 }
 
 /**
@@ -500,17 +547,25 @@ static simStatus singularMassMatrix(modelInstance* model, size_t pivot)
  *   close to singular is solved, as luDecompose() leaves the judgment to the
  *   caller; the integrator's error estimate or the check of the states sees
  *   what follows from it
- * - The work memory is checked, so an instance created from another
- *   definition gets an error instead of a write through NULL
+ * - With massMatrixFirstState = k > 0 only the block of the states from k on
+ *   is gathered to the front of model->massMatrix, decomposed there and
+ *   solved: the first k entries of f already are dx/dt (unit rows). For
+ *   M = blockdiag(I, B) that is what the LU of the whole M computes, whose
+ *   first k pivots are 1 with multipliers 0. A failing pivot is named among
+ *   the states
+ * - The work memory and the first state of the block are checked
+ *   (checkMassMatrixSetup()), so an instance created from another definition
+ *   gets an error instead of a write through NULL
  */
 static simStatus solveMassMatrix(modelInstance* model)
 {
     const modelDefinition* def = model->def;
     size_t nx = def->numberOfStates;
+    size_t first = def->massMatrixFirstState;
 
-    if (nx > 0 && (!model->massMatrix || !model->massMatrixPivots)) {
-        return modelError(model, "The instance has no memory for the mass matrix: create it with newModel() from "
-                                 "the definition it simulates.");
+    simStatus status = checkMassMatrixSetup(model);
+    if (status != SIM_OK) {
+        return status;
     }
 
     if (modelFirstNonFiniteState(model) < nx) {
@@ -521,11 +576,12 @@ static simStatus solveMassMatrix(modelInstance* model)
     }
 
     def->getMassMatrix(model);
-    size_t pivot = luDecompose(nx, model->massMatrix, model->massMatrixPivots);
-    if (pivot < nx) {
-        return singularMassMatrix(model, pivot);
+    gatherMassMatrixBlock(model, first, model->massMatrix);
+    size_t pivot = luDecompose(nx - first, model->massMatrix, model->massMatrixPivots);
+    if (pivot < nx - first) {
+        return singularMassMatrix(model, first + pivot);
     }
-    luSolve(nx, model->massMatrix, model->massMatrixPivots, model->stateDerivatives);
+    luSolve(nx - first, model->massMatrix, model->massMatrixPivots, model->stateDerivatives + first);
     return SIM_OK;
 }
 
@@ -805,12 +861,14 @@ static simStatus outputsAtLinearResponse(modelInstance* model)
     return SIM_OK;
 }
 
-/* Row i of M times a (M n x n, row by row). Every product M * a goes through
-   this function, so the same M gives the same bits at every point */
-static double massMatrixRowTimes(size_t n, const double* matrix, size_t i, const double* a)
+/* Row i of M times a (M n x n, row by row), from column first on: a row of
+   the block of the states from massMatrixFirstState on. Every product M * a
+   goes through this function, so the same M gives the same bits at every
+   point */
+static double massMatrixRowTimes(size_t n, const double* matrix, size_t first, size_t i, const double* a)
 {
     double sum = 0.0;
-    for (size_t j = 0; j < n; j++) {
+    for (size_t j = first; j < n; j++) {
         sum += matrix[i * n + j] * a[j];
     }
     return sum;
@@ -827,24 +885,42 @@ static double massMatrixRowTimes(size_t n, const double* matrix, size_t i, const
  *   finite: f_b and M_b * a in model->massMatrixScratch, and the LU of M_b in
  *   model->massMatrixDecomposition (the pivots in model->massMatrixPivots).
  *   One evaluation of f and of M
+ * - With massMatrixFirstState = k > 0, M_b * a in the rows of the block only,
+ *   and the LU of the block, gathered to the front of the decomposition (see
+ *   solveMassMatrix()): in a unit row the change of dx/dt is that of f
  */
 static simStatus prepareMassMatrixResponse(modelInstance* model)
 {
     size_t nx = model->def->numberOfStates;
+    size_t first = model->def->massMatrixFirstState;
     double* rhs = model->massMatrixScratch;
+
+    simStatus status = checkMassMatrixSetup(model);
+    if (status != SIM_OK) {
+        return status;
+    }
 
     rightHandSide(model);
     memcpy(rhs, model->stateDerivatives, nx * sizeof(double));
     model->def->getMassMatrix(model);
-    for (size_t i = 0; i < nx; i++) {
-        rhs[nx + i] = massMatrixRowTimes(nx, model->massMatrix, i, model->jacobianScratch);
+    for (size_t i = first; i < nx; i++) {
+        rhs[nx + i] = massMatrixRowTimes(nx, model->massMatrix, first, i, model->jacobianScratch);
     }
-    memcpy(model->massMatrixDecomposition, model->massMatrix, nx * nx * sizeof(double));
-    size_t pivot = luDecompose(nx, model->massMatrixDecomposition, model->massMatrixPivots);
-    if (pivot < nx) {
-        return singularMassMatrix(model, pivot);
+    gatherMassMatrixBlock(model, first, model->massMatrixDecomposition);
+    size_t pivot = luDecompose(nx - first, model->massMatrixDecomposition, model->massMatrixPivots);
+    if (pivot < nx - first) {
+        return singularMassMatrix(model, first + pivot);
     }
     return SIM_OK;
+}
+
+/* Solves with the LU of M_b (see prepareMassMatrixResponse()): the block of
+   the states from massMatrixFirstState on; in a unit row the entry is its
+   own solution */
+static void solveWithMassMatrixDecomposition(modelInstance* model, double* v)
+{
+    size_t first = model->def->massMatrixFirstState;
+    luSolve(model->def->numberOfStates - first, model->massMatrixDecomposition, model->massMatrixPivots, v + first);
 }
 
 /**
@@ -857,10 +933,13 @@ static simStatus prepareMassMatrixResponse(modelInstance* model)
  * - M is not decomposed at a perturbed point, so only an entry that is not
  *   finite is a failure of M there: SIM_DISCARD, as solveMassMatrix() gives
  *   at the same point
+ * - With massMatrixFirstState = k > 0 only the block is read: (M - M_b) * a
+ *   is exactly 0 in a unit row, so d keeps its entry there
  */
 static simStatus subtractMassMatrixChange(modelInstance* model, double* d)
 {
     size_t nx = model->def->numberOfStates;
+    size_t first = model->def->massMatrixFirstState;
     const double* a = model->jacobianScratch;
     const double* unperturbedProduct = model->massMatrixScratch + nx;
 
@@ -870,16 +949,18 @@ static simStatus subtractMassMatrixChange(modelInstance* model, double* d)
     }
 
     model->def->getMassMatrix(model);
-    for (size_t k = 0; k < nx * nx; k++) {
-        if (!isfinite(model->massMatrix[k])) {
-            return modelDiscard(model, "The mass matrix is not finite at t = %.16g (row %zu, column %zu, counted "
-                                       "from 0): it must be finite and nonsingular wherever the model is "
-                                       "simulated.",
-                                model->time, k / nx, k % nx);
+    for (size_t i = first; i < nx; i++) {
+        for (size_t j = first; j < nx; j++) {
+            if (!isfinite(model->massMatrix[i * nx + j])) {
+                return modelDiscard(model, "The mass matrix is not finite at t = %.16g (row %zu, column %zu, "
+                                           "counted from 0): it must be finite and nonsingular wherever the model "
+                                           "is simulated.",
+                                    model->time, i, j);
+            }
         }
     }
-    for (size_t i = 0; i < nx; i++) {
-        d[i] -= massMatrixRowTimes(nx, model->massMatrix, i, a) - unperturbedProduct[i];
+    for (size_t i = first; i < nx; i++) {
+        d[i] -= massMatrixRowTimes(nx, model->massMatrix, first, i, a) - unperturbedProduct[i];
     }
     return SIM_OK;
 }
@@ -896,7 +977,8 @@ static simStatus subtractMassMatrixChange(modelInstance* model, double* d)
  *   instead, M_b^-1 * ((f - f_b) - (M - M_b) * a) (see
  *   prepareMassMatrixResponse()), which a column divides by delta as it is.
  *   The differences come before the solution, so a part of f or M that does
- *   not depend on what was moved gives exactly 0
+ *   not depend on what was moved gives exactly 0. In a unit row before
+ *   massMatrixFirstState it is the change of f
  */
 static simStatus derivativesAtLinearResponse(modelInstance* model)
 {
@@ -916,7 +998,7 @@ static simStatus derivativesAtLinearResponse(modelInstance* model)
         if ((status = subtractMassMatrixChange(model, d)) != SIM_OK) {
             return status;
         }
-        luSolve(nx, model->massMatrixDecomposition, model->massMatrixPivots, d);
+        solveWithMassMatrixDecomposition(model, d);
     }
     return SIM_OK;
 }
@@ -1407,7 +1489,7 @@ static simStatus jacobianFromPartials(modelInstance* model)
             column[i] = model->jacobian[i * nx + j] + column[i] / increment;
         }
         if (def->getMassMatrix) {
-            luSolve(nx, model->massMatrixDecomposition, model->massMatrixPivots, column);
+            solveWithMassMatrixDecomposition(model, column);
         }
         for (size_t i = 0; i < nx; i++) {
             model->jacobian[i * nx + j] = column[i];
@@ -1569,7 +1651,7 @@ static simStatus timeDerivativeFromPartial(modelInstance* model)
             column[i] = model->timeDerivative[i] + column[i] / increment;
         }
         if (def->getMassMatrix) {
-            luSolve(nx, model->massMatrixDecomposition, model->massMatrixPivots, column);
+            solveWithMassMatrixDecomposition(model, column);
         }
         memcpy(model->timeDerivative, column, nx * sizeof(double));
     }

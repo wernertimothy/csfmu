@@ -79,9 +79,10 @@ const modelDefinition MODEL_DEFINITION = {
 
     /* model equations: the state equation computes the right-hand side f,
        and the simulation solves M*dx/dt = f with the mass matrix */
-    .getStateDerivatives = doublePendulumOnCartSystem,
-    .getMassMatrix       = doublePendulumOnCartMassMatrix,
-    .getOutputs          = doublePendulumOnCartOutputs,
+    .getStateDerivatives  = doublePendulumOnCartSystem,
+    .getMassMatrix        = doublePendulumOnCartMassMatrix,
+    .massMatrixFirstState = 3,  /* x, theta1, theta2 have unit rows: M writes the block from v on */
+    .getOutputs           = doublePendulumOnCartOutputs,
 
     /* method for numerical integration */
     .integrator  = &RUNGE_KUTTA_4,

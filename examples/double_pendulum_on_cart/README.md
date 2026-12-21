@@ -17,11 +17,12 @@ M(q) = [ (m1+m2)*l1*c1    (m1+m2)*l1^2     m2*l1*l2*c12 ]
        [ m2*l2*c2         m2*l1*l2*c12     m2*l2^2      ]
 ```
 
-with `c_i = cos(theta_i)` and `c12 = cos(theta1 - theta2)`. The right-hand side `f` holds the centrifugal forces, gravity, the force `F` on the cart and the friction in the pivots, `b1` (cart to first rod) and `b2` (between the rods), both 0 by default. The state equation writes `f`, a second function writes the mass matrix, and the definition names both (see [mass matrix](../../docs/csfmu_gettingStarted.md#mass-matrix)):
+with `c_i = cos(theta_i)` and `c12 = cos(theta1 - theta2)`. The right-hand side `f` holds the centrifugal forces, gravity, the force `F` on the cart and the friction in the pivots, `b1` (cart to first rod) and `b2` (between the rods), both 0 by default. The state equation writes `f`, a second function writes the mass matrix, and the definition names both (see [mass matrix](../../docs/csfmu_gettingStarted.md#mass-matrix)). The six states have the mass matrix `blockdiag(I, M(q))`: the positions come first and change with their velocities, so the function writes only `M(q)`, the block from the fourth state `v` on:
 
 ```c
-.getStateDerivatives = doublePendulumOnCartSystem,      /* f */
-.getMassMatrix       = doublePendulumOnCartMassMatrix,  /* blockdiag(I, M(q)) */
+.getStateDerivatives  = doublePendulumOnCartSystem,      /* f */
+.getMassMatrix        = doublePendulumOnCartMassMatrix,  /* M(q) */
+.massMatrixFirstState = 3,                               /* x, theta1, theta2 have unit rows */
 ```
 
 It lives in [`src/models/double_pendulum_on_cart/`](../../src/models/double_pendulum_on_cart/).

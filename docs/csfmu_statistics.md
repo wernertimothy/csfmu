@@ -6,7 +6,7 @@ csfmu counts the work of the simulation where it happens: every evaluation of th
 
 | Count | What |
 |---|---|
-| `derivatives` | Evaluations of the state equation, those of the finite differences of the Jacobian and of the time derivative included. With a mass matrix, each one in a step includes the LU decomposition of M; the Jacobian and the time derivative decompose M once each |
+| `derivatives` | Evaluations of the state equation, those of the finite differences of the Jacobian and of the time derivative included. With a mass matrix, each one in a step includes the LU decomposition of M (of its block from `massMatrixFirstState` on); the Jacobian and the time derivative decompose M once each |
 | `jacobians` | Jacobians of the state equation, your own or by finite differences |
 | `decompositions` | LU decompositions of the integrator's matrix: the Newton matrix of an implicit stage (`BACKWARD_EULER`, a [diagonally implicit method](csfmu_gettingStarted.md#a-diagonally-implicit-runge-kutta-method) of your own), the matrix of every attempt of `ROS34PW2`, of every step of `ROS34PW2_FIXED` and `LINEARLY_IMPLICIT_EULER` |
 | `steps` | Integration steps taken, the steps of the trials of an event location included |
