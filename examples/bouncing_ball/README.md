@@ -13,7 +13,7 @@ Each flight is `e` times shorter than the one before. So the impacts come ever f
 ## What it showcases
 
 - **State events.** The model describes the floor by an event indicator, `z = −h`. While the ball is above the floor (or on it), `z <= 0`; when it goes below, `z > 0`. The FMU compares the domain of `z` after every integration step and, when it has changed, finds the time of the change to within `1e-11·t`, inside the communication step (see [state events](../../docs/csfmu_gettingStarted.md#state-events)).
-- **A reset in the event update.** At the impact the event update sets the velocity to `−e·v` and the ball back on the floor (`h = 0`): the states jump, and the integration starts again from there.
+- **A reset in the event update.** At the impact the event update sets the velocity to `−e` times the speed of impact and the ball back on the floor (`h = 0`): the states jump, and the integration starts again from there. The update finds the ball just below the floor, so it takes the speed of impact from the energy, `v−² = v² + 2·g·h`: the speed the ball had at the floor.
 - **Discrete states that record the events.** The event update counts the impacts (`bounces`, an `int`), keeps the time of the last one (`t_impact`, a `double`) and sets `resting` (a `bool`) when the ball comes to rest. The integration tool reads them like any other variable.
 - **The sign of the indicator.** With `z = −h` the ball put back on the floor (`z = 0`) counts as above it, so every flight starts in `z <= 0` and ends in `z > 0`. That is why the FMU finds the last impacts, a quarter of a millisecond apart, with integration steps of 10 ms.
 - **A tunable parameter set from Python.** The script sets `e` with fmpy's `start_values`, before the initialization.
@@ -27,6 +27,7 @@ dv/dt = -g                       (both 0 once the ball rests)
 
 at an impact (z = -h changes from z <= 0 to z > 0, with v < 0):
     v+ = -e*v-,  h+ = 0          the ball rests instead if v+ < v_min
+    v- = -sqrt(v^2 + 2*g*h)      the speed at the floor, from where the impact is found (h <= 0)
 ```
 
 Dropped from `h0` at rest, the ball hits the floor at
@@ -84,20 +85,20 @@ The animation at the top of the [repository README](../../README.md), one ball a
 
   | `e` | Impacts (exact) | Last impact (exact) | `t_inf` | Largest error of an impact time |
   |-----|-----------------|---------------------|---------|---------------------------------|
-  | 0.8 | 38 (38) | 4.062775 s (4.062775 s) | 4.0637 s | 4.2e-9 s |
-  | 0.7 | 24 (24) | 2.558057 s (2.558057 s) | 2.5586 s | 1.1e-9 s |
-  | 0.5 | 13 (13) | 1.354350 s (1.354350 s) | 1.3546 s | 1.9e-10 s |
+  | 0.8 | 38 (38) | 4.062775 s (4.062775 s) | 4.0637 s | 5.2e-10 s |
+  | 0.7 | 24 (24) | 2.558057 s (2.558057 s) | 2.5586 s | 2.1e-10 s |
+  | 0.5 | 13 (13) | 1.354350 s (1.354350 s) | 1.3546 s | 7.2e-11 s |
 
-  The integrator is exact on the parabolas, so the error is the one of the location: each impact is found at most `1e-11·t` late, and the next flight starts there, so the delays add up over the impacts. The ball with the most impacts has the largest error.
+  The integrator is exact on the parabolas, and the speed of every rebound is exact, so the error is the one of the location: each impact is found at most `1e-11·t` late, and the next flight starts there, so the delays add up over the impacts. The ball with the most impacts has the largest error.
 - **Ever faster impacts.** The count's steps get shorter by the factor `e` from one impact to the next. The last flights last about a quarter of a millisecond, a fortieth of an integration step. The balls come to rest 0.9 ms (`e = 0.8`), 0.6 ms (`e = 0.7`) and 0.2 ms (`e = 0.5`) before their `t_inf`.
 - **Several impacts in one communication step.** The integration tool reads the FMU every 0.01 s, but the last impacts are closer together. Up to 7 (`e = 0.8`), 8 (`e = 0.7`) and 5 (`e = 0.5`) impacts fall into one communication step: the count jumps between two readings, and none of the impacts is lost.
 - **The same result for any communication step.** For `e = 0.7` the script prints:
 
   | Communication step | Impacts | Last impact |
   |--------------------|---------|-------------|
-  | 0.01 s | 24 | 2.5580572770 s |
-  | 0.1 s | 24 | 2.5580572769 s |
-  | 4.5 s (one step) | 24 | 2.5580572769 s |
+  | 0.01 s | 24 | 2.5580572761 s |
+  | 0.1 s | 24 | 2.5580572761 s |
+  | 4.5 s (one step) | 24 | 2.5580572761 s |
 
-  The last impact differs by 1e-10 s between them: the delays of the location add up a little differently. The exact value is 2.5580572759 s. The FMU finds the events inside its steps, so the integration tool needs no communication point near them, and FMI 2.0 gives it no way to stop a step at an event anyway: it sees the effect of an impact at the next communication point.
+  The last impact is the same to 1e-10 s, 2e-10 s after the exact value 2.5580572759 s: the delays of the location, added up. The FMU finds the events inside its steps, so the integration tool needs no communication point near them, and FMI 2.0 gives it no way to stop a step at an event anyway: it sees the effect of an impact at the next communication point.
 - **Heights.** The first bounces reach 0.64 m, 0.49 m and 0.25 m: `e²` times the height of the drop, as the balls keep `e²` of their energy at every impact.

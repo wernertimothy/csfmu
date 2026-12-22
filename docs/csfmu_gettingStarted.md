@@ -573,7 +573,8 @@ simStatus bouncingBallEventUpdate(modelInstance* model)
         return SIM_OK;  /* no impact due: change nothing */
     }
 
-    double rebound = -p->e * x->v;
+    double impact = -sqrt(fmax(0.0, x->v * x->v + 2.0 * p->g * x->h));  /* the speed at the floor */
+    double rebound = -p->e * impact;
     x->h = 0.0;
     xd->bounces += 1;
     xd->t_impact = model->time;
@@ -587,7 +588,7 @@ simStatus bouncingBallEventUpdate(modelInstance* model)
 }
 ```
 
-The state equation stops the ball while `resting` is set (both derivatives 0). The model definition gives the number of indicators and names both functions:
+The update finds the ball a little below the floor (`h <= 0`, see below), so it takes the speed of impact from the energy, `v² + 2·g·h`: the speed the ball had at the floor. A ball put back on the floor then gains nothing from where it was found. The state equation stops the ball while `resting` is set (both derivatives 0). The model definition gives the number of indicators and names both functions:
 
 ```c
     .eventUpdate             = bouncingBallEventUpdate,
@@ -612,7 +613,17 @@ The state equation stops the ball while `resting` is set (both derivatives 0). T
 - **Scale the indicators to values of order one.**
 - **End accumulating events in the model.** Without `v_min`, the impacts of the ball would come ever faster and accumulate at 2.5586 s (Zeno behavior). More than 1000 events in a row, each within `1e-9*max(1, |t|)` of the one before, stop the simulation with an error: a sign of an indicator that chatters or of events that accumulate.
 
-The FMU finds and processes the events inside its communication steps; the integration tool sees their effect at the next communication point. `bouncing_ball` finds all 24 impacts within 1.5e-9 s of their exact times, whether the communication steps are 1 ms or one step of 3 s covers them all.
+The FMU finds and processes the events inside its communication steps; the integration tool sees their effect at the next communication point. `bouncing_ball` finds all 24 impacts within 2.5e-10 s of their exact times, whether the communication steps are 1 ms or one step of 3 s covers them all.
+
+**Events at the end of the step.** Locating an event costs further steps, and how many depends on the indicator (see Real time in [Choosing the integrator](#choosing-the-integrator)). A model for a fixed frame can instead have its events processed at the end of the integration step in which an indicator changed its domain, without locating them:
+
+```c
+    .eventLocation = EVENT_AT_STEP_END,
+```
+
+Every step then costs the same, with an event or without. The bouncing ball in frames of 1 ms with `RUNGE_KUTTA_4` takes one step of 4 evaluations of the state equation in every frame, where locating an impact costs 7 to 22 steps in its frame (its C test, `tests/models/bouncing_ball/test_bouncing_ball_frames.c`, runs a copy of the model both ways). The price is the time of the events: an event comes up to one step late, and the event update sees the state where the step ended, past the switching surface. Write the update for that, as the ball does with its speed at the floor: it comes to rest after the 24 impacts of the exact solution, each at most one frame after the ball crossed the floor, and leaves the floor with the exact speeds. The delays add up over the bounces, so it rests at 2.572 s instead of 2.558 s. Had it bounced back with the speed it has where the step ended, it would have gained energy at every impact and never come to rest: it keeps bouncing at about 16 mm/s, every 4 ms.
+
+With one integration step per communication step, every event falls on the end of a communication step, and it is processed at the start of the next one, like any event there: the outputs at the communication point still show the ball below the floor, and the update runs with the inputs the integration tool sets for the next step. `EVENT_AT_STEP_END` is for the fixed-step methods, whose steps are at most `maxStepSize`; the build checks it, because `DORMAND_PRINCE_5` and `ROS34PW2` may take a long step across an event. `EVENT_LOCATE`, the default, locates every event.
 
 #### Algebraic equations
 
@@ -1030,6 +1041,7 @@ const modelDefinition MODEL_DEFINITION = {
 | `discreteUpdate`, `sampleTime`, `sampleOffset` | Optional: updates the discrete states at the sample hits `sampleOffset + k*sampleTime` (see [Discrete states](#discrete-states-and-sampled-data-update)). A model with an update sets a `sampleTime` greater than 0 and a `sampleOffset` from 0 up to (not including) `sampleTime`; a model without one sets neither |
 | `getNextTimeEvent`, `eventUpdate` | Optional: the time of the next time event, and the update at the time events and state events (see [Time events](#time-events)). A model with time events sets both |
 | `numberOfEventIndicators`, `getEventIndicators` | Optional: the number of event indicators and the function that computes them (see [State events](#state-events)). A model with state events sets both and `eventUpdate` |
+| `eventLocation` | Optional, with event indicators and a fixed-step method: `EVENT_AT_STEP_END` processes a state event at the end of the integration step in which it happened, so a step costs the same with an event as without one (see Events at the end of the step in [State events](#state-events)). `EVENT_LOCATE`, the default: every state event is located |
 | `defaultExperiment` | Optional suggested simulation settings. Only the settings you give are published: the time window if `.stopTime` is greater than `.startTime`, `.tolerance` and `.stepSize` if they are greater than 0. Its `.tolerance` is also the relative tolerance the FMU uses when the integration tool defines none or an invalid one (`1e-6` if not set) |
 
 **Step size of the integrator**: The FMU divides every communication step into steps of the integrator of at most `maxStepSize`. With a fixed-step method (`FORWARD_EULER`, `RUNGE_KUTTA_4`) it is the step itself: choose it small enough for the accuracy and stability you need. The Lorenz attractor uses `DORMAND_PRINCE_5`, which chooses its steps from the tolerance; there `maxStepSize = 0.1` only caps them (they stay below 0.05 at the tolerance 1e-6). See [Choosing the integrator](#choosing-the-integrator).
@@ -1061,7 +1073,7 @@ The Jacobian costs one evaluation of the state equation per state unless you pro
 
 **Real time.** On a real-time target, such as a hardware-in-the-loop test bench, every communication step must finish within its frame, so the cost of a step must not depend on the solution. Choose a method whose cost is fixed: `FORWARD_EULER` or `RUNGE_KUTTA_4`, and for a stiff model `LINEARLY_IMPLICIT_EULER` or `ROS34PW2_FIXED`. With `maxStepSize` equal to the frame, every communication step is one step of the integrator. The `tire` model (`src/models/tire/`) runs this way: `LINEARLY_IMPLICIT_EULER` in steps of 1 ms, each costing one evaluation of its state equation, because it provides its Jacobian and binds `zeroTimeDerivative`; its [example](../examples/tire/) closes a car around it in Python, as a test bench does.
 
-Events add to the cost of a frame. A [time event](#time-events) or a sample hit inside a frame splits its step in two. A [state event](#state-events) repeats the step at trial times until it is located, then takes one more step to the end of the frame: an impact of `bouncing_ball` in frames of 1 ms costs 7 to 22 steps instead of 1, and an indicator that is hard to locate up to about `3·log2(h/tolerance)` steps (about 90 for a frame of 1 ms), with the tolerance `max(1e-12, 1e-11*|t|)` of the location. Every event in the frame costs that again; the log category `logStatistics` shows the cost of every frame and, at the end, the largest one (see [statistics](csfmu_statistics.md)). So a model for a fixed frame avoids state events where it can and smooths its switches instead: `tire` turns its brake torque against the spin through `tanh(omega/omega_eps)`, rather than switching it at an event when the wheel stops.
+Events add to the cost of a frame. A [time event](#time-events) or a sample hit inside a frame splits its step in two. A [state event](#state-events) repeats the step at trial times until it is located, then takes one more step to the end of the frame: an impact of `bouncing_ball` in frames of 1 ms costs 7 to 22 steps instead of 1, and an indicator that is hard to locate up to about `3·log2(h/tolerance)` steps (about 90 for a frame of 1 ms), with the tolerance `max(1e-12, 1e-11*|t|)` of the location. Every event in the frame costs that again; the log category `logStatistics` shows the cost of every frame and, at the end, the largest one (see [statistics](csfmu_statistics.md)). A model for a fixed frame therefore has its state events processed at the end of the step (`.eventLocation = EVENT_AT_STEP_END`, see [State events](#state-events)): a frame with an event then costs one step, plus the event update, and the event comes up to one frame late. Or it smooths its switches where it can: `tire` turns its brake torque against the spin through `tanh(omega/omega_eps)`, rather than switching it at an event when the wheel stops.
 
 `arenstorf_orbit` is the worked example of `DORMAND_PRINCE_5`: a satellite orbit whose steps differ by orders of magnitude between the passes close to the moon and the slow arcs far out. `van_der_pol` (with `mu = 1000`) and `robertson` are worked examples of `ROS34PW2` on stiff models, and `prothero_robinson` provides its own time derivative. `second_order_reaction` is the worked example of `BACKWARD_EULER`, and `tire` that of `LINEARLY_IMPLICIT_EULER` (see Real time above).
 
@@ -1240,7 +1252,7 @@ Before building your FMU, verify:
 - [ ] Every field of `States` is listed in the variable table
 - [ ] A sampled-data model sets `.discreteUpdate`, `.sampleTime` and `.sampleOffset`, and `.sizeOfDiscreteStates`
 - [ ] A model with time events sets `.getNextTimeEvent` and `.eventUpdate`
-- [ ] A model with state events sets `.numberOfEventIndicators`, `.getEventIndicators` and `.eventUpdate`
+- [ ] A model with state events sets `.numberOfEventIndicators`, `.getEventIndicators` and `.eventUpdate`, and with `.eventLocation = EVENT_AT_STEP_END` a fixed-step method
 - [ ] A model with algebraic equations lists every field of `Algebraics` with `ALGEBRAIC()` and sets `.numberOfAlgebraics` and `.getAlgebraicResidual`
 - [ ] A model with a mass matrix sets `.getMassMatrix`, its state equation computes the right-hand side, and its mass matrix function writes every entry (of the block from `.massMatrixFirstState` on, if the model sets it)
 - [ ] A model with its own directional derivative of the outputs sets `.getOutputDirectionalDerivative`, and the function writes every real output, 0 for an input the output does not declare in `.dependsOn`

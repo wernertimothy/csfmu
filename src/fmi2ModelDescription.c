@@ -622,6 +622,21 @@ static int validateDefinition(const modelDefinition* def, const char* modelIdent
                         "events nor event indicators that run it\n");
         problems++;
     }
+    if (def->eventLocation != EVENT_LOCATE && def->eventLocation != EVENT_AT_STEP_END) {
+        fprintf(stderr, "error: eventLocation must be EVENT_LOCATE or EVENT_AT_STEP_END, not %d\n",
+                (int)def->eventLocation);
+        problems++;
+    } else if (def->eventLocation == EVENT_AT_STEP_END && !hasEventIndicators) {
+        fprintf(stderr, "error: the model sets eventLocation = EVENT_AT_STEP_END, but has no event indicators "
+                        "whose events it would process\n");
+        problems++;
+    } else if (def->eventLocation == EVENT_AT_STEP_END && def->integrator && def->integrator->adaptive) {
+        /* An adaptive method may take a long step across an event (where the
+           model is smooth), so the delay of the event would not be bounded */
+        fprintf(stderr, "error: eventLocation = EVENT_AT_STEP_END needs a fixed-step integrator, not the "
+                        "adaptive '%s'\n", def->integrator->name ? def->integrator->name : "(unnamed)");
+        problems++;
+    }
     if ((def->numberOfAlgebraics > 0) != (def->getAlgebraicResidual != NULL)) {
         fprintf(stderr, "error: the model sets %s, but not %s: a model with algebraic equations sets both\n",
                 def->getAlgebraicResidual ? "getAlgebraicResidual" : "numberOfAlgebraics",

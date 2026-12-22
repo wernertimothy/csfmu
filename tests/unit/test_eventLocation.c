@@ -11,6 +11,10 @@
  * indicator alone decides how many trials the location takes. A trial starts
  * at the start of the step, like the step itself, so the trials are the steps
  * that start there, less the step itself.
+ *
+ * Processed at the end of the step instead (EVENT_AT_STEP_END), an event
+ * takes no trials, whatever the shape of its indicator: the frame is one
+ * step, as without an event, and the event is due at its end.
  */
 
 #include <math.h>
@@ -206,6 +210,38 @@ void tearDown(void)
     model = NULL;
 }
 
+/* Steps through the frame with the event of the indicator at t0, processed
+   at the end of the step, and then through the next frame, at whose start
+   the event is due: each frame takes one step and no trials */
+static void processAtTheStepEnd(indicatorShape shape, double t0)
+{
+    static modelDefinition definition;
+    definition = DEFINITION;
+    definition.eventLocation = EVENT_AT_STEP_END;
+    freeModel(model);
+    model = newModel(&definition);
+    TEST_ASSERT_NOT_NULL(model);
+    Params* p = model->params;
+    p->t0 = t0;
+    p->shape = shape;
+    model->time = FRAME_START;
+    model->states[0] = FRAME_START;
+    eventCount = 0;
+    stepsAtTheFrameStart = 0;
+
+    TEST_ASSERT_EQUAL_INT(SIM_OK, simulateTo(model, FRAME_END));
+    TEST_ASSERT_EQUAL_INT(0, eventCount);  /* due at the end of the frame: left to the next call */
+    TEST_ASSERT_EQUAL_INT(1, stepsAtTheFrameStart);
+    TEST_ASSERT_EQUAL_UINT64(1, model->statistics.lastCall.steps);
+    TEST_ASSERT_EQUAL_UINT64(0, model->statistics.lastCall.locationTrials);
+
+    TEST_ASSERT_EQUAL_INT(SIM_OK, simulateTo(model, FRAME_END + STEP));
+    TEST_ASSERT_EQUAL_INT(1, eventCount);
+    TEST_ASSERT_EQUAL_DOUBLE(FRAME_END, eventTime);
+    TEST_ASSERT_EQUAL_UINT64(1, model->statistics.lastCall.steps);
+    TEST_ASSERT_EQUAL_UINT64(0, model->statistics.lastCall.locationTrials);
+}
+
 /***************************************************
  * Tests
  ***************************************************/
@@ -267,6 +303,21 @@ void test_indicatorThatIsZeroOnAnInterval_isLocatedAtItsStart_withinTheBound(voi
     }
 }
 
+void test_atTheStepEnd_everyIndicator_takesOneStepPerFrame_andNoTrials(void)
+{
+    const indicatorShape shapes[] = {
+        LINEAR_UP, LINEAR_DOWN, KINK_FLAT_AFTER, KINK_FLAT_BEFORE, ZERO_AT_EVENT_UP, ZERO_AT_EVENT_DOWN
+    };
+    for (size_t s = 0; s < ARRAY_LEN(shapes); s++) {
+        for (int k = 0; k < EVENT_TIMES; k++) {
+            processAtTheStepEnd(shapes[s], eventTimeInFrame(k, 0.0, 1.0));
+        }
+    }
+    for (int k = 0; k < EVENT_TIMES; k++) {
+        processAtTheStepEnd(ZERO_ON_INTERVAL, eventTimeInFrame(k, 0.0, 0.7));
+    }
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -275,6 +326,7 @@ int main(void)
     RUN_TEST(test_indicatorThatIsZeroWhereTheSecantLands_isLocatedInTwoTrials);
     RUN_TEST(test_kinkedIndicator_isLocatedWithinTheBound);
     RUN_TEST(test_indicatorThatIsZeroOnAnInterval_isLocatedAtItsStart_withinTheBound);
+    RUN_TEST(test_atTheStepEnd_everyIndicator_takesOneStepPerFrame_andNoTrials);
 
     return UNITY_END();
 }

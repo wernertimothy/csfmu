@@ -12,7 +12,7 @@ csfmu counts the work of the simulation where it happens: every evaluation of th
 | `steps` | Integration steps taken, the steps of the trials of an event location included |
 | `rejectedSteps` | Attempts that an adaptive method rejected and repeated with a shorter step |
 | `newtonIterations` | Newton iterations of the implicit stages (`BACKWARD_EULER`, a diagonally implicit method of your own) |
-| `locationTrials` | Trials of the location of a [state event](csfmu_gettingStarted.md#state-events): each one integrates the step again, up to a trial time |
+| `locationTrials` | Trials of the location of a [state event](csfmu_gettingStarted.md#state-events): each one integrates the step again, up to a trial time. None with `.eventLocation = EVENT_AT_STEP_END`, which processes the events at the end of the step |
 | `residuals` | Evaluations of the residuals of the [algebraic equations](csfmu_gettingStarted.md#algebraic-equations), those of the finite differences of Newton's method and of the derivatives included |
 | `algebraicIterations` | Newton iterations of the algebraic equations: those that reuse the LU decomposition of the solution before (within a communication step) and those with a new Jacobian of the residuals |
 | `algebraicJacobians` | Jacobians of the residuals of the algebraic equations by finite differences, each with its LU decomposition: those of Newton's method (within a communication step only where the reused one no longer converges fast) and those of the derivatives at fixed algebraic variables |

@@ -90,6 +90,12 @@ extern "C" {
  *   as a safeguard; several indicators: the earliest change). The integration
  *   ends at the first trial time found on the new side, where the event
  *   update runs, and starts again from there.
+ * - With modelDefinition.eventLocation = EVENT_AT_STEP_END (see
+ *   eventLocationMode in model.h) the event is not located: the event update
+ *   runs at the end of the step in which the domain changed, up to one step
+ *   late, and the step costs what it costs without an event. A call of one
+ *   step (a fixed frame) then has every event at tEnd, which the next rule
+ *   leaves to the next call. The mode needs a fixed-step integrator.
  * - At the event the outputs and local variables are evaluated first (with
  *   the values before the update), then the event update runs, once for
  *   everything due at that instant: a time event and a state event at the
@@ -196,7 +202,9 @@ extern "C" {
  *   the sample time, a getNextTimeEvent without an eventUpdate, a time event
  *   that is NaN, more than 1000 time events at one point in time, event
  *   indicators without an eventUpdate or without getEventIndicators (or the
- *   other way round), an instance created for a definition without them,
+ *   other way round), an instance created for a definition without them, an
+ *   eventLocation that is neither EVENT_LOCATE nor EVENT_AT_STEP_END,
+ *   EVENT_AT_STEP_END with an adaptive integrator,
  *   more than 1000 state events in a row each within 1e-9 * max(1, |t|) of
  *   the one before, an integrator that breaks its contract or reports an
  *   error, a discrete update or an event update that reports an error,

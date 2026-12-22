@@ -155,7 +155,8 @@ static double timeEventTolerance(double time)
 /* What the check after an integration step found */
 typedef enum {
     STATE_EVENT_NONE,     /* no event indicator changed its domain in the step */
-    STATE_EVENT_LOCATED,  /* located inside the interval: the model is at the event */
+    STATE_EVENT_LOCATED,  /* inside the interval, located or at the end of the step (EVENT_AT_STEP_END):
+                             the model is at the event */
     STATE_EVENT_AT_END    /* a domain changed within the tolerance of the end of the interval:
                              the step is kept, and the event is due at the end */
 } stateEventResult;
@@ -172,6 +173,16 @@ static simStatus integrateAdaptive(modelInstance* model, double start, double en
 static double stateEventTolerance(double time)
 {
     return fmax(STATE_EVENT_ABSOLUTE_TOLERANCE, STATE_EVENT_RELATIVE_TOLERANCE * fabs(time));
+}
+
+/**
+ * Tells whether the state events of the model are located (EVENT_LOCATE),
+ * or processed at the end of the step in which a domain changed
+ * (EVENT_AT_STEP_END, see eventLocationMode in model.h)
+ */
+static bool locatesStateEvents(const modelInstance* model)
+{
+    return model->def->eventLocation != EVENT_AT_STEP_END;
 }
 
 /**
@@ -375,17 +386,23 @@ static simStatus locateStateEvent(modelInstance* model, double stepStart, double
  *   The clock is set to stepEnd exactly, as the next step starts there
  * - No domain changed: the indicators become the left end of the bracket of
  *   the next step
- * - A domain changed: the event is located in the step. If it lies within
- *   the tolerance of the time events of the end of the interval (a breakpoint
- *   or tEnd), the step is kept as it was (STATE_EVENT_AT_END): the event is
+ * - A domain changed: the event is located in the step, or with
+ *   EVENT_AT_STEP_END taken at the end of the step, where the model already
+ *   is (no trials, nothing saved or restored). If it lies within the
+ *   tolerance of the time events of the end of the interval (a breakpoint or
+ *   tEnd), the step is kept as it was (STATE_EVENT_AT_END): the event is
  *   then due at that breakpoint, together with what is due there, or at the
  *   start of the next call, like a time event at tEnd. Otherwise the model is
  *   left at the event (STATE_EVENT_LOCATED, its time in *eventTime)
+ * - With EVENT_AT_STEP_END and steps of the whole interval (one step per
+ *   call, as in a fixed frame), every event is due at tEnd and is processed
+ *   at the start of the next call, with the inputs set there
  */
 static simStatus checkStateEvent(modelInstance* model, double stepStart, double stepEnd, double end,
                                  stateEventResult* result, double* eventTime)
 {
     size_t nz = model->def->numberOfEventIndicators;
+    bool locate = locatesStateEvents(model);
     *result = STATE_EVENT_NONE;
 
     model->time = stepEnd;
@@ -398,16 +415,19 @@ static simStatus checkStateEvent(modelInstance* model, double stepStart, double 
         return SIM_OK;
     }
 
-    saveCallData(model, model->eventStepEnd);
-    memcpy(model->eventIndicatorsRight, model->eventIndicators, nz * sizeof(double));
-
     double located = stepEnd;
-    if ((status = locateStateEvent(model, stepStart, stepEnd, &located)) != SIM_OK) {
-        return status;
+    if (locate) {
+        saveCallData(model, model->eventStepEnd);
+        memcpy(model->eventIndicatorsRight, model->eventIndicators, nz * sizeof(double));
+        if ((status = locateStateEvent(model, stepStart, stepEnd, &located)) != SIM_OK) {
+            return status;
+        }
     }
     if (located >= end - timeEventTolerance(end)) {
-        restoreCallData(model, model->eventStepEnd);
-        model->time = stepEnd;
+        if (locate) {
+            restoreCallData(model, model->eventStepEnd);
+            model->time = stepEnd;
+        }
         *result = STATE_EVENT_AT_END;
         return SIM_OK;
     }
@@ -429,10 +449,16 @@ static simStatus checkStateEvent(modelInstance* model, double stepStart, double 
  *   for this call only: the caller may change inputs or parameters between
  *   calls, and the model cannot see writes through the block pointers)
  * - With checkEvents, the model data are saved at the start of every step
+ *   (only if the events are located: the location steps again from there)
  *   and the event indicators are checked at its end (checkStateEvent()). A
- *   located event ends the interval there (*reached, *stateEventDue); an
- *   event within the tolerance of the end is due there, and the rest of the
- *   interval (shorter than that tolerance) is integrated without checking.
+ *   located event (or one at the end of the step, with EVENT_AT_STEP_END)
+ *   ends the interval there (*reached, *stateEventDue); an event within the
+ *   tolerance of the end is due there, and the rest of the interval (shorter
+ *   than that tolerance) is integrated without checking. After an event at
+ *   the end of a step the caller integrates the rest of the interval in
+ *   steps of the same length (ceil(m * h / maxStepSize - SUBSTEP_TOLERANCE)
+ *   = m for the m steps left), so a frame takes as many steps with an event
+ *   as without one
  *   Without checkEvents the loop does what it did before state events
  *   existed, so models without event indicators give the same results bit for
  *   bit
@@ -447,7 +473,7 @@ static simStatus integrateFixed(modelInstance* model, double start, double end, 
     for (size_t k = 0; k < (size_t)numberOfSteps; k++) {
         double subStepStart = start + (double)k * stepSize;
         model->time = subStepStart;
-        if (checkEvents) {
+        if (checkEvents && locatesStateEvents(model)) {
             saveCallData(model, model->eventStepStart);
         }
 
@@ -538,7 +564,7 @@ static simStatus integrateAdaptive(modelInstance* model, double start, double tE
         double remaining = tEnd - t;
         double maxStep = (remaining <= def->maxStepSize * (1.0 + SUBSTEP_TOLERANCE)) ? remaining : def->maxStepSize;
         model->time = t;
-        if (checkEvents) {
+        if (checkEvents && locatesStateEvents(model)) {
             saveCallData(model, model->eventStepStart);
         }
 
@@ -870,8 +896,13 @@ static simStatus checkSampling(modelInstance* model, double start, double tEnd)
  *   own; a change within the tolerance of a breakpoint is processed there,
  *   one within the tolerance of tEnd is left to the next call (the reference
  *   keeps the old domains, so that call sees the change at its start).
- *   Without event indicators the loop does what it did before, so models
- *   without them give the same results bit for bit
+ *   With EVENT_AT_STEP_END an event is taken at the end of the step in which
+ *   the domain changed, without locating it, by the same rules: in a call of
+ *   one step (a fixed frame) every event is at tEnd and is processed at the
+ *   start of the next call. The mode is refused with an adaptive method,
+ *   whose steps across an event may be long. Without event indicators the
+ *   loop does what it did before, so models without them give the same
+ *   results bit for bit
  * - Zeno guard: more than MAX_EVENT_ITERATIONS state events in a row, each
  *   within the tolerance of the time events of the one before, is an error
  * - Algebraic equations: every evaluation of the state equation, the event
@@ -928,6 +959,15 @@ static simStatus advance(modelInstance* model, double tEnd)
     }
     if (numberOfIndicators > 0 && !def->eventUpdate) {
         return modelError(model, "The model has event indicators, but no eventUpdate to run at its state events.");
+    }
+    if (def->eventLocation != EVENT_LOCATE && def->eventLocation != EVENT_AT_STEP_END) {
+        return modelError(model, "The model's eventLocation is %d, neither EVENT_LOCATE nor EVENT_AT_STEP_END.",
+                          (int)def->eventLocation);
+    }
+    if (def->eventLocation == EVENT_AT_STEP_END && integrator->adaptive) {
+        return modelError(model, "The model's state events are processed at the end of the step "
+                                 "(EVENT_AT_STEP_END), which needs a fixed-step integrator, not '%s'.",
+                          integratorName(integrator));
     }
     if (numberOfIndicators > 0 && !(model->eventIndicators && model->eventIndicatorsLeft &&
                                     model->eventIndicatorsRight && model->eventStepStart && model->eventStepEnd &&

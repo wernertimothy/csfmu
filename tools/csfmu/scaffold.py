@@ -624,9 +624,12 @@ const modelDefinition MODEL_DEFINITION = {
 
     /* event indicators (optional): a state event where one changes its domain,
      * z > 0 or z <= 0, runs eventUpdate; a model with state events sets both and
-     * .eventUpdate */
+     * .eventUpdate. EVENT_LOCATE runs it where the change is located,
+     * EVENT_AT_STEP_END at the end of the step in which it happened (fixed-step
+     * integrators only: a step costs the same with an event as without one) */
     .numberOfEventIndicators = 0,
     .getEventIndicators      = NULL,
+    .eventLocation           = EVENT_LOCATE,
 
     /* algebraic equations 0 = g(t, x, w, u) (optional): solved for the algebraic
      * variables before every evaluation of the equations; a model with algebraic

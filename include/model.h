@@ -248,9 +248,10 @@ typedef simStatus (*initializeFn)(modelInstance* model);
  *   which differs from the event time by at most 1e-9 * max(1, |t|)), and at
  *   every state event (see eventIndicatorsFn), with model->time at the first
  *   point found where an event indicator has changed its domain, so that the
- *   indicator is already on its new side. It may change the discrete states,
- *   the internals and also the continuous states (a reset, e.g. a velocity
- *   that changes its sign at an impact).
+ *   indicator is already on its new side (with EVENT_AT_STEP_END the end of
+ *   the integration step in which it changed, see eventLocationMode). It may
+ *   change the discrete states, the internals and also the continuous states
+ *   (a reset, e.g. a velocity that changes its sign at an impact).
  *
  * The event update is not told why it runs: it decides from the values of
  * the model what is due (e.g. "h <= 0 and v < 0" for an impact). It runs
@@ -331,16 +332,20 @@ typedef double (*nextTimeEventFn)(modelInstance* model);
  * last event (the reference). If one has changed, the time of the change is
  * located to within max(1e-12, 1e-11 * |t|), the integration ends there, the
  * model's event update (modelDefinition.eventUpdate) runs with the
- * indicator on its new side, and the integration starts again. After the
- * updates of an instant the domains are taken as the new reference, so an
- * indicator that an update moves across its zero triggers nothing.
+ * indicator on its new side, and the integration starts again. A model for a
+ * fixed frame may have its events processed at the end of the step instead,
+ * without locating them (modelDefinition.eventLocation, see
+ * eventLocationMode). After the updates of an instant the domains are taken
+ * as the new reference, so an indicator that an update moves across its
+ * zero triggers nothing.
  *
  * An indicator is evaluated at the end of every integration step, at the
- * trial times of the location, at every instant of events and at the start
- * of every simulation step. It reads the time, the states, the inputs, the
- * parameters, the discrete states and the internals, never the outputs or
- * the local variables (which are only computed at the communication points),
- * and changes nothing but model->eventIndicators.
+ * trial times of the location (if the events are located), at every instant
+ * of events and at the start of every simulation step. It reads the time,
+ * the states, the inputs, the parameters, the discrete states and the
+ * internals, never the outputs or the local variables (which are only
+ * computed at the communication points), and changes nothing but
+ * model->eventIndicators.
  *
  * Choose the sign of an indicator so that the state the event update leaves
  * lies in the domain z_j <= 0 when it is on the switching surface: a ball
@@ -354,6 +359,31 @@ typedef double (*nextTimeEventFn)(modelInstance* model);
  * @param model Pointer to the model instance
  */
 typedef void (*eventIndicatorsFn)(modelInstance* model);
+
+/**
+ * @brief Where the state events of a model are processed (modelDefinition.eventLocation).
+ *
+ * - EVENT_LOCATE (0, the default): the time where an event indicator changes
+ *   its domain is located to within max(1e-12, 1e-11 * |t|), by integrating
+ *   the step again from its start to trial times, and the event is processed
+ *   there (see eventIndicatorsFn). Accurate, but each event costs a number of
+ *   further steps that depends on the indicator: about 3 * log2(h / tolerance)
+ *   at most for a step h.
+ * - EVENT_AT_STEP_END: the event is processed at the end of the integration
+ *   step in which an indicator changed its domain, without trials. It comes
+ *   up to one step late, and a step costs the same whether an event happens
+ *   in it or not, which is what a fixed frame (e.g. a real-time simulation)
+ *   needs. For fixed-step methods only: an adaptive one may take long steps
+ *   across an event, which the simulation refuses. The event update then
+ *   sees the state the step ended in, past the switching surface by up to a
+ *   step: write its reset for that, e.g. a ball found below the floor
+ *   bounces back with the speed it had at the floor, not with the speed it
+ *   has where the step ended.
+ */
+typedef enum {
+    EVENT_LOCATE,      /**< Locate the time of the change of domain, process the event there */
+    EVENT_AT_STEP_END  /**< Process the event at the end of the integration step (fixed-step methods) */
+} eventLocationMode;
 
 /**
  * @brief Function pointer type for computing the residuals of the algebraic equations.
@@ -749,6 +779,12 @@ typedef struct {
                                                      ends an integration step there and calls
                                                      eventUpdate. Set together with
                                                      numberOfEventIndicators and eventUpdate */
+    eventLocationMode eventLocation;            /**< Where the state events are processed (optional, see
+                                                     eventLocationMode): EVENT_LOCATE (0, the default)
+                                                     where an indicator changes its domain,
+                                                     EVENT_AT_STEP_END at the end of the integration step
+                                                     in which it changed, without locating it. Set only
+                                                     with event indicators and a fixed-step integrator */
 
     size_t              numberOfAlgebraics;    /**< Number of algebraic variables (nw), 0 if the model has
                                                     none: the doubles of the struct Algebraics, each
@@ -831,7 +867,8 @@ typedef void (*inputProviderFn)(modelInstance* model, double time, void* context
  *   rejected, those with a stage that could not be evaluated included
  * - newtonIterations: iterations of Newton's method of the implicit stages
  * - locationTrials: trials of the location of a state event, each of which
- *   integrates the step again to a trial time
+ *   integrates the step again to a trial time (none with EVENT_AT_STEP_END,
+ *   see eventLocationMode)
  * - residuals: evaluations of the residuals g of the algebraic equations,
  *   those of the finite differences of dg/dw and those of the derivatives
  *   (see evaluateJacobian() in evaluate.h) included
@@ -1042,7 +1079,8 @@ struct modelInstance {
                                                   eventIndicators */
     void* eventStepStart;                    /**< Work memory of simulateTo() [modelDataSize(def) bytes]: the model
                                                   data at the start of the current integration step, from which
-                                                  the location of a state event steps again. Work memory like
+                                                  the location of a state event steps again (saved only if the
+                                                  events are located, see eventLocationMode). Work memory like
                                                   eventIndicators */
     void* eventStepEnd;                      /**< Work memory of simulateTo() [modelDataSize(def) bytes]: the model
                                                   data at the end of the step in which a domain changed. Work

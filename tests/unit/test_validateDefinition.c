@@ -607,6 +607,32 @@ void test_rejectsAnEventIndicatorFunctionWithoutTheirNumber(void)
     TEST_ASSERT_EQUAL_INT(1, problems());
 }
 
+void test_acceptsEventsAtTheStepEndWithAFixedStepIntegrator(void)
+{
+    def.eventLocation = EVENT_AT_STEP_END;
+    TEST_ASSERT_EQUAL_INT(0, problems());
+}
+
+void test_rejectsAnEventLocationThatIsNoMode(void)
+{
+    def.eventLocation = (eventLocationMode)2;
+    TEST_ASSERT_EQUAL_INT(1, problems());
+}
+
+void test_rejectsEventsAtTheStepEndWithoutEventIndicators(void)
+{
+    withoutEventIndicators();
+    def.eventLocation = EVENT_AT_STEP_END;
+    TEST_ASSERT_EQUAL_INT(1, problems());
+}
+
+void test_rejectsEventsAtTheStepEndWithAnAdaptiveIntegrator(void)
+{
+    def.integrator = &DORMAND_PRINCE_5;
+    def.eventLocation = EVENT_AT_STEP_END;
+    TEST_ASSERT_EQUAL_INT(1, problems());
+}
+
 /***************************************************
  * Algebraic variables
  ***************************************************/
@@ -1042,6 +1068,10 @@ int main(void)
     RUN_TEST(test_rejectsEventIndicatorsWithoutEventUpdate);
     RUN_TEST(test_rejectsANumberOfEventIndicatorsWithoutTheirFunction);
     RUN_TEST(test_rejectsAnEventIndicatorFunctionWithoutTheirNumber);
+    RUN_TEST(test_acceptsEventsAtTheStepEndWithAFixedStepIntegrator);
+    RUN_TEST(test_rejectsAnEventLocationThatIsNoMode);
+    RUN_TEST(test_rejectsEventsAtTheStepEndWithoutEventIndicators);
+    RUN_TEST(test_rejectsEventsAtTheStepEndWithAnAdaptiveIntegrator);
     RUN_TEST(test_rejectsANumberOfAlgebraicsWithoutTheirResidual);
     RUN_TEST(test_rejectsAnAlgebraicResidualWithoutTheirNumber);
     RUN_TEST(test_rejectsAlgebraicNotAlignedToItsVector);

@@ -1,8 +1,8 @@
 /**
  * Tests of the state events of simulateTo() (src/simulation.c): the event
  * update where an event indicator changes its domain, located by stepping
- * again from the start of the integration step, alone and together with
- * time events and sample hits.
+ * again from the start of the integration step, or at the end of that step
+ * (EVENT_AT_STEP_END), alone and together with time events and sample hits.
  *
  * The test model is a ramp whose slope is a discrete state, so explicit
  * Euler integrates it exactly and every crossing is known in closed form:
@@ -643,6 +643,161 @@ void test_timeEventBeforeAStateEvent_isProcessedFirst(void)
 }
 
 /***************************************************
+ * At the end of the step (EVENT_AT_STEP_END)
+ ***************************************************/
+
+/* Processes the state events of the definition at the end of the step */
+static void processAtTheStepEnd(void)
+{
+    definition.eventLocation = EVENT_AT_STEP_END;
+    instantiate();
+}
+
+void test_atTheStepEnd_theCrossingIsProcessedAtTheEndOfItsStep_withoutTrials(void)
+{
+    processAtTheStepEnd();
+    params()->level[0] = 0.3337;  /* in the step [0.3, 0.4] */
+
+    TEST_ASSERT_EQUAL_INT(SIM_OK, simulateTo(model, 1.0));
+
+    TEST_ASSERT_EQUAL_INT(1, eventCount);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-15, 0.4, eventTimes[0]);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-15, 0.4, xAtEvent[0]);  /* the update sees the state at the end of the step */
+    TEST_ASSERT_EQUAL_UINT64(0, model->statistics.lastCall.locationTrials);
+
+    /* the steps of the call without an event: 10 of 0.1 */
+    TEST_ASSERT_EQUAL_INT(10, stepCount);
+    TEST_ASSERT_EQUAL_UINT64(10, model->statistics.lastCall.steps);
+    for (int k = 0; k < stepCount; k++) {
+        TEST_ASSERT_DOUBLE_WITHIN(1e-15, 0.1, stepSizes[k]);
+        TEST_ASSERT_DOUBLE_WITHIN(1e-15, 0.1 * k, stepStarts[k]);
+    }
+}
+
+void test_atTheStepEnd_theEndOfTheCall_isProcessedByTheNextCall_withTheInputsSetInBetween(void)
+{
+    /* frames of one step, as in a real-time simulation */
+    processAtTheStepEnd();
+    params()->level[0] = 0.3337;
+    action = ACTION_STOP;
+    for (int n = 1; n <= 4; n++) {
+        TEST_ASSERT_EQUAL_INT(SIM_OK, simulateTo(model, 0.1 * n));
+    }
+
+    /* the outputs at the end of the frame show the crossing, before the update */
+    TEST_ASSERT_EQUAL_INT(0, eventCount);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-15, 0.4, ((const Outputs*)model->outputs)->y);
+    TEST_ASSERT_FALSE(model->eventIndicatorReference[0]);
+
+    inputs()->r = 7.0;
+    TEST_ASSERT_EQUAL_INT(SIM_OK, simulateTo(model, 0.5));
+
+    TEST_ASSERT_EQUAL_INT(1, eventCount);
+    TEST_ASSERT_EQUAL_DOUBLE(0.1 * 4, eventTimes[0]);  /* at the start of the call */
+    TEST_ASSERT_EQUAL_DOUBLE(7.0, rAtEvent[0]);
+    TEST_ASSERT_EQUAL_DOUBLE(xAtEvent[0], model->states[0]);  /* stopped where the step ended */
+    TEST_ASSERT_EQUAL_UINT64(1, model->statistics.lastCall.steps);
+    TEST_ASSERT_EQUAL_UINT64(0, model->statistics.lastCall.locationTrials);
+}
+
+void test_atTheStepEnd_theEndOfTheCall_isProcessedOnce_also_afterARestoredSnapshot(void)
+{
+    processAtTheStepEnd();
+    params()->level[0] = 0.3337;
+    for (int n = 1; n <= 4; n++) {
+        TEST_ASSERT_EQUAL_INT(SIM_OK, simulateTo(model, 0.1 * n));
+    }
+    saveModelData(model, before);
+
+    TEST_ASSERT_EQUAL_INT(SIM_OK, simulateTo(model, 0.5));
+    TEST_ASSERT_EQUAL_INT(SIM_OK, simulateTo(model, 0.6));
+    TEST_ASSERT_EQUAL_INT(1, eventCount);
+    double first = model->states[0];
+
+    restoreModelData(model, before);
+    TEST_ASSERT_EQUAL_INT(SIM_OK, simulateTo(model, 0.5));
+    TEST_ASSERT_EQUAL_INT(SIM_OK, simulateTo(model, 0.6));
+    TEST_ASSERT_EQUAL_INT(2, eventCount);
+    TEST_ASSERT_EQUAL_DOUBLE(eventTimes[0], eventTimes[1]);
+    TEST_ASSERT_EQUAL_MEMORY(&first, &model->states[0], sizeof(double));
+}
+
+void test_atTheStepEnd_onASampleHit_runsTheEventUpdateFirst(void)
+{
+    definition.discreteUpdate = discreteUpdate;
+    definition.sampleTime = 0.2;
+    processAtTheStepEnd();
+    params()->level[0] = 0.35;  /* in the step [0.3, 0.4], which ends at the hit at 0.4 */
+
+    TEST_ASSERT_EQUAL_INT(SIM_OK, simulateTo(model, 0.5));
+
+    TEST_ASSERT_EQUAL_INT(1, eventCount);
+    TEST_ASSERT_EQUAL_DOUBLE(0.4, eventTimes[0]);  /* at the hit */
+    TEST_ASSERT_EQUAL_INT(3, hitCount);           /* 0, 0.2, 0.4 */
+    TEST_ASSERT_EQUAL_DOUBLE(0.4, hitTimes[2]);
+    TEST_ASSERT_EQUAL_INT('E', order[2]);
+    TEST_ASSERT_EQUAL_INT('S', order[3]);
+    TEST_ASSERT_EQUAL_INT(outputCallsAtEvent[0], outputCallsAtHit[2]);
+}
+
+void test_atTheStepEnd_onATimeEvent_runsOneUpdate(void)
+{
+    definition.getNextTimeEvent = nextTimeEvent;
+    processAtTheStepEnd();
+    params()->level[0] = 0.35;  /* in the step [0.3, 0.4], which ends at the time event */
+    params()->timeEvent = 0.4;
+
+    TEST_ASSERT_EQUAL_INT(SIM_OK, simulateTo(model, 1.0));
+
+    TEST_ASSERT_EQUAL_INT(1, eventCount);
+    TEST_ASSERT_EQUAL_DOUBLE(0.4, eventTimes[0]);
+    TEST_ASSERT_TRUE(((const Internals*)model->internals)->timeEventDone);
+}
+
+void test_atTheStepEnd_aChatteringIndicator_hasAnEventAtEveryStepEnd(void)
+{
+    /* the update turns the ramp towards 0.55, which it crosses in every step
+       from 0.5 on: located, the events would come ever closer (the Zeno
+       guard), at the end of the step they are a step apart */
+    processAtTheStepEnd();
+    params()->level[0] = 0.55;
+    action = ACTION_CHATTER;
+
+    TEST_ASSERT_EQUAL_INT(SIM_OK, simulateTo(model, 3.0));
+
+    /* at 0.6, 0.7, ..., 2.9, at x = 0.6, 0.5, 0.6, ...; the one at 3.0 is
+       left to the next call */
+    TEST_ASSERT_EQUAL_INT(24, eventCount);
+    for (int k = 0; k < eventCount; k++) {
+        TEST_ASSERT_DOUBLE_WITHIN(1e-12, 0.6 + 0.1 * k, eventTimes[k]);
+        TEST_ASSERT_DOUBLE_WITHIN(1e-12, (k % 2 == 0) ? 0.6 : 0.5, xAtEvent[k]);
+    }
+    TEST_ASSERT_DOUBLE_WITHIN(1e-12, 0.6, model->states[0]);
+}
+
+void test_atTheStepEnd_withAnAdaptiveIntegrator_isRefused(void)
+{
+    definition.integrator = &DORMAND_PRINCE_5;
+    processAtTheStepEnd();
+    saveModelData(model, before);
+
+    TEST_ASSERT_EQUAL_INT(SIM_ERROR, simulateTo(model, 1.0));
+    TEST_ASSERT_TRUE(modelDataUnchanged());
+    TEST_ASSERT_NOT_NULL(strstr(model->message, "fixed-step"));
+}
+
+void test_anEventLocationThatIsNoMode_isRefused(void)
+{
+    definition.eventLocation = (eventLocationMode)2;
+    instantiate();
+    saveModelData(model, before);
+
+    TEST_ASSERT_EQUAL_INT(SIM_ERROR, simulateTo(model, 1.0));
+    TEST_ASSERT_TRUE(modelDataUnchanged());
+    TEST_ASSERT_NOT_NULL(strstr(model->message, "eventLocation"));
+}
+
+/***************************************************
  * Failures
  ***************************************************/
 
@@ -768,6 +923,15 @@ int main(void)
     RUN_TEST(test_stateEventAndTimeEventAtOneInstant_runOneUpdate);
     RUN_TEST(test_stateEventBeforeATimeEvent_isProcessedFirst);
     RUN_TEST(test_timeEventBeforeAStateEvent_isProcessedFirst);
+
+    RUN_TEST(test_atTheStepEnd_theCrossingIsProcessedAtTheEndOfItsStep_withoutTrials);
+    RUN_TEST(test_atTheStepEnd_theEndOfTheCall_isProcessedByTheNextCall_withTheInputsSetInBetween);
+    RUN_TEST(test_atTheStepEnd_theEndOfTheCall_isProcessedOnce_also_afterARestoredSnapshot);
+    RUN_TEST(test_atTheStepEnd_onASampleHit_runsTheEventUpdateFirst);
+    RUN_TEST(test_atTheStepEnd_onATimeEvent_runsOneUpdate);
+    RUN_TEST(test_atTheStepEnd_aChatteringIndicator_hasAnEventAtEveryStepEnd);
+    RUN_TEST(test_atTheStepEnd_withAnAdaptiveIntegrator_isRefused);
+    RUN_TEST(test_anEventLocationThatIsNoMode_isRefused);
 
     RUN_TEST(test_nonFiniteIndicatorAtTheStart_isADiscard_beforeAnythingChanged);
     RUN_TEST(test_nonFiniteIndicatorAfterAStep_rollsBackToTheStartOfTheCall);

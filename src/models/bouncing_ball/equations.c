@@ -1,3 +1,4 @@
+#include <math.h>
 #include "variables.h"
 
 /**
@@ -61,14 +62,23 @@ void bouncingBallEventIndicators(modelInstance* model)
 /**
  * Event update at an impact
  *
- * The ball bounces back with e times its speed of impact:
- *     v+ = -e*v-
+ * The ball bounces back with e times its speed of impact, the speed it had
+ * at the floor:
+ *     v+ = -e*v-,   v- = -sqrt(v^2 + 2*g*h)
  * It comes to rest on the floor if it would leave it slower than v_min.
  *
  * Implementation notes:
- * - The event is located at the first point found below the floor, so the
- *   update sees h <= 0 (and v < 0 while the ball falls); it puts the ball
- *   back on the floor, h = 0
+ * - The event is found at a point below the floor, so the update sees
+ *   h <= 0 (and v < 0 while the ball falls); it puts the ball back on the
+ *   floor, h = 0. Where the event is located, the point is within
+ *   max(1e-12, 1e-11 * |t|) of the impact; where it is taken at the end of
+ *   the integration step (EVENT_AT_STEP_END), up to a step after it, and the
+ *   ball may be millimeters below the floor
+ * - The speed of impact follows from the energy, v-^2 = v^2 + 2*g*h, which
+ *   holds along the free fall from the floor to h. With the speed at the
+ *   point found instead, a ball put back on the floor would keep the speed
+ *   it gained below it: with events at the end of 1 ms steps it would never
+ *   come to rest, but keep bouncing at about 16 mm/s, every 4 ms (measured)
  * - It changes nothing when no impact is due (the event update must allow
  *   that, see updateFn in model.h)
  * - v_min is the physical end of the bounces: without it the impacts would
@@ -84,7 +94,8 @@ simStatus bouncingBallEventUpdate(modelInstance* model)
         return SIM_OK;
     }
 
-    double rebound = -p->e * x->v;
+    double impact = -sqrt(fmax(0.0, x->v * x->v + 2.0 * p->g * x->h));
+    double rebound = -p->e * impact;
     x->h = 0.0;
     xd->bounces += 1;
     xd->t_impact = model->time;

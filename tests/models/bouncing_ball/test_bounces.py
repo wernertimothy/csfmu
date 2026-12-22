@@ -14,8 +14,9 @@ The FMU finds the impacts as state events of its indicator z = -h. RUNGE_KUTTA_4
 is exact on the parabolas between them, so the impact times differ from the
 analytic ones only by the location: each impact comes at most
 max(1e-12, 1e-11*|t|) late, and the next flight starts there, so the delays
-add up over the bounces (at most 2.7e-9 for the 24 impacts, measured in
-Python with exact parabolas).
+add up over the bounces (at most 5.4e-10 for the 24 impacts, measured in
+Python with exact parabolas). The speed of each rebound is exact: the model
+takes it from the speed at the floor, not from where the impact was found.
 """
 
 import math
@@ -31,11 +32,15 @@ STOP = 3.0
 
 # Largest error of the impact times, and of the height between them, at the
 # communication points. Measured with communication steps of 0.001, 0.01,
-# 0.1 and 3: impact times 1.2e-9, 1.0e-9, 9.9e-10 and 1.1e-9, heights
-# 8.3e-11, 7.3e-11 and 6.6e-11 (the bound of the location, 2.7e-9, with a
-# margin)
-IMPACT_TOLERANCE = 5e-9
-HEIGHT_TOLERANCE = 5e-10
+# 0.1 and 3: impact times 2.5e-10, 2.1e-10, 2.1e-10 and 2.3e-10, heights
+# 2.2e-11, 2.2e-11 and 1.7e-11. The tolerances lie just above the worst case
+# of the location (every impact a full tolerance late, in Python with exact
+# parabolas): 5.4e-10 for the impact times, 5.1e-11 and 4.9e-11 for the
+# heights at the communication points of 0.01 and 0.1. A rebound with the
+# speed where the impact is found, instead of the speed at the floor, fails
+# them: impact times 9.9e-10 to 1.2e-9, heights 7.3e-11 and 6.6e-11
+IMPACT_TOLERANCE = 6e-10
+HEIGHT_TOLERANCE = 6e-11
 
 
 def impact_times() -> list[float]:
