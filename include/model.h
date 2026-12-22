@@ -367,7 +367,7 @@ typedef void (*eventIndicatorsFn)(modelInstance* model);
  *   its domain is located to within max(1e-12, 1e-11 * |t|), by integrating
  *   the step again from its start to trial times, and the event is processed
  *   there (see eventIndicatorsFn). Accurate, but each event costs a number of
- *   further steps that depends on the indicator: about 3 * log2(h / tolerance)
+ *   further steps that depends on the indicator: about 4 * log2(h / tolerance)
  *   at most for a step h.
  * - EVENT_AT_STEP_END: the event is processed at the end of the integration
  *   step in which an indicator changed its domain, without trials. It comes

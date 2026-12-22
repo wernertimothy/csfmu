@@ -32,8 +32,8 @@ STOP = 3.0
 
 # Largest error of the impact times, and of the height between them, at the
 # communication points. Measured with communication steps of 0.001, 0.01,
-# 0.1 and 3: impact times 2.5e-10, 2.1e-10, 2.1e-10 and 2.3e-10, heights
-# 2.2e-11, 2.2e-11 and 1.7e-11. The tolerances lie just above the worst case
+# 0.1 and 3: impact times 2.7e-10, 2.0e-10, 2.5e-10 and 2.5e-10, heights
+# 2.0e-11, 2.2e-11 and 2.2e-11. The tolerances lie just above the worst case
 # of the location (every impact a full tolerance late, in Python with exact
 # parabolas): 5.4e-10 for the impact times, 5.1e-11 and 4.9e-11 for the
 # heights at the communication points of 0.01 and 0.1. A rebound with the

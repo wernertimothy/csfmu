@@ -42,7 +42,7 @@
 #define STATE_EVENT_RELATIVE_TOLERANCE 1e-11
 
 /* Largest number of trial times of the location of one state event. The
-   bracket halves at least every third trial, so this is not reached: it
+   bracket halves at least every fourth trial, so this is not reached: it
    guards against a broken invariant */
 #define MAX_LOCATION_ITERATIONS 1000
 
@@ -275,9 +275,21 @@ static simStatus integrateTrial(modelInstance* model, double stepStart, double t
  *   trial integrates the step again, so the location does not spend trials
  *   to confirm what the secant already found
  * - If the bracket has not halved over the last two trials, the next trial
- *   is its middle: it halves at least every third trial, whatever the trials
- *   before were, so a bracket of width h is located in at most about
- *   3 * log2(h / tolerance) trials
+ *   is its middle. Except once, where the weighting starts (the first two
+ *   trials, or two in a row after a trial that kept the other end, have kept
+ *   the same end) and its estimate lies at least half the tolerance inside
+ *   both ends: then that estimate is the trial. Two trials that keep the same
+ *   end usually leave the bracket longer than half, so without the exception
+ *   the bisection would take the place of the weighted estimate every time,
+ *   and a smooth indicator approached from one side would be located in
+ *   rounds of two secant trials and a bisection, converging only linearly.
+ *   An estimate within half the tolerance of an end would be moved inside by
+ *   a tenth of the bracket instead, which does not halve it either: there the
+ *   bisection stays
+ * - The exception applies at most every second trial, as the weighting
+ *   cannot start in two trials in a row, so the bracket halves at least
+ *   every fourth trial, whatever the trials before were: a bracket of width h
+ *   is located in at most about 4 * log2(h / tolerance) trials
  * - Ends when the bracket is not longer than the tolerance at its right end.
  *   The event is at the right end, where the indicator is already on its new
  *   side: the model is left there (its model data restored), and *eventTime
@@ -306,29 +318,35 @@ static simStatus locateStateEvent(modelInstance* model, double stepStart, double
         double width = right - left;
         double tolerance = stateEventTolerance(right);
 
-        /* Illinois: an end that stayed for two trials in a row counts half */
+        /* Illinois: an end that stayed for two trials in a row counts half;
+           the weighting starts where alpha is still 1 */
+        bool weightingStarts = false;
         if (iteration > 0 && side == previousSide) {
+            weightingStarts = (alpha == 1.0);
             alpha = (side == 2) ? 2.0 * alpha : 0.5 * alpha;
         } else {
             alpha = 1.0;
         }
 
         double trial = 0.0;
-        bool bisect = iteration >= 2 && width > 0.5 * earlierWidth;
-        if (!bisect) {
-            bool found = false;
-            for (size_t j = 0; j < nz; j++) {
-                if ((zLeft[j] > 0.0) != (zRight[j] > 0.0)) {
-                    /* z_r and z_l lie on different sides of 0, so the denominator is not 0 */
-                    double candidate = right - width * zRight[j] / (zRight[j] - alpha * zLeft[j]);
-                    if (!found || candidate < trial) {
-                        trial = candidate;
-                    }
-                    found = true;
+        bool found = false;
+        for (size_t j = 0; j < nz; j++) {
+            if ((zLeft[j] > 0.0) != (zRight[j] > 0.0)) {
+                /* z_r and z_l lie on different sides of 0, so the denominator is not 0 */
+                double candidate = right - width * zRight[j] / (zRight[j] - alpha * zLeft[j]);
+                if (!found || candidate < trial) {
+                    trial = candidate;
                 }
+                found = true;
             }
-            bisect = !found;
         }
+
+        /* Bisect if the bracket has not halved over the last two trials,
+           except once where the weighting starts and its estimate lies inside
+           the bracket */
+        bool notHalved = iteration >= 2 && width > 0.5 * earlierWidth;
+        bool estimateInside = found && trial - left >= 0.5 * tolerance && right - trial >= 0.5 * tolerance;
+        bool bisect = !found || (notHalved && !(weightingStarts && estimateInside));
         if (bisect) {
             trial = left + 0.5 * width;
         }

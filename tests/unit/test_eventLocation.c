@@ -10,7 +10,9 @@
  * z = shape(t - t0). So the event time t0 is known, and the shape of the
  * indicator alone decides how many trials the location takes. A trial starts
  * at the start of the step, like the step itself, so the trials are the steps
- * that start there, less the step itself.
+ * that start there, less the step itself. A linear indicator takes two
+ * trials, a smooth one a few more, and the hardest ones (kinks, an indicator
+ * that is 0 on an interval) stay within the bound of the bisection.
  *
  * Processed at the end of the step instead (EVENT_AT_STEP_END), an event
  * takes no trials, whatever the shape of its indicator: the frame is one
@@ -41,6 +43,7 @@ typedef enum {
     LINEAR_DOWN,        /* -d */
     KINK_FLAT_AFTER,    /* slope 1, then 1e-6 */
     KINK_FLAT_BEFORE,   /* slope 1e-6, then 1 */
+    QUADRATIC,          /* d + 500 * d * |d|: smooth and monotone, curved within the frame */
     ZERO_AT_EVENT_UP,   /* d, but exactly 0 within ZERO_BAND of t0, where the secant lands */
     ZERO_AT_EVENT_DOWN, /* -d, the same */
     ZERO_ON_INTERVAL    /* -d before t0, 0 on [t0, t0 + PLATEAU), then -(d - PLATEAU) */
@@ -70,6 +73,7 @@ static double indicator(int shape, double d)
         case LINEAR_DOWN:        return -d;
         case KINK_FLAT_AFTER:    return (d < 0.0) ? d : 1e-6 * d;
         case KINK_FLAT_BEFORE:   return (d < 0.0) ? 1e-6 * d : d;
+        case QUADRATIC:          return d + 500.0 * d * fabs(d);
         case ZERO_AT_EVENT_UP:   return (fabs(d) < ZERO_BAND) ? 0.0 : d;
         case ZERO_AT_EVENT_DOWN: return (fabs(d) < ZERO_BAND) ? 0.0 : -d;
         default:                 return (d < 0.0) ? -d : ((d < PLATEAU) ? 0.0 : -(d - PLATEAU));
@@ -153,11 +157,11 @@ static double locationTolerance(double t)
 }
 
 /* The most trials a location of the frame may take: the bracket halves at
-   least every third trial, from the step down to the tolerance at the start
+   least every fourth trial, from the step down to the tolerance at the start
    of the frame, the smallest one in it */
 static int trialBound(void)
 {
-    return 3 * (int)ceil(log2(STEP / locationTolerance(FRAME_START)));
+    return 4 * (int)ceil(log2(STEP / locationTolerance(FRAME_START)));
 }
 
 /* Event time k of EVENT_TIMES, spread over the part [from, to] of the frame
@@ -276,16 +280,37 @@ void test_indicatorThatIsZeroWhereTheSecantLands_isLocatedInTwoTrials(void)
     }
 }
 
+void test_smoothIndicator_convergesSuperlinearly(void)
+{
+    /* approached from one side, the secant leaves one end in place: the
+       weighting of that end lets the next trials cross over, so the location
+       converges in a few trials, the same at every event time (measured: 7;
+       11 to 20 where the bisection takes the place of the weighted trial).
+       The bound leaves room for rounding */
+    for (int k = 0; k < EVENT_TIMES; k++) {
+        double t0 = eventTimeInFrame(k, 0.0, 1.0);
+        TEST_ASSERT_LESS_OR_EQUAL_INT(9, locate(QUADRATIC, t0));
+        TEST_ASSERT_TRUE(locatedAt(t0));
+    }
+}
+
 void test_kinkedIndicator_isLocatedWithinTheBound(void)
 {
-    /* the hardest indicators for the secant: the bisection bounds them */
+    /* the hardest indicators for the secant: the bisection bounds them. It
+       gives way to the weighted estimate only once, where the weighting
+       starts: on average at most 66 trials per event (measured: 61.8; 88.9
+       if it gave way at every weighted trial) */
     const indicatorShape shapes[] = { KINK_FLAT_AFTER, KINK_FLAT_BEFORE };
     for (size_t s = 0; s < ARRAY_LEN(shapes); s++) {
+        int trials = 0;
         for (int k = 0; k < EVENT_TIMES; k++) {
             double t0 = eventTimeInFrame(k, 0.0, 1.0);
-            TEST_ASSERT_LESS_OR_EQUAL_INT(trialBound(), locate(shapes[s], t0));
+            int n = locate(shapes[s], t0);
+            TEST_ASSERT_LESS_OR_EQUAL_INT(trialBound(), n);
             TEST_ASSERT_TRUE(locatedAt(t0));
+            trials += n;
         }
+        TEST_ASSERT_LESS_OR_EQUAL_INT(66 * EVENT_TIMES, trials);
     }
 }
 
@@ -295,10 +320,16 @@ void test_indicatorThatIsZeroOnAnInterval_isLocatedAtItsStart_withinTheBound(voi
        change: the trial half a tolerance beside it finds the indicator still
        0, and the location goes on to the start of the interval. The interval
        ends inside the frame, so the indicator at the end of the step is
-       negative */
+       negative. Once the right end lies inside the interval, the indicator
+       there is 0 and the secant estimate lies on that end, so where the
+       bracket has not halved the bisection stays (measured: at most 45
+       trials; 48 to 57 if the estimate, moved inside by a tenth of the
+       bracket, took the place of the bisection) */
     for (int k = 0; k < EVENT_TIMES; k++) {
         double t0 = eventTimeInFrame(k, 0.0, 0.7);
-        TEST_ASSERT_LESS_OR_EQUAL_INT(trialBound(), locate(ZERO_ON_INTERVAL, t0));
+        int trials = locate(ZERO_ON_INTERVAL, t0);
+        TEST_ASSERT_LESS_OR_EQUAL_INT(trialBound(), trials);
+        TEST_ASSERT_LESS_OR_EQUAL_INT(47, trials);
         TEST_ASSERT_TRUE(locatedAt(t0));
     }
 }
@@ -306,7 +337,7 @@ void test_indicatorThatIsZeroOnAnInterval_isLocatedAtItsStart_withinTheBound(voi
 void test_atTheStepEnd_everyIndicator_takesOneStepPerFrame_andNoTrials(void)
 {
     const indicatorShape shapes[] = {
-        LINEAR_UP, LINEAR_DOWN, KINK_FLAT_AFTER, KINK_FLAT_BEFORE, ZERO_AT_EVENT_UP, ZERO_AT_EVENT_DOWN
+        LINEAR_UP, LINEAR_DOWN, KINK_FLAT_AFTER, KINK_FLAT_BEFORE, QUADRATIC, ZERO_AT_EVENT_UP, ZERO_AT_EVENT_DOWN
     };
     for (size_t s = 0; s < ARRAY_LEN(shapes); s++) {
         for (int k = 0; k < EVENT_TIMES; k++) {
@@ -324,6 +355,7 @@ int main(void)
 
     RUN_TEST(test_linearIndicator_isLocatedInTwoTrials);
     RUN_TEST(test_indicatorThatIsZeroWhereTheSecantLands_isLocatedInTwoTrials);
+    RUN_TEST(test_smoothIndicator_convergesSuperlinearly);
     RUN_TEST(test_kinkedIndicator_isLocatedWithinTheBound);
     RUN_TEST(test_indicatorThatIsZeroOnAnInterval_isLocatedAtItsStart_withinTheBound);
     RUN_TEST(test_atTheStepEnd_everyIndicator_takesOneStepPerFrame_andNoTrials);

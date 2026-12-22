@@ -86,8 +86,8 @@ The animation at the top of the [repository README](../../README.md), one ball a
   | `e` | Impacts (exact) | Last impact (exact) | `t_inf` | Largest error of an impact time |
   |-----|-----------------|---------------------|---------|---------------------------------|
   | 0.8 | 38 (38) | 4.062775 s (4.062775 s) | 4.0637 s | 5.2e-10 s |
-  | 0.7 | 24 (24) | 2.558057 s (2.558057 s) | 2.5586 s | 2.1e-10 s |
-  | 0.5 | 13 (13) | 1.354350 s (1.354350 s) | 1.3546 s | 7.2e-11 s |
+  | 0.7 | 24 (24) | 2.558057 s (2.558057 s) | 2.5586 s | 2.0e-10 s |
+  | 0.5 | 13 (13) | 1.354350 s (1.354350 s) | 1.3546 s | 7.1e-11 s |
 
   The integrator is exact on the parabolas, and the speed of every rebound is exact, so the error is the one of the location: each impact is found at most `1e-11·t` late, and the next flight starts there, so the delays add up over the impacts. The ball with the most impacts has the largest error.
 - **Ever faster impacts.** The count's steps get shorter by the factor `e` from one impact to the next. The last flights last about a quarter of a millisecond, a fortieth of an integration step. The balls come to rest 0.9 ms (`e = 0.8`), 0.6 ms (`e = 0.7`) and 0.2 ms (`e = 0.5`) before their `t_inf`.
