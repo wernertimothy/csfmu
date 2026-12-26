@@ -85,7 +85,7 @@ double finiteDifferenceIncrement(double x, double nominal);
 /**
  * @brief The increment of a forward difference in time.
  *
- *     delta = sqrt(eps * max(|t|, 1e-5))
+ *     delta = sqrt(eps * max(|t|, 1))
  *
  * The time has no nominal value, and the time scale of a model's equations
  * is not known, so finiteDifferenceIncrement() does not apply: its increment
@@ -94,7 +94,17 @@ double finiteDifferenceIncrement(double x, double nominal);
  * instead. It stays far above the resolution of the time, eps * |t|, by the
  * factor sqrt(1 / (eps * |t|)) (1e5 at t = 1e6), so that t + delta is a
  * different time. And it stays short against a time scale of 1 (1.5e-8 at
- * t = 1, 1.5e-5 at t = 1e6). Near t = 0 the bound 1e-5 keeps it at 4.7e-11.
+ * t = 1, 1.5e-5 at t = 1e6).
+ *
+ * Below t = 1 it stays at sqrt(eps) = 1.5e-8, the balance of the truncation
+ * and the rounding error for a time scale of 1. A smaller bound would let
+ * the rounding error eps * |f| / delta dominate near t = 0 where f is large
+ * against its change in time. Measured on f = 1e3 + sin(2*pi*t) at t = 0:
+ * the difference is off by 1.1e-4 relative with the bound 1e-5
+ * (delta = 4.7e-11), by 4.1e-7 with the bound 1.
+ *
+ * The time derivative of the state equations (evaluateTimeDerivative()) and
+ * that of the outputs (evaluateOutputDerivatives()) use it.
  *
  * As finiteDifferenceIncrement(), it returns the increment (t + delta) - t
  * that the time actually takes in floating point.
@@ -104,28 +114,6 @@ double finiteDifferenceIncrement(double x, double nominal);
  * @return The increment, > 0 for finite t
  */
 double timeDifferenceIncrement(double t);
-
-/**
- * @brief The increment of a forward difference in time of the outputs.
- *
- *     delta = sqrt(eps * max(|t|, 1))
- *
- * The rule of timeDifferenceIncrement(), with the bound 1 instead of 1e-5.
- * Near t = 0 the increment stays at sqrt(eps) = 1.5e-8, the balance of the
- * truncation and the rounding error for a time scale of 1: the bound 1e-5
- * gives 4.7e-11 there, at which the rounding error of an output of size 1
- * is eps / 4.7e-11 = 4.7e-6, while the bound 1 keeps it at 1.5e-8. Above
- * t = 1 both rules give the same increment. timeDifferenceIncrement() keeps
- * its bound: the integrators use it, and their steps stay as they are.
- *
- * As finiteDifferenceIncrement(), it returns the increment (t + delta) - t
- * that the time actually takes in floating point.
- *
- * @param t The time
- *
- * @return The increment, > 0 for finite t
- */
-double outputTimeDifferenceIncrement(double t);
 
 /**
  * @brief The increment of a forward difference along a direction.

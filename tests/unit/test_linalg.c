@@ -1,8 +1,8 @@
 /**
  * Test of the dense linear algebra (luDecompose, luSolve) and of the
  * increments of finite differences (finiteDifferenceIncrement,
- * timeDifferenceIncrement, outputTimeDifferenceIncrement,
- * directionDifferenceIncrement), see include/linalg.h.
+ * timeDifferenceIncrement, directionDifferenceIncrement), see
+ * include/linalg.h.
  */
 
 #include <float.h>
@@ -269,10 +269,12 @@ void test_finiteDifferenceIncrement_isTheStepThatIsTaken(void)
     }
 }
 
-void test_timeDifferenceIncrement_isBoundedNearZero(void)
+void test_timeDifferenceIncrement_isBoundedByTheTimeScaleOne(void)
 {
-    TEST_ASSERT_EQUAL_DOUBLE(sqrt(DBL_EPSILON * 1e-5), timeDifferenceIncrement(0.0));
-    TEST_ASSERT_EQUAL_DOUBLE(sqrt(DBL_EPSILON * 1e-5), timeDifferenceIncrement(1e-9));
+    /* sqrt(eps) = 2^-26 up to t = 1, where 1 + 2^-26 is exact */
+    TEST_ASSERT_EQUAL_DOUBLE(SQRT_EPSILON, timeDifferenceIncrement(0.0));
+    TEST_ASSERT_EQUAL_DOUBLE(SQRT_EPSILON, timeDifferenceIncrement(1e-9));
+    TEST_ASSERT_EQUAL_DOUBLE(SQRT_EPSILON, timeDifferenceIncrement(1.0));
 }
 
 void test_timeDifferenceIncrement_growsWithTheSquareRootOfTheTime(void)
@@ -294,36 +296,6 @@ void test_timeDifferenceIncrement_isTheStepThatIsTaken(void)
     for (size_t k = 0; k < sizeof(TIMES) / sizeof(TIMES[0]); k++) {
         double t = TIMES[k];
         double delta = timeDifferenceIncrement(t);
-        TEST_ASSERT_TRUE(delta > 0.0);
-        TEST_ASSERT_TRUE((t + delta) - t == delta);
-    }
-}
-
-void test_outputTimeDifferenceIncrement_isBoundedByTheTimeScaleOne(void)
-{
-    /* sqrt(eps) = 2^-26 up to t = 1, where 1 + 2^-26 is exact */
-    TEST_ASSERT_EQUAL_DOUBLE(SQRT_EPSILON, outputTimeDifferenceIncrement(0.0));
-    TEST_ASSERT_EQUAL_DOUBLE(SQRT_EPSILON, outputTimeDifferenceIncrement(1e-9));
-    TEST_ASSERT_EQUAL_DOUBLE(SQRT_EPSILON, outputTimeDifferenceIncrement(1.0));
-    TEST_ASSERT_TRUE(outputTimeDifferenceIncrement(0.0) > timeDifferenceIncrement(0.0));
-}
-
-void test_outputTimeDifferenceIncrement_growsLikeTheTimeDifferenceAboveOne(void)
-{
-    static const double TIMES[] = { 3.0, -3.0, 1e3 + 0.3, 1e6 + 0.3, 1e9 };
-
-    for (size_t k = 0; k < sizeof(TIMES) / sizeof(TIMES[0]); k++) {
-        TEST_ASSERT_TRUE(outputTimeDifferenceIncrement(TIMES[k]) == timeDifferenceIncrement(TIMES[k]));
-    }
-}
-
-void test_outputTimeDifferenceIncrement_isTheStepThatIsTaken(void)
-{
-    static const double TIMES[] = { 0.0, 0.3, 1.0, -3.0, 1e3 + 0.3, 1e6 + 0.3, 1e9 };
-
-    for (size_t k = 0; k < sizeof(TIMES) / sizeof(TIMES[0]); k++) {
-        double t = TIMES[k];
-        double delta = outputTimeDifferenceIncrement(t);
         TEST_ASSERT_TRUE(delta > 0.0);
         TEST_ASSERT_TRUE((t + delta) - t == delta);
     }
@@ -423,13 +395,9 @@ int main(void)
     RUN_TEST(test_finiteDifferenceIncrement_isScaledByTheValueAboveTheNominal);
     RUN_TEST(test_finiteDifferenceIncrement_isTheStepThatIsTaken);
 
-    RUN_TEST(test_timeDifferenceIncrement_isBoundedNearZero);
+    RUN_TEST(test_timeDifferenceIncrement_isBoundedByTheTimeScaleOne);
     RUN_TEST(test_timeDifferenceIncrement_growsWithTheSquareRootOfTheTime);
     RUN_TEST(test_timeDifferenceIncrement_isTheStepThatIsTaken);
-
-    RUN_TEST(test_outputTimeDifferenceIncrement_isBoundedByTheTimeScaleOne);
-    RUN_TEST(test_outputTimeDifferenceIncrement_growsLikeTheTimeDifferenceAboveOne);
-    RUN_TEST(test_outputTimeDifferenceIncrement_isTheStepThatIsTaken);
 
     RUN_TEST(test_directionDifferenceIncrement_isTheIncrementOfTheOnlyEntry);
     RUN_TEST(test_directionDifferenceIncrement_isLimitedByTheFastestEntry);

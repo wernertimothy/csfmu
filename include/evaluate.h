@@ -508,7 +508,7 @@ void zeroTimeDerivative(modelInstance* model);
  *
  *     results[k] = (y(t + dt, x) - y) / dt + (y(t, x + dx * f) - y) / dx
  *
- * with dt = outputTimeDifferenceIncrement(t) and
+ * with dt = timeDifferenceIncrement(t) and
  * dx = directionDifferenceIncrement() of the states along f, scaled by the
  * nominals of the states (model->stateNominals), so that no state moves by
  * more than its own increment finiteDifferenceIncrement() (linalg.h). f

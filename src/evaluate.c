@@ -1846,7 +1846,7 @@ simStatus evaluateOutputDerivatives(modelInstance* model, const unsigned int out
     }
 
     double time = model->time;
-    double timeIncrement = outputTimeDifferenceIncrement(time);
+    double timeIncrement = timeDifferenceIncrement(time);
     double stateIncrement = 0.0;
 
     saveModelData(model, model->stepStart);

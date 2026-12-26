@@ -338,7 +338,7 @@ static double stateTolerance(double expected)
    errors measured are at most 40 % of it) */
 static double excitationTolerance(double t)
 {
-    double dt = outputTimeDifferenceIncrement(t);
+    double dt = timeDifferenceIncrement(t);
     double truncation = 0.5 * AMPLITUDE * OMEGA * OMEGA * fabs(sin(OMEGA * t)) * dt;
     double rounding = 2.0 * DBL_EPSILON * AMPLITUDE * (OMEGA * fabs(t) + 1.0) / dt;
     return 2.0 * (truncation + rounding);
@@ -603,7 +603,7 @@ void test_aFailureOfTheDifferenceInTime_leavesTheModelData(void)
     modelInstance* m = newModel(&FAILING);
     TEST_ASSERT_NOT_NULL(m);
     m->time = 0.5;
-    ((FailingParams*)m->params)->failAfter = 0.5 + 0.5 * outputTimeDifferenceIncrement(0.5);
+    ((FailingParams*)m->params)->failAfter = 0.5 + 0.5 * timeDifferenceIncrement(0.5);
     m->algebraics[0] = 0.75;
     unsigned int output = 2;
     double result = UNTOUCHED;

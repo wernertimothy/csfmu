@@ -402,13 +402,11 @@ static double servoError(const integratorDef* integrator, timeDerivativeFn timeD
 
 static const integratorDef* const LINEARLY_IMPLICIT[] = { &ROS34PW2, &ROS34PW2_FIXED, &LINEARLY_IMPLICIT_EULER };
 
-/* With the inputs' part of df/dt, x follows r*t to rounding but for the
- * finite difference of that part. Measured: 1.1e-16 (ROS34PW2,
- * ROS34PW2_FIXED) and 1.2e-11 (LINEARLY_IMPLICIT_EULER, whose one stage
- * takes h^2 * df/dt as it is), the same with the model's time derivative and
- * with finite differences in time. Without the inputs' part (the model's 0
- * alone): 3.8e-7 (ROS34PW2, whose step-size control shortens the steps),
- * 9.5e-4 (ROS34PW2_FIXED) and 1.0e-1 (LINEARLY_IMPLICIT_EULER) */
+/* With the inputs' part of df/dt, x follows r*t to rounding. Measured:
+ * 1.1e-16 with each of the three methods, the same with the model's time
+ * derivative and with finite differences in time. Without the inputs' part
+ * (the model's 0 alone): 3.8e-7 (ROS34PW2, whose step-size control shortens
+ * the steps), 9.5e-4 (ROS34PW2_FIXED) and 1.0e-1 (LINEARLY_IMPLICIT_EULER) */
 #define SERVO_TOLERANCE 1e-10
 
 void test_linearlyImplicitMethods_trackTheRamp_withTheModelsTimeDerivative(void)

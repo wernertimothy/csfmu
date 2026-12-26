@@ -465,7 +465,7 @@ void test_timeFiniteDifferences_matchTheAnalyticTimeDerivative(void)
 {
     /* The increment grows with sqrt(|t|): far above the resolution of the
      * time, and short against the period 1 of the forcing. Relative to the
-     * amplitude omega of df/dt the error is at most 4.5e-5 (measured: 8.7e-8
+     * amplitude omega of df/dt the error is at most 4.5e-5 (measured: 3.9e-11
      * at t = 0, 6.3e-10 at t = 1, 1.4e-6 at t = 1e3 and 4.5e-5 at t = 1e6,
      * where the increment is 1.5e-5) */
     static const double TIMES[] = { 0.0, 0.3, 1.0, 1e3 + 0.3, 1e6 + 0.3 };

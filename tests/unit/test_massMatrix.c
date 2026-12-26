@@ -57,7 +57,7 @@
 /* The Jacobian and the time derivative of (2 + sin t)*dx/dt = -x + cos t
  * against their formulas, relative to the larger of |df/dt| and |dx/dt|:
  * the Jacobian exact (M does not depend on x), the time derivative measured
- * at most 2.1e-8 */
+ * at most 3.5e-8 */
 #define TIME_MASS_TOLERANCE 2e-7
 
 /* ROS34PW2 at the default tolerance 1e-6 against RK4 at 1e-3, over 2 s
@@ -671,10 +671,8 @@ void test_timeDerivative_ofTheAutonomousPendulum_isExactlyZero(void)
 
 void test_timeDependentMassMatrix_jacobianAndTimeDerivative_matchTheirFormulas(void)
 {
-    /* Not near t = 0, where the increment in time is 4.7e-11 and its
-       rounding about 1e-6 relative (see timeDifferenceIncrement()) */
     const modelDefinition* definitions[] = { &TIME_MASS, &TIME_MASS_WITH_OWN_DERIVATIVES };
-    const double times[] = { 0.4, 2.0, 4.5 };
+    const double times[] = { 0.0, 0.4, 2.0, 4.5 };
 
     for (size_t k = 0; k < ARRAY_LEN(definitions); k++) {
         modelInstance* m = newModel(definitions[k]);
